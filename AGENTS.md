@@ -347,9 +347,11 @@ suite is still the measurement rather than any of those: **check
 cloudflare/workers-sdk#16349 when bumping**, and re-run rather than take a closed
 issue as proof this is fixed. When it is, core, plugins, starter and the
 toolchain `create-dynamicagents` writes into a new project move to vitest 5 in
-one round and the ceiling lifts with them — together, because nothing here can
-say which side of it a given suite sits on, and plugins passing on 5 today is a
-margin nobody has measured.
+one round and the ceiling lifts with them. They move together because the pin is
+the train's rather than each suite's, not because every suite is in the same
+state: plugins has measured its own on the vitest 5 line and lost no worker to
+this crash, which that repository records and this one does not restate, and it
+stays on 4 until the round that lifts this ceiling.
 
 ---
 
