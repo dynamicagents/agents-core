@@ -72,7 +72,6 @@ export interface AgentHarnessOptions<TEnv> {
     key: string;
     name?: string;
     kind?: string;
-    workspaceId?: number;
   };
 }
 

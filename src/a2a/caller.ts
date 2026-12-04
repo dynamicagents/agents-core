@@ -15,10 +15,13 @@ import type { GatekeeperIdentity } from "./verify.js";
  * "who you're talking to" — point the model at whatever speaker wrapper the
  * gatekeeper applies instead.
  *
- * Deliberately neutral about what a workspace is: `GatekeeperIdentity.workspaceId`
- * is whatever the calling gatekeeper partitions by, and core does not know that it
- * is a Slack team. Override `TaskHost.callerContext` for a deployment that
- * wants to name it.
+ * **Only the fields named here are rendered.** The identity claim is whatever
+ * the issuer minted, and nothing negotiates its shape, so it can carry fields
+ * this does not read ({@link file://./verify.ts GatekeeperIdentity} declares
+ * every field optional for the same reason). A field core cannot interpret is
+ * not something to tell the model about: it describes how some gatekeeper is
+ * organized internally, which no verifier can act on. A deployment that does
+ * know what one means overrides `TaskHost.callerContext`.
  */
 export function callerContext(identity: GatekeeperIdentity): string {
   const label = identity.name ?? identity.key;
@@ -26,9 +29,5 @@ export function callerContext(identity: GatekeeperIdentity): string {
     return "\n\nCalling agent instance: unknown (the gatekeeper did not include an agent identity).";
   }
   const withKind = identity.kind ? `${label} (${identity.kind})` : label;
-  const lines = ["", "", `Calling agent instance: ${withKind}.`];
-  if (identity.workspaceId != null) {
-    lines.push(`Calling workspace: ${identity.workspaceId}.`);
-  }
-  return lines.join("\n");
+  return `\n\nCalling agent instance: ${withKind}.`;
 }

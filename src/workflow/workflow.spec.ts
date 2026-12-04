@@ -46,7 +46,7 @@ function setup(label: string) {
   const harness = createAgentHarness({
     worker,
     env: testEnv,
-    identity: { key, name: "Spec Caller", kind: "custom", workspaceId: 1 }
+    identity: { key, name: "Spec Caller", kind: "custom" }
   });
   // Every object this caller's work lives in is named by its **scope**, not by
   // the identity key the token claims: the key is one half of that name. The
@@ -318,12 +318,7 @@ describe("G1: the edge → the host → the workflow", () => {
         taskId,
         contextId: crypto.randomUUID(),
         text: `echo:after ${boundary}`,
-        identity: {
-          key,
-          name: "Spec Caller",
-          kind: "custom" as const,
-          workspaceId: 1
-        },
+        identity: { key, name: "Spec Caller", kind: "custom" as const },
         pushUrl: harness.pushUrl,
         pushToken: "tok",
         jku: "https://agent.test/.well-known/jwks.json"
@@ -626,7 +621,7 @@ describe("G5: stopping", () => {
       input: "echo:should not run",
       attempt: 1,
       caller: "",
-      identity: { key, name: "Spec Caller", kind: "custom", workspaceId: 1 },
+      identity: { key, name: "Spec Caller", kind: "custom" },
       jku: "https://agent.test/.well-known/jwks.json",
       workflow: { name: "TEST_TASK", id: "none" },
       host: { binding: "TEST_HOST", name: scope }
@@ -677,7 +672,7 @@ describe("G5: stopping", () => {
       input: "echo:orphaned",
       attempt: 1,
       caller: "",
-      identity: { key, name: "Spec Caller", kind: "custom", workspaceId: 1 },
+      identity: { key, name: "Spec Caller", kind: "custom" },
       jku: "https://agent.test/.well-known/jwks.json",
       workflow: { name: "TEST_TASK", id: instanceId },
       host: { binding: "TEST_HOST", name: scope }

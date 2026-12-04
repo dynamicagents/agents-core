@@ -60,7 +60,7 @@ function harnessFor(label: string, binding: AgentBinding = "TEST_AGENT") {
   const harness = createAgentHarness({
     worker,
     env: testEnv,
-    identity: { key, name: "Spec Caller", kind: "custom", workspaceId: 1 }
+    identity: { key, name: "Spec Caller", kind: "custom" }
   });
   const ns = testEnv[binding] as DurableObjectNamespace<TestAgent>;
   /** A stub an abort broke stays broken, so the reads take a fresh one. */

@@ -866,8 +866,10 @@ export abstract class TaskHost<
 
   /**
    * The caller block's text, which each step agent's turns carry. A rendering
-   * of a protocol fact, so core supplies it; override to name what a workspace
-   * id means in a deployment.
+   * of a protocol fact, so core supplies it; override where a deployment knows
+   * something about its own callers that core cannot
+   * ({@link file://../a2a/caller.ts callerContext} says what it renders and why
+   * it renders no more).
    */
   protected callerContext(identity: GatekeeperIdentity): string {
     return callerContext(identity).trim();

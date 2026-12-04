@@ -45,8 +45,7 @@ import {
 const identity: GatekeeperIdentity = {
   key: "custom:1:test-agent",
   name: "Test Agent",
-  kind: "custom",
-  workspaceId: 1
+  kind: "custom"
 };
 
 /** The caller the Worker would have built by the time it builds a context. */

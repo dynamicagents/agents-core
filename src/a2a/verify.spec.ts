@@ -12,6 +12,7 @@ import {
   AGENT_ORIGIN,
   GATEKEEPER_ORIGIN,
   SECOND_GATEKEEPER_ORIGIN,
+  TEST_CALLER_IDENTITY,
   TEST_GATEKEEPER_PRIVATE_JWK,
   TEST_SECOND_GATEKEEPER,
   gatekeeperJwksResponse
@@ -76,7 +77,27 @@ describe("verifyGatekeeperToken", () => {
     expect(payload.aud).toBe(AGENT_AUDIENCE);
     // `key` is the only field anything downstream depends on.
     expect(identity.key).toBe("custom:1:test-agent");
-    expect(identity.workspaceId).toBe(1);
+    // The claim comes back as the issuer minted it, field for field: nothing
+    // here fills a missing one in or drops one it was given.
+    expect(identity).toEqual(TEST_CALLER_IDENTITY);
+  });
+
+  it("returns a claim carrying a field core does not read, unchanged", async () => {
+    // A verifier gets whatever the issuer put in the claim, and nothing
+    // negotiates its shape, so an issuer core has never heard of can mint a
+    // field core has no name for. Passing it through is right; acting on it is
+    // not, and `callerContext` is where that half is pinned
+    // ({@link file://./caller.spec.ts}).
+    const token = await makeGatekeeperToken({
+      identity: { ...TEST_CALLER_IDENTITY, workspaceId: 1 }
+    });
+
+    const { identity } = await verifyGatekeeperToken(token, {
+      allowedOrigins: ALLOWED,
+      audience: AGENT_AUDIENCE
+    });
+
+    expect(identity).toEqual({ ...TEST_CALLER_IDENTITY, workspaceId: 1 });
   });
 
   it("returns the origin it verified against, which no claim can move", async () => {
