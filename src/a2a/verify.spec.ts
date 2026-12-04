@@ -97,7 +97,6 @@ describe("verifyGatekeeperToken", () => {
       audience: AGENT_AUDIENCE
     });
 
-    expect(identity.key).toBe("custom:1:test-agent");
     expect(identity).toEqual({ ...TEST_CALLER_IDENTITY, workspaceId: 1 });
   });
 
