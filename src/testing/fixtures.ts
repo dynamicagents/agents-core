@@ -78,8 +78,7 @@ export const TEST_SECOND_GATEKEEPER_PRIVATE_JWK: JWK & { kid: string } = {
 export const TEST_CALLER_IDENTITY = {
   key: "custom:1:test-agent",
   name: "Test Agent",
-  kind: "custom",
-  workspaceId: 1
+  kind: "custom"
 };
 
 /**

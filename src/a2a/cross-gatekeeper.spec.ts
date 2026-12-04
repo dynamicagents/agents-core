@@ -62,7 +62,7 @@ function setup(label: string) {
   const harness = createAgentHarness({
     worker,
     env: bothListed,
-    identity: { key, name: "Spec Caller", kind: "custom", workspaceId: 1 }
+    identity: { key, name: "Spec Caller", kind: "custom" }
   });
   /** A token the *other* listed gatekeeper signs, for this same caller key. */
   const otherToken = () =>
@@ -70,7 +70,7 @@ function setup(label: string) {
       gatekeeper: TEST_SECOND_GATEKEEPER,
       audience: harness.endpoint,
       tenant: TEST_TENANT,
-      identity: { key, name: "Spec Caller", kind: "custom", workspaceId: 1 }
+      identity: { key, name: "Spec Caller", kind: "custom" }
     });
   return { key, harness, otherToken };
 }
