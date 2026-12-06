@@ -4,8 +4,7 @@ This package is the mandatory floor under every Dynamic Agent. It is
 consumed by [`agents-plugins`](https://github.com/dynamicagents/agents-plugins)
 (optional, composable capabilities), by the projects
 [`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents)
-scaffolds, and by gatekeepers that host their built-in agents on it. It was
-`@dynamicagents/core` until 0.22.0.
+scaffolds, and by gatekeepers that host their built-in agents on it.
 
 Because this is a **published npm package**, most mistakes are invisible in this
 repo and only fail at a consumer's build. The constraints below exist for that
