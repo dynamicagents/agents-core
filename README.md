@@ -20,8 +20,8 @@ npm install @dynamicagents/agents-core
 > [`agents-plugins`](https://github.com/dynamicagents/agents-plugins) (optional, composable capabilities) ·
 > [`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents) (scaffolds an agent that composes them: `npm create dynamicagents`).
 >
-> Renamed from `@dynamicagents/core` at 0.22.0, with no other change. Replace the dependency and
-> every import specifier; the subpaths are the same.
+> Coming from `@dynamicagents/core`: the subpaths are the same, so replace the dependency and
+> every import specifier.
 
 ---
 
