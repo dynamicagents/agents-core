@@ -35,7 +35,7 @@ import type { PlainTask } from "./task.js";
  * can import it, and the protocol package is where it is written down once
  * rather than on both sides.
  *
- * Re-exported so `@dynamicagents/core/a2a` keeps being where an agent finds it.
+ * Re-exported so `@dynamicagents/agents-core/a2a` keeps being where an agent finds it.
  */
 export { NOTIFICATION_TOKEN_HEADER } from "@dynamicagents/g2a-protocol";
 

@@ -49,13 +49,13 @@ import { TEST_TENANT } from "../src/testing/auth.js";
 /**
  * The Worker under test.
  *
- * `@dynamicagents/core` is a library, not a Worker — but a Think agent only
+ * `@dynamicagents/agents-core` is a library, not a Worker — but a Think agent only
  * runs inside workerd. So this is the minimal host that gives the pool
  * something to bind: a task host, the pipeline it runs, step agents on a
  * rule-based model, a sub-agent they await, one they detach, and core's
  * `Artifacts` object.
  *
- * Deliberately thin. Anything richer belongs in `starter`, where a real agent
+ * Deliberately thin. Anything richer belongs in an app on this package, where a real agent
  * is the thing being tested rather than the lifecycle.
  */
 

@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/alarm` — many deadlines over a Durable Object's one alarm.
+ * `@dynamicagents/agents-core/alarm` — many deadlines over a Durable Object's one alarm.
  *
  * A Durable Object has exactly **one** alarm, and an object that needs to wake
  * for more than one reason cannot simply call `setAlarm` from each of them: the
@@ -23,7 +23,7 @@
  * below.
  *
  * **Its own subpath, deliberately.** This is for a plain `DurableObject` — the
- * sandbox object in `@dynamicagents/plugins/sandbox` keeps its idle stop and
+ * sandbox object in `@dynamicagents/agents-plugins/sandbox` keeps its idle stop and
  * install watch on it — not for an agent, which schedules through
  * Think. It does import `agents` — far smaller than the whole `Agent` base
  * class, and not zero.

@@ -1,13 +1,13 @@
 import { noDeprecatedObjectProperties } from "./no-deprecated-object-properties.js";
 
 /**
- * `@dynamicagents/core/eslint` — the lint rules this stack needs that no upstream
+ * `@dynamicagents/agents-core/eslint` — the lint rules this stack needs that no upstream
  * plugin provides.
  *
  * Consume as a flat-config plugin:
  *
  * ```js
- * import da from "@dynamicagents/core/eslint";
+ * import da from "@dynamicagents/agents-core/eslint";
  *
  * export default [
  *   {

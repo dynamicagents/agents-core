@@ -1,10 +1,11 @@
-# AGENTS.md — working in `@dynamicagents/core`
+# AGENTS.md — working in `@dynamicagents/agents-core`
 
 This package is the mandatory floor under every Dynamic Agent. It is
-consumed by [`plugins`](https://github.com/dynamicagents/plugins) (optional,
-composable capabilities) and
-[`starter`](https://github.com/dynamicagents/starter) (the app that composes
-them).
+consumed by [`agents-plugins`](https://github.com/dynamicagents/agents-plugins)
+(optional, composable capabilities), by the projects
+[`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents)
+scaffolds, and by gatekeepers that host their built-in agents on it. It was
+`@dynamicagents/core` until 0.22.0.
 
 Because this is a **published npm package**, most mistakes are invisible in this
 repo and only fail at a consumer's build. The constraints below exist for that
@@ -82,7 +83,7 @@ outside a git checkout, which is exactly the consumer-install case.
 The root carries the plugin contract, the env slices, and the dependency-free
 helpers a plugin's tools reach for — `withAbort`, `truncateOutput`, `sha256Hex`.
 Those are here rather than in the plugins that use them because
-`@dynamicagents/plugins` fails any subpath whose module graph reaches a sibling's,
+`@dynamicagents/agents-plugins` fails any subpath whose module graph reaches a sibling's,
 so this package is the only home two plugins can both import from; a helper with
 one plugin's worth of use belongs in that plugin. Every other area is its own
 subpath export. The rules below follow from that, and every one of them has
@@ -92,8 +93,8 @@ already been violated once:
   typechecks extensionless specifiers, but `tsc` emits them verbatim and Node ESM
   then throws `ERR_MODULE_NOT_FOUND` at the consumer.
 
-- **Never mix realms in one module graph.** `@dynamicagents/core/testing` is the
-  workerd half (may reach `cloudflare:test`); `@dynamicagents/core/testing/node` and
+- **Never mix realms in one module graph.** `@dynamicagents/agents-core/testing` is the
+  workerd half (may reach `cloudflare:test`); `@dynamicagents/agents-core/testing/node` and
   `/testing/vcr-global-setup` are the Node half (may reach `node:fs`).
   `src/testing/vcr-shared.ts` is the only module both may load, and it must stay
   dependency-free. **No runtime subpath may reach any of them.**
@@ -152,7 +153,7 @@ a structural-type error several frames away.
 The contract is **additive-only within a major**: new capabilities arrive as
 optional fields on `AgentPlugin`. Removing or re-typing an existing field needs a
 core major and a version bump. Remember that a contract change is a three-repo
-publish train (core → plugins → starter), so one repo is always briefly behind.
+publish train (agents-core → agents-plugins → the apps on them), so one repo is always briefly behind.
 
 > **A contract version no plugin has been published against can still change
 > without a bump.** The bump exists to stop a _published_ plugin failing with a
@@ -345,7 +346,7 @@ cloudflare/workers-sdk#16523 was the proposed fix, chunking the oversized messag
 under the limit, and it was closed unmerged, so nothing upstream has landed. The
 suite is still the measurement rather than any of those: **check
 cloudflare/workers-sdk#16349 when bumping**, and re-run rather than take a closed
-issue as proof this is fixed. When it is, core, plugins, starter and the
+issue as proof this is fixed. When it is, agents-core, agents-plugins and the
 toolchain `create-dynamicagents` writes into a new project move to vitest 5 in
 one round and the ceiling lifts with them. They move together because the pin is
 the train's rather than each suite's, not because every suite is in the same

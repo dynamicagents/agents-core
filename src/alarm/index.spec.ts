@@ -236,7 +236,7 @@ describe("installScheduler — a host with no handlers of its own", () => {
 
 describe("installScheduler — a host that owns its own alarm", () => {
   /**
-   * The shape `starter`'s workspace object has. Both halves must run: the host's
+   * The shape Looping-AI/coding-agents' workspace object has. Both halves must run: the host's
    * own work on waking, and the schedules. A delegation that replaced one with
    * the other would pass any test that only looked at the half it kept.
    */

@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/artifacts` — what a run had to say, stored behind a link.
+ * `@dynamicagents/agents-core/artifacts` — what a run had to say, stored behind a link.
  *
  * A **general** store first and a transcript second. An artifact is a kind, a
  * token, an owner, an append-only list of labelled notes and a settle status;

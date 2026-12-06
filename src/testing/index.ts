@@ -1,9 +1,9 @@
 /**
- * `@dynamicagents/core/testing`: the harness a consumer's specs share, so none
+ * `@dynamicagents/agents-core/testing`: the harness a consumer's specs share, so none
  * grows its own. Never import it from runtime code; it imports `vitest`.
  *
  * **This barrel is the workerd half** — safe to import from a spec. The VCR
- * recorder needs `node:fs`, so it lives behind `@dynamicagents/core/testing/node`
+ * recorder needs `node:fs`, so it lives behind `@dynamicagents/agents-core/testing/node`
  * and must not be re-exported here: pulling it into this graph would drag Node
  * builtins into every spec that wanted a fixture. `vcr-shared.ts` is the seam
  * both realms may load.

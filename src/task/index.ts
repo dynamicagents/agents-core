@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/task` — the task host.
+ * `@dynamicagents/agents-core/task` — the task host.
  *
  * {@link TaskHost} owns a caller's A2A tasks behind core's edge: the ledger,
  * the push channel, the delivery outbox, cancellation and the transcript's

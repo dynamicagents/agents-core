@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/mcp` — calling an MCP server from a Worker.
+ * `@dynamicagents/agents-core/mcp` — calling an MCP server from a Worker.
  *
  * A protocol a consumer builds with, the way `/a2a` is. The protocol itself is
  * `@modelcontextprotocol/client`'s; what this subpath adds is the shape a tool

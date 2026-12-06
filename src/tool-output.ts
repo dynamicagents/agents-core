@@ -2,7 +2,7 @@
  * Bounding what a tool hands the model.
  *
  * Here rather than in each plugin because a plugin cannot share code with a
- * sibling: `@dynamicagents/plugins` fails any subpath whose module graph reaches
+ * sibling: `@dynamicagents/agents-plugins` fails any subpath whose module graph reaches
  * another plugin's directory, so installing one capability never drags in
  * another's. The only home two plugins can both reach is this package, and
  * without it the same function is copied per plugin and the copies drift.

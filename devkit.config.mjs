@@ -45,7 +45,7 @@ export default {
 
   exports: {
     /**
-     * `@dynamicagents/core/testing*` is the test harness and is expected to
+     * `@dynamicagents/agents-core/testing*` is the test harness and is expected to
      * reach the test-only modules. It is a separate subpath precisely so it
      * cannot enter a runtime graph, which is what the rest of the realm check
      * holds for every other subpath here.

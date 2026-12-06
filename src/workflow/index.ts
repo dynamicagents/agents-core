@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/workflow` — the task workflow.
+ * `@dynamicagents/agents-core/workflow` — the task workflow.
  *
  * {@link TaskWorkflow} owns a task's steps and the state between them, one
  * instance per task, id = task id. A consumer's pipeline subclasses it, declares
