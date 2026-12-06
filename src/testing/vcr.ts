@@ -355,7 +355,7 @@ class Recorder {
  *
  * export default defineConfig({
  *   plugins: [cloudflareTest({ miniflare: { outboundService: vcr.outboundService } })],
- *   test: { globalSetup: ["@dynamicagents/core/testing/vcr-global-setup"] }
+ *   test: { globalSetup: ["@dynamicagents/agents-core/testing/vcr-global-setup"] }
  * });
  * ```
  */

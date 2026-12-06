@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core` — the mandatory foundation for a Dynamic Agent.
+ * `@dynamicagents/agents-core` — the mandatory foundation for a Dynamic Agent.
  *
  * This root entry carries only what nearly every consumer touches: the plugin
  * contract, the env slices, and the dependency-free helpers a plugin's tools

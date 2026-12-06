@@ -1,4 +1,4 @@
-# @dynamicagents/core
+# @dynamicagents/agents-core
 
 **The mandatory foundation for a Dynamic Agent on Cloudflare Workers.**
 
@@ -12,13 +12,16 @@ Think runs the turn. You bring the model and the prompts. Core brings everything
 cannot choose not to have.
 
 ```bash
-npm install @dynamicagents/core
+npm install @dynamicagents/agents-core
 ```
 
-> Part of a three-package split:
-> **`@dynamicagents/core`** (this) ·
-> [`plugins`](https://github.com/dynamicagents/plugins) (optional, composable capabilities) ·
-> [`starter`](https://github.com/dynamicagents/starter) (a working agent that composes them).
+> The agent side of Dynamic Agents:
+> **`@dynamicagents/agents-core`** (this) ·
+> [`agents-plugins`](https://github.com/dynamicagents/agents-plugins) (optional, composable capabilities) ·
+> [`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents) (scaffolds an agent that composes them: `npm create dynamicagents`).
+>
+> Renamed from `@dynamicagents/core` at 0.22.0, with no other change. Replace the dependency and
+> every import specifier; the subpaths are the same.
 
 ---
 
@@ -59,7 +62,10 @@ key and serves it at the card's `jku`.
 ### 2. Put the A2A edge in front of your Durable Object
 
 ```ts
-import { createA2AWorker, defineAgent } from "@dynamicagents/core/worker";
+import {
+  createA2AWorker,
+  defineAgent
+} from "@dynamicagents/agents-core/worker";
 
 const manifest = {
   name: "my-agent",
@@ -143,7 +149,7 @@ wildcard.
 
 > **Breaking.** Requires a gatekeeper that mints both the endpoint audience and the tenant
 > claim, and registers agents with a tenant id — slack-gatekeeper
-> [#62](https://github.com/dynamicagents/slack-gatekeeper/pull/62). The two sides do not
+> [#62](https://github.com/Looping-AI/slack-gate/pull/62). The two sides do not
 > interoperate across this change in either direction, so they deploy together and
 > registered agents are re-registered.
 
@@ -208,10 +214,16 @@ word the gatekeeper hears comes from the host; a step agent speaks no A2A. A ten
 with one agent is a one-step pipeline.
 
 ```ts
-import { TaskHost } from "@dynamicagents/core/task";
-import { TaskWorkflow, type TaskStep } from "@dynamicagents/core/workflow";
-import { StepAgent } from "@dynamicagents/core/agent";
-import { gatewayLogFields, workersAIModel } from "@dynamicagents/core/model";
+import { TaskHost } from "@dynamicagents/agents-core/task";
+import {
+  TaskWorkflow,
+  type TaskStep
+} from "@dynamicagents/agents-core/workflow";
+import { StepAgent } from "@dynamicagents/agents-core/agent";
+import {
+  gatewayLogFields,
+  workersAIModel
+} from "@dynamicagents/agents-core/model";
 
 export class MyAgentTasks extends TaskHost<Env> {
   protected readonly copy = {
@@ -367,8 +379,8 @@ agent tools. Describe it as a `SubAgentSpec`, bind the spec to a class, and list
 class in `getSubAgents()`; core offers the model one tool per sub-agent.
 
 ```ts
-import type { SubAgentSpec } from "@dynamicagents/core";
-import { SubAgent } from "@dynamicagents/core/subagent";
+import type { SubAgentSpec } from "@dynamicagents/agents-core";
+import { SubAgent } from "@dynamicagents/agents-core/subagent";
 
 const RESEARCH: SubAgentSpec<{ task: string }> = {
   name: "research",
@@ -404,7 +416,7 @@ person following the task. A long run produces dozens. The notes are worth keepi
 they are the only account of what the run actually did — and a thread is the wrong
 place to keep them.
 
-`@dynamicagents/core/artifacts` is where they go instead. Each run has a transcript of
+`@dynamicagents/agents-core/artifacts` is where they go instead. Each run has a transcript of
 its own, so concurrent runs never share a page. A note is posted as a link and nothing
 else until one such post **reaches** the thread; every note after that is recorded and
 not posted at all, and the link streams live and then ends with the state the run
@@ -433,7 +445,10 @@ your own routes.
 ```
 
 ```ts
-import { Artifacts, handleArtifactRoute } from "@dynamicagents/core/artifacts";
+import {
+  Artifacts,
+  handleArtifactRoute
+} from "@dynamicagents/agents-core/artifacts";
 
 export { Artifacts };
 
@@ -486,22 +501,22 @@ of a Task's state, swept lazily on the next write rather than by an alarm apiece
 Each area is its own subpath, so importing the contract does not drag in Think, and the
 test harness cannot reach a production bundle.
 
-| Subpath                            | What's in it                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `@dynamicagents/core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), env slices, `withAbort`, `truncateOutput`, `sha256Hex` |
-| `@dynamicagents/core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                  |
-| `@dynamicagents/core/workflow`     | `TaskWorkflow` and its step helpers, the job and report types                                                                 |
-| `@dynamicagents/core/agent`        | `StepAgent`, core's tools (`ask_user`, `check_back`, `search_history`)                                                        |
-| `@dynamicagents/core/subagent`     | `SubAgent`, the child a `StepAgent` dispatches                                                                                |
-| `@dynamicagents/core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                          |
-| `@dynamicagents/core/a2a`          | card signing, JWKS, gatekeeper-JWT verify, push notify, task store, executor                                                  |
-| `@dynamicagents/core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                              |
-| `@dynamicagents/core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                     |
-| `@dynamicagents/core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                        |
-| `@dynamicagents/core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                    |
-| `@dynamicagents/core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                 |
-| `@dynamicagents/core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                    |
-| `@dynamicagents/core/eslint`       | the `no-deprecated-object-properties` rule                                                                                    |
+| Subpath                                   | What's in it                                                                                                                  |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), env slices, `withAbort`, `truncateOutput`, `sha256Hex` |
+| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                  |
+| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, the job and report types                                                                 |
+| `@dynamicagents/agents-core/agent`        | `StepAgent`, core's tools (`ask_user`, `check_back`, `search_history`)                                                        |
+| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a `StepAgent` dispatches                                                                                |
+| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                          |
+| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gatekeeper-JWT verify, push notify, task store, executor                                                  |
+| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                              |
+| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                     |
+| `@dynamicagents/agents-core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                        |
+| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                    |
+| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                 |
+| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                    |
+| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                    |
 
 `/testing*` and `/eslint` are structurally incapable of entering a runtime graph, and
 `npm run verify:exports` asserts exactly that before every publish.
@@ -578,7 +593,7 @@ A capability is a plugin. Core never imports one — your agent installs it in
 The contract has Think's own shape: tools, actions and prompt blocks.
 
 ```ts
-import { definePlugin } from "@dynamicagents/core";
+import { definePlugin } from "@dynamicagents/agents-core";
 
 export const scraper = (config: { apiKey: string }) =>
   definePlugin({
@@ -600,8 +615,8 @@ exports its `SubAgentSpec` as data; the agent binds it to a class.
 
 The agent assembles its plugins at DO start — never mid-request — and fails on a
 duplicate plugin name, a missing declared binding, or a `PLUGIN_CONTRACT_VERSION`
-mismatch; two plugins offering one tool fail the first turn. Because core, plugins,
-and starter publish from separate repos, one of them is always briefly behind; the
+mismatch; two plugins offering one tool fail the first turn. Because agents-core,
+agents-plugins and the apps on them ship from separate repos, one is always briefly behind; the
 version assert turns the skew into a readable sentence instead of a structural-type
 error several frames from its cause.
 
@@ -634,7 +649,7 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
   auto-named from the file + describe + test names. Cassettes match on method, URL
   and body — never on headers, so a runtime upgrade cannot invalidate them — and a
   request with no active cassette is blocked rather than reaching the network.
-  Point vitest's `globalSetup` at `@dynamicagents/core/testing/vcr-global-setup`.
+  Point vitest's `globalSetup` at `@dynamicagents/agents-core/testing/vcr-global-setup`.
 
 - **Fakes** — scripted streaming models, so a Think turn runs with no model call at
   all. `scriptedModel(rule)` answers each call from the message that started the turn,

@@ -108,7 +108,7 @@ export {
  * the same path and fetches ours from whatever `jku` says — see
  * {@link file://../a2a/verify.ts} for why the two sides share a package rather
  * than a comment. Re-exported to keep it importable from
- * `@dynamicagents/core/worker`.
+ * `@dynamicagents/agents-core/worker`.
  */
 export { JWKS_PATH } from "@dynamicagents/g2a-protocol";
 

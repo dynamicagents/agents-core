@@ -44,7 +44,7 @@ import {
  * package: bump the protocol dependency and ship core and `slack-gatekeeper` in
  * the same deploy.
  *
- * Re-exported below so nothing downstream of `@dynamicagents/core/a2a` has to
+ * Re-exported below so nothing downstream of `@dynamicagents/agents-core/a2a` has to
  * know about the split — an agent imports these from here.
  */
 export {

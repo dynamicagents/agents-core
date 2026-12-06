@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
 
-  // Dev-only. `@dynamicagents/core` is a library and never deploys — this config
+  // Dev-only. `@dynamicagents/agents-core` is a library and never deploys — this config
   // exists so `@cloudflare/vitest-plugin` has a Worker to bind, and so
   // `wrangler types` can generate the runtime types `test/worker.ts` builds
   // against. It is excluded from the published tarball by `package.json`'s

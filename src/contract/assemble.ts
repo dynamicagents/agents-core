@@ -54,7 +54,7 @@ export function assemblePlugins<Env>(
     if (plugin.contractVersion !== PLUGIN_CONTRACT_VERSION) {
       throw new PluginSetupError(
         `plugin "${plugin.name}" was built against plugin contract v${plugin.contractVersion}, ` +
-          `but this @dynamicagents/core speaks v${PLUGIN_CONTRACT_VERSION}. ` +
+          `but this @dynamicagents/agents-core speaks v${PLUGIN_CONTRACT_VERSION}. ` +
           "Upgrade whichever of the two is behind — they publish from separate repos, " +
           "so a release train can leave one lagging."
       );

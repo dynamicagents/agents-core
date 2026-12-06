@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/a2a` — the A2A protocol adapter.
+ * `@dynamicagents/agents-core/a2a` — the A2A protocol adapter.
  *
  * The zero-trust contract in both directions (verify the gatekeeper with its public
  * JWKS, prove ourselves with ours), the accept-and-notify task lifecycle, and the
@@ -13,7 +13,7 @@
  * contract with a token issuer — see {@link file://./verify.ts} for why that is
  * a separate package. They are re-exported here so an agent's imports are
  * unchanged: `IDENTITY_CLAIM`, `TENANT_CLAIM`, `A2A_RPC_PATH` and
- * `GatekeeperIdentity` still come from `@dynamicagents/core/a2a`.
+ * `GatekeeperIdentity` still come from `@dynamicagents/agents-core/a2a`.
  *
  * The pure helpers are re-exported too, because an agent that builds a URL by
  * hand is an agent that can disagree with the gatekeeper about it.

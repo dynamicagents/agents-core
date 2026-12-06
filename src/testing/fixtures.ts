@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/core/testing/fixtures` — the **realm-neutral** slice of the
+ * `@dynamicagents/agents-core/testing/fixtures` — the **realm-neutral** slice of the
  * harness: fixed keys, origins, and task/message builders.
  *
  * Its own subpath because a consumer's `vitest.config.ts` needs it and runs in
@@ -12,7 +12,7 @@
  *
  * ```ts
  * // vitest.config.ts
- * import { GATEKEEPER_ORIGIN, TEST_AGENT_PRIVATE_JWK } from "@dynamicagents/core/testing/fixtures";
+ * import { GATEKEEPER_ORIGIN, TEST_AGENT_PRIVATE_JWK } from "@dynamicagents/agents-core/testing/fixtures";
  *
  * process.env.A2A_SIGNING_KEY ??= JSON.stringify(TEST_AGENT_PRIVATE_JWK);
  * process.env.GATEKEEPER_ORIGINS ??= JSON.stringify([GATEKEEPER_ORIGIN]);

@@ -1,7 +1,7 @@
 /**
- * `@dynamicagents/core/agent` — the step agent.
+ * `@dynamicagents/agents-core/agent` — the step agent.
  *
- * {@link StepAgent} is the per-caller agent a starter subclasses: a Think agent
+ * {@link StepAgent} is the per-caller agent a project subclasses: a Think agent
  * that runs the jobs a task workflow (`/workflow`) starts, and reports each to
  * it. Everything a turn does is Think's; what is here is the part Think does
  * not have — the job, its guarded ledger, its reports, and a job that outlives

@@ -51,7 +51,7 @@ export interface VerifiedCaller {
  * spell another issuer's scope, which a separator the issuer could contain
  * would allow.
  *
- * Not `|`: the sandbox name in `@dynamicagents/plugins` joins its caller and
+ * Not `|`: the sandbox name in `@dynamicagents/agents-plugins` joins its caller and
  * repository halves on a pipe, and a second pipe in the caller half would blur
  * the boundary that join draws.
  */
