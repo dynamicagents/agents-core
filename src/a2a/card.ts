@@ -86,7 +86,7 @@ export interface BuildCardOptions {
    * `{ gatekeeperJwt: { httpAuthSecurityScheme: … } }` to `{ gatekeeperJwt: {} }`
    * on the second pass — a different document from the one that was signed, so
    * the signature fails. A verifier that canonicalizes through
-   * `toJSON(fromJSON(card))` decodes twice; slack-gatekeeper's
+   * `toJSON(fromJSON(card))` decodes twice; slack-gate's
    * `canonicalCardPayload` does exactly that.
    *
    * The SDK this package peers decodes an advertised-schemes card as a fixed

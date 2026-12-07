@@ -218,7 +218,7 @@ export interface A2AWorkerOptions<TEnv = A2ASecretsEnv> {
    *
    * The audience is one half of a two-sided contract: whatever is required here
    * has to be exactly what the calling gatekeeper *mints*, and a mismatch is a 401
-   * on every request. slack-gatekeeper mints
+   * on every request. slack-gate mints
    * `new URL(agent.a2aEndpoint).origin + pathname`, which is what this default
    * matches.
    *
@@ -243,7 +243,7 @@ export interface A2AWorkerOptions<TEnv = A2ASecretsEnv> {
    * Both claim names are one side of the same contract as `audience`: whatever
    * is named here has to be exactly what the calling gatekeeper *mints*. Override
    * them together, or not at all — a deployment fronted by something other than
-   * slack-gatekeeper that renames only the identity claim keeps reading the
+   * slack-gate that renames only the identity claim keeps reading the
    * tenant from a key its gatekeeper never sets, and every request 401s on the
    * empty-tenant comparison below.
    */

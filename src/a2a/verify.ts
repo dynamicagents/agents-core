@@ -41,7 +41,7 @@ import {
  * every request 401s with both builds green.
  *
  * A namespace change is survivable only because both sides read it from one
- * package: bump the protocol dependency and ship core and `slack-gatekeeper` in
+ * package: bump the protocol dependency and ship core and `slack-gate` in
  * the same deploy.
  *
  * Re-exported below so nothing downstream of `@dynamicagents/agents-core/a2a` has to

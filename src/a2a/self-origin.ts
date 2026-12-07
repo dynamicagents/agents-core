@@ -15,7 +15,7 @@
  * The obvious answer is a `SELF_ORIGIN` secret, and it is the wrong one. It
  * restates a value the request already carries, and it has to be kept
  * byte-identical by hand with the origin allowlist on the far side, in every
- * environment, forever. `slack-gatekeeper` discovers its own origin from the
+ * environment, forever. `slack-gate` discovers its own origin from the
  * first signature-verified request rather than being told, for the same reason.
  *
  * ## Where the value comes from
