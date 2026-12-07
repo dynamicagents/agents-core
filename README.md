@@ -148,7 +148,7 @@ against any sibling. A token carrying no tenant claim is rejected rather than tr
 wildcard.
 
 > **Breaking.** Requires a gatekeeper that mints both the endpoint audience and the tenant
-> claim, and registers agents with a tenant id — slack-gatekeeper
+> claim, and registers agents with a tenant id — slack-gate
 > [#62](https://github.com/Looping-AI/slack-gate/pull/62). The two sides do not
 > interoperate across this change in either direction, so they deploy together and
 > registered agents are re-registered.

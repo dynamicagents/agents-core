@@ -34,7 +34,7 @@ import { AGENT_ORIGIN, TEST_AGENT_PRIVATE_JWK } from "../testing/fixtures.js";
  * **Under the SDK this package peers it no longer breaks.** The specs below
  * pin the property in the positive for *both* settings — schemes omitted and
  * schemes advertised — and additionally that an advertised-schemes signature
- * survives the double decode `slack-gatekeeper`'s `canonicalCardPayload` performs.
+ * survives the double decode `slack-gate`'s `canonicalCardPayload` performs.
  * So these tests now serve two purposes: they guard the fixed point, and they are
  * the evidence for flipping the default. If a later SDK regresses the oneof, the
  * advertised-schemes cases fail and the default must stay where it is.
@@ -111,7 +111,7 @@ describe("AgentCard fixed point", () => {
   });
 
   it("keeps an advertised-schemes signature valid through a double-decoding verifier", async () => {
-    // The concrete hazard `card.ts` warns about: slack-gatekeeper's
+    // The concrete hazard `card.ts` warns about: slack-gate's
     // `canonicalCardPayload` decodes a card it already holds typed. Even that
     // now verifies, so nothing on either side is blocking the flip.
     const card = buildBaseCard(manifest, {

@@ -714,7 +714,7 @@ describe("caller routing", () => {
 });
 
 describe("claim-name overrides", () => {
-  // For a deployment fronted by something other than slack-gatekeeper, which
+  // For a deployment fronted by something other than slack-gate, which
   // names these claims in its own namespace.
   const identityClaim = "https://elsewhere.test/identity";
   const tenantClaim = "https://elsewhere.test/tenant";
@@ -867,7 +867,7 @@ describe("GetExtendedAgentCard", () => {
       gatekeeperJwt: { httpAuthSecurityScheme: { scheme: "bearer" } }
     });
 
-    // Verified exactly as slack-gatekeeper does: decode what arrived, re-encode,
+    // Verified exactly as slack-gate does: decode what arrived, re-encode,
     // check the detached JWS. Rejects if the served document is not the one
     // that was signed.
     const { d: _d, ...publicJwk } = TEST_AGENT_PRIVATE_JWK;

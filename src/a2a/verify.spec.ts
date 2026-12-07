@@ -247,7 +247,7 @@ describe("verifyGatekeeperToken", () => {
   });
 
   it("reads the identity from a configured non-default claim", async () => {
-    // The claim is configurable for deployments not behind slack-gatekeeper;
+    // The claim is configurable for deployments not behind slack-gate;
     // the *checks* above are not.
     const claim = "https://example.test/identity";
     const token = await makeGatekeeperToken({
