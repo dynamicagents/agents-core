@@ -20,8 +20,8 @@ import type { VerifiedCaller } from "./caller-scope.js";
  */
 
 /**
- * The verified calling agent at the gate, as the SDK's {@link User}. `userName` is
- * the caller's **scope** (e.g. `https://gate.example#custom:7:analytics`),
+ * The verified calling agent at the gate, as the SDK's {@link User}. `userName`
+ * is the caller's **scope** (e.g. `https://gate.example#custom:7:analytics`),
  * which is the name the agent Durable Object is keyed by, so the SDK's
  * owner-scoped bookkeeping lines up with the isolation this Worker enforces by
  * routing. The claimed key alone would not: two listed gates may name the
