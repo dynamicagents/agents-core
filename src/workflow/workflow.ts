@@ -62,7 +62,7 @@ export interface TaskStep extends AgentWorkflowStep {
   say(text: string): Promise<void>;
   /**
    * Ask the caller a question of the pipeline's own, and return the answer. A
-   * question nobody answered before the gatekeeper gave up on it fails the
+   * question nobody answered before the gate gave up on it fails the
    * task.
    */
   ask(
@@ -574,7 +574,7 @@ export abstract class TaskWorkflow<
         throw new NonRetryableError("the task is closed");
       }
       // A branch that waits on the person until answered, so a pipeline that
-      // waits on nothing else stops the gatekeeper's clock.
+      // waits on nothing else stops the gate's clock.
       await (await this.#host(params)).idle(params.taskId, askId);
       return null;
     });

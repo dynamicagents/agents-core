@@ -85,7 +85,7 @@ export interface SubagentNote {
   /**
    * The notification key this note would be posted under: derived from
    * position, so it is stable across a replay. It is the dedupe id on both
-   * sides — the gatekeeper's, and the artifact's.
+   * sides — the gate's, and the artifact's.
    */
   key: string;
   /**

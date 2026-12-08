@@ -77,7 +77,7 @@ describe("AgentCard fixed point", () => {
     // must not quietly turn the card into an open endpoint.
     const card = buildBaseCard(manifest, { origin: AGENT_ORIGIN });
     expect(card.securityRequirements).toEqual([
-      { schemes: { gatekeeperJwt: { list: [] } } }
+      { schemes: { gateJwt: { list: [] } } }
     ]);
     expect(card.securitySchemes).toEqual({});
 
@@ -101,7 +101,7 @@ describe("AgentCard fixed point", () => {
     ) as { securitySchemes?: Record<string, unknown> };
 
     // `description: ""` is absent: the wire encoding omits protobuf defaults.
-    expect(wire.securitySchemes?.gatekeeperJwt).toEqual({
+    expect(wire.securitySchemes?.gateJwt).toEqual({
       httpAuthSecurityScheme: { scheme: "bearer", bearerFormat: "JWT" }
     });
 
@@ -173,7 +173,7 @@ describe("signCard", () => {
     expect(Array.isArray(signed.signatures)).toBe(true);
     expect((signed.signatures as unknown[]).length).toBe(1);
 
-    // The gatekeeper's side of Trust-On-First-Use: look the key up by the `kid`
+    // The gate's side of Trust-On-First-Use: look the key up by the `kid`
     // in the protected header, then verify.
     const { keys } = publicCardJwks(TEST_AGENT_PRIVATE_JWK);
     const verifier = verifyAgentCardSignature(async (kid) => {
@@ -220,7 +220,7 @@ describe("signCard", () => {
 
 describe("key handling", () => {
   it("refuses a signing key with no kid", () => {
-    // `kid` is required in the JWS protected header and is what the gatekeeper
+    // `kid` is required in the JWS protected header and is what the gate
     // pins on first registration; a key without one fails late and confusingly.
     const { kid: _kid, ...noKid } = TEST_AGENT_PRIVATE_JWK;
     void _kid;

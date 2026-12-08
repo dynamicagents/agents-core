@@ -2,7 +2,7 @@
 
 **The mandatory foundation for a Dynamic Agent on Cloudflare Workers.**
 
-Zero-trust A2A (signed AgentCard, gatekeeper-JWT verification, no shared secrets), and
+Zero-trust A2A (signed AgentCard, gate-JWT verification, no shared secrets), and
 the durable task around agents on [`@cloudflare/think`](https://www.npmjs.com/package/@cloudflare/think):
 a host that owns the A2A task, a workflow that runs it as a pipeline of steps, and step
 agents whose jobs outlive the turns that start them — accept, ask, cancel, delegate,
@@ -48,12 +48,12 @@ npx da-keys
 
 Set the private JWK as `A2A_SIGNING_KEY` (`.env` locally; `wrangler deploy
 --secrets-file .env` or `wrangler secret put` when deployed) and the origins you accept
-calls from as `GATEKEEPER_ORIGINS`:
+calls from as `GATE_ORIGINS`:
 
 ```ini
 # .env
 A2A_SIGNING_KEY={"crv":"Ed25519","d":"…","x":"…","kty":"OKP","kid":"a2a-2026-08-01"}
-GATEKEEPER_ORIGINS=["https://gatekeeper.example.com"]
+GATE_ORIGINS=["https://gate.example.com"]
 ```
 
 The public half is never configured anywhere — the Worker derives it from the private
@@ -95,7 +95,7 @@ export default {
 ```
 
 That handler serves three routes: the public JWKS, a **signed** stub AgentCard at
-`/.well-known/agent-card.json`, and gatekeeper-authenticated JSON-RPC. Every POST is verified
+`/.well-known/agent-card.json`, and gate-authenticated JSON-RPC. Every POST is verified
 before a Durable Object is ever addressed.
 
 #### Agents are tenants
@@ -112,7 +112,7 @@ the shape changes.
 
 The card is the reason it has to be this way rather than a path prefix per agent. Its
 location is a **well-known URI**, which RFC 8615 defines per-authority, so exactly one card
-per origin is discoverable at the path A2A registered with IANA. A gatekeeper resolving
+per origin is discoverable at the path A2A registered with IANA. A gate resolving
 `/.well-known/agent-card.json` against the origin finds that one card whatever prefix an
 agent is mounted behind — and pins its key for all of them.
 
@@ -147,7 +147,7 @@ unauthenticated field in the request body and a token minted for one agent could
 against any sibling. A token carrying no tenant claim is rejected rather than treated as a
 wildcard.
 
-> **Breaking.** Requires a gatekeeper that mints both the endpoint audience and the tenant
+> **Breaking.** Requires a gate that mints both the endpoint audience and the tenant
 > claim, and registers agents with a tenant id — slack-gate
 > [#62](https://github.com/Looping-AI/slack-gate/pull/62). The two sides do not
 > interoperate across this change in either direction, so they deploy together and
@@ -155,21 +155,21 @@ wildcard.
 
 #### Callers are scopes
 
-`GATEKEEPER_ORIGINS` may list several gatekeepers, and each caller of each of them gets
+`GATE_ORIGINS` may list several gates, and each caller of each of them gets
 its own Durable Object. The name those objects are served under composes two things: the
 origin that **signed** the call, which verification established, and the instance key
 that origin **claimed** in its identity token.
 
 Both halves are needed, and only one of them is the issuer's to write. The allowlist
 answers who may call, and every origin on it answers that identically, so it cannot also
-say whom a caller may act as. Composing the name is what says it: a listed gatekeeper
-naming another gatekeeper's caller key is served its own instance under that key and
+say whom a caller may act as. Composing the name is what says it: a listed gate
+naming another gate's caller key is served its own instance under that key and
 never the other caller's tasks, questions or callbacks.
 
 The same applies to tenants, and the decision is explicit: **a listed origin may address
 every tenant the deployment mounts, and reaches only its own instances of each.**
-Registration is one-directional (a gatekeeper pins the agent's card key, not the
-reverse), so an agent holds no record of which gatekeeper was registered for which
+Registration is one-directional (a gate pins the agent's card key, not the
+reverse), so an agent holds no record of which gate was registered for which
 tenant. A deployment needing that boundary has to carry a per-origin tenant
 authorization of its own; nothing here reads one.
 
@@ -180,20 +180,20 @@ authorization of its own; nothing here reads one.
 > unsettled task can no longer be canceled and runs to its own end, and anything a plugin
 > keyed by `callerKey` (a sandbox, a checkout) is created fresh on the next task. Deploy it
 > when little is in flight. There is no fallback to the old name on purpose: where more
-> than one origin is listed, nothing in such an object says which gatekeeper's caller wrote
+> than one origin is listed, nothing in such an object says which gate's caller wrote
 > it, so no caller can be handed its contents.
 
 > **The new names are not disjoint from the old ones, and that is the case to check before
 > deploying.** The old name was the claimed key verbatim, and the protocol leaves that an
-> arbitrary string, so a caller minted as `https://gatekeeper.example#remote:7:analytics`
+> arbitrary string, so a caller minted as `https://gate.example#remote:7:analytics`
 > already named the object that caller `remote:7:analytics` of
-> `https://gatekeeper.example` composes to afterwards. No naming scheme avoids it, since
+> `https://gate.example` composes to afterwards. No naming scheme avoids it, since
 > the old names were every string. What decides whether it matters is who wrote such an
-> object. **Under a single listed origin it stays inside one gatekeeper's own callers:**
+> object. **Under a single listed origin it stays inside one gate's own callers:**
 > both the historical caller that wrote the name and the one composing it now are callers
-> that gatekeeper minted keys for, and telling two of its callers apart has always rested
+> that gate minted keys for, and telling two of its callers apart has always rested
 > on it minting them distinct keys, which nothing on this side can check. A second listed
-> origin is what lets such an object cross between gatekeepers, which is the boundary the
+> origin is what lets such an object cross between gates, which is the boundary the
 > composition draws. A deployment that has listed a second origin, and needs the isolation
 > to hold over state already written, moves the affected objects to a Durable Object class
 > the old names were never written to: a new class name and a migration of its own.
@@ -210,7 +210,7 @@ state:
 | **step agent**    | `StepAgent` (`/agent`)       | a step job and its conversation: a Think agent that runs the job over as many turns as it needs, and reports to the workflow |
 
 `SendMessage` reaches the host, which records the task and starts its workflow. Every
-word the gatekeeper hears comes from the host; a step agent speaks no A2A. A tenant
+word the gate hears comes from the host; a step agent speaks no A2A. A tenant
 with one agent is a one-step pipeline.
 
 ```ts
@@ -303,13 +303,13 @@ export class MyAgent extends StepAgent<Env> {
 **The pipeline's helpers.** `step.agent(name, { agent, input, role?, key?, joins?,
 reconcile })` runs a job on a step agent (`agent` is its binding name, and the
 instance is always the caller's) and returns its reply. `joins: true` makes the step
-the task's taker of joined messages: a message the gatekeeper sends onto the open
+the task's taker of joined messages: a message the gate sends onto the open
 task, rather than as a new one, becomes the job's next turn, in Think's order. With
-no such step running, a joined message is refused, and the gatekeeper starts a task
+no such step running, a joined message is refused, and the gate starts a task
 with it instead. `step.ask(name, request, { reconcile })` asks the caller questions
 of the pipeline's own, in the g2a form, and returns their answers keyed by question
-id; one nobody answered before the gatekeeper gave up on it fails the task. The task
-waits on the person (`input-required`, which stops the gatekeeper's clock) only once
+id; one nobody answered before the gate gave up on it fails the task. The task
+waits on the person (`input-required`, which stops the gate's clock) only once
 every job and question of the pipeline's running waits on one; a step the pipeline
 runs itself counts as working. `step.say(text)` pushes one progress line. `step.do`
 is Workflows' own. A step whose job reports `failed` runs once more, as
@@ -342,7 +342,7 @@ nothing waits behind them: a result, a joined message and each answer get their 
 in Think's order. Core also gives it `search_history` over the conversation's own
 full-text index. A choice always takes
 a typed answer too, and an answer that does not fit the questions is refused to the
-gatekeeper with why. A question naming an `artifact` is an approval of it: it carries
+gate with why. A question naming an `artifact` is an approval of it: it carries
 the artifact's id and link, the caller answers Approve, Reject or with a typed
 comment, the answer is filed on the artifact, and approving it locks it. Which artifacts a
 model may ask about is `mayAskApproval`'s to say — by default, one this caller opened
@@ -509,7 +509,7 @@ test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core/agent`        | `StepAgent`, core's tools (`ask_user`, `check_back`, `search_history`)                                                        |
 | `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a `StepAgent` dispatches                                                                                |
 | `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                          |
-| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gatekeeper-JWT verify, push notify, task store, executor                                                  |
+| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                        |
 | `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                              |
 | `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                     |
 | `@dynamicagents/agents-core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                        |
@@ -528,31 +528,31 @@ test harness cannot reach a production bundle.
 No secret ever crosses the boundary, in either direction.
 
 ```
-Gatekeeper ──── EdDSA JWT, jku → its public JWKS ────▶ Agent    "the agent knows the gatekeeper"
-Agent   ──── signed AgentCard, jku → its JWKS  ────▶ Gatekeeper  "the gatekeeper knows the agent"
+Gate  ──── EdDSA JWT, jku → its public JWKS ────▶ Agent   "the agent knows the gate"
+Agent ──── signed AgentCard, jku → its JWKS ────▶ Gate    "the gate knows the agent"
 ```
 
-`verifyGatekeeperToken` runs four checks, in this order, on every single call:
+`verifyGateToken` runs four checks, in this order, on every single call:
 
 1. **`jku` present** in the protected header (RFC 7515 §4.1.2).
 2. **`jku` origin is allowlisted** — validated _before_ the fetch, so an attacker
    cannot point `jku` at a JWKS they control.
-3. **`iss` origin equals `jku` origin** — one listed gatekeeper cannot impersonate another.
+3. **`iss` origin equals `jku` origin** — one listed gate cannot impersonate another.
 4. **`jwtVerify` pinned to EdDSA.**
 
 All four are load-bearing. Do not make any of them optional, and do not add a
-local-development bypass — run a local gatekeeper instead. `verify.spec.ts` asserts each
+local-development bypass — run a local gate instead. `verify.spec.ts` asserts each
 one negatively, including that an unlisted `jku` is rejected _before_ any network
 call happens.
 
 The agent's card is signed over its **wire (protobuf-JSON) encoding**, which is what
 makes the served document a fixed point under the repeated decoding a verifier
-performs. A gatekeeper pins the card's `kid` + `jku` on first registration
+performs. A gate pins the card's `kid` + `jku` on first registration
 (Trust-On-First-Use).
 
 ### Calling out, and knowing your own origin
 
-The same key proves this agent to services that are not the gatekeeper — another agent,
+The same key proves this agent to services that are not the gate — another agent,
 or any service that verifies against the published JWKS. `signCallerToken` mints the
 short-lived token for that: `iss` is
 this deployment's origin, `jku` is derived from it, and the audience is normalized to a
@@ -655,14 +655,14 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
   all. `scriptedModel(rule)` answers each call from the message that started the turn,
   which is the shape that survives a task spanning several turns; `mockModel(...steps)`
   plays a fixed sequence.
-- **Fixtures** — Ed25519 keypairs and a gatekeeper-JWT signer, so the zero-trust path is
-  exercisable end to end without a real gatekeeper.
+- **Fixtures** — Ed25519 keypairs and a gate-JWT signer, so the zero-trust path is
+  exercisable end to end without a real gate.
 - **`createAgentHarness`** — the assembly of all of the above: send one A2A turn the
-  way a gatekeeper does, and capture what comes back.
+  way a gate does, and capture what comes back.
 
   ```ts
   const harness = createAgentHarness({ worker, env, tenant: "generic" });
-  using _ = harness.interceptGatekeeper();
+  using _ = harness.interceptGate();
 
   const accepted = await harness.send("what's the weather?");
   const done = await harness.waitForTerminal(accepted.id);
@@ -675,7 +675,7 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 
   It exists because the pieces above were never the hard part. The audience is the
   **endpoint**, not the origin; the tenant claim has to match the tenant in the
-  body; `SendMessage` is refused without a push config; and the gatekeeper's JWKS has
+  body; `SendMessage` is refused without a push config; and the gate's JWKS has
   to be reachable or every spec below it reports a 401 about something else. Four
   facts, wrong the first time in every consumer that wrote this by hand.
 
@@ -689,7 +689,7 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 - **A loop.** Think runs the turn. Core adds the task host, the workflow and the step
   job around it.
 - **Numbers.** Model ids, compaction thresholds, output ceilings are the agent's.
-  There are no budgets: the gatekeeper cancels a task that has not settled within the
+  There are no budgets: the gate cancels a task that has not settled within the
   hour.
 - **A model fallback.** A transient failure is retried by the AI SDK and an
   interrupted turn is continued by Think's recovery.
@@ -702,7 +702,7 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 - **Node** ≥ 24 (for build and test only — the package itself runs on workerd)
 - **Bindings:** `AI`, per tenant a task host, its workflow and its step agents,
   `ARTIFACTS`
-- **Secrets:** `A2A_SIGNING_KEY`, `GATEKEEPER_ORIGINS`
+- **Secrets:** `A2A_SIGNING_KEY`, `GATE_ORIGINS`
 - **Peers, never bundled:** `@cloudflare/think`, `@cloudflare/computer`, `agents`, `ai`, `@modelcontextprotocol/client`
 
 That last point is not stylistic: two copies of `agents` in one Worker breaks the

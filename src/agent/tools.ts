@@ -272,7 +272,7 @@ export const CHECK_BACK_TOOL_NAME = "check_back";
 
 /**
  * The floor stops a loop of one-second turns polling faster than anything it
- * watches could change. The ceiling is the gatekeeper's: it cancels a task
+ * watches could change. The ceiling is the gate's: it cancels a task
  * that has not settled within the hour.
  */
 export const MIN_CHECK_BACK_SECONDS = 10;

@@ -41,7 +41,7 @@ import worker, {
 
 /**
  * The step agent, driven end to end through core's real edge: every scenario
- * goes in as a gatekeeper-signed `SendMessage` to the host, runs as a one-step
+ * goes in as a gate-signed `SendMessage` to the host, runs as a one-step
  * pipeline's job on a test agent, and comes out as push callbacks. The agent is
  * read only for what a callback cannot carry: the job's ledger, its reports,
  * and whether a sub-agent actually stopped.
@@ -65,7 +65,7 @@ function harnessFor(label: string, binding: AgentBinding = "TEST_AGENT") {
   const ns = testEnv[binding] as DurableObjectNamespace<TestAgent>;
   /** A stub an abort broke stays broken, so the reads take a fresh one. */
   // Named by the caller's **scope**, which is the identity key bound to the
-  // gatekeeper origin that signed for it: the edge routes a turn there, so a
+  // gate origin that signed for it: the edge routes a turn there, so a
   // spec reading a job's ledger has to look there too.
   const scope = harness.callerScope;
   const stub = () => ns.get(ns.idFromName(scope));
@@ -186,7 +186,7 @@ async function asked(
   );
 }
 
-/** A `SendMessage` under a chosen `messageId`, as a gatekeeper retry sends it. */
+/** A `SendMessage` under a chosen `messageId`, as a gate retry sends it. */
 async function sendAs(
   harness: AgentHarness,
   messageId: string,
@@ -276,7 +276,7 @@ function reportsOf(job: JobDebug): string[] {
 describe("a one-step task", () => {
   it("accepts a turn and calls back exactly once", async () => {
     const { harness, debug, settled } = harnessFor("accept");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("echo:hello there");
     expect(String(accepted.status.state)).toContain("SUBMITTED");
@@ -300,7 +300,7 @@ describe("a one-step task", () => {
 
   it("runs one job for a redelivered messageId", async () => {
     const { harness } = harnessFor("redeliver");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const first = await sendAs(harness, "gk-m1", "echo:said once");
     const second = await sendAs(harness, "gk-m1", "echo:said once");
@@ -313,7 +313,7 @@ describe("a one-step task", () => {
 
   it("fails a task when the turn errors, and its retry errors too", async () => {
     const { harness } = harnessFor("error");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("boom");
     const failed = await harness.waitForTerminal(accepted.id);
@@ -329,7 +329,7 @@ describe("a one-step task", () => {
   /** Stored reasoning is counted toward compaction and read by nobody. */
   it("stores what the model said, and none of its reasoning", async () => {
     const { harness, stub } = harnessFor("reasoning");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("reason:considered");
     const done = await harness.waitForTerminal(accepted.id);
@@ -364,7 +364,7 @@ describe("a one-step task", () => {
 describe("what the model says before a tool call", () => {
   it("reaches the caller while the tool is still running", async () => {
     const { harness, holding, release } = harnessFor("flush");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("narrate:held");
     await until("the step's tool to park", holding, (keys) =>
@@ -393,7 +393,7 @@ describe("what the model says before a tool call", () => {
 
   it("is flushed once a step, on the first tool call", async () => {
     const { harness, debug, holding, release } = harnessFor("flush-latch");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("twocalls:held");
     // The step's last call parks, so what follows reads an open step.
@@ -422,7 +422,7 @@ describe("what the model says before a tool call", () => {
 describe("cancellation", () => {
   it("cancels a turn that is still running, and never calls back as done", async () => {
     const { harness, debug, host, settled } = harnessFor("cancel");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("wait:20");
     await until(
@@ -454,7 +454,7 @@ describe("cancellation", () => {
 describe("asking the caller", () => {
   it("parks on a question, and completes once it is answered", async () => {
     const { harness } = harnessFor("ask");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("ask:which one?");
     const [parked] = await asked(harness, accepted.id);
@@ -483,7 +483,7 @@ describe("asking the caller", () => {
   });
 
   /**
-   * Refused out loud: a gatekeeper told nothing would show the question
+   * Refused out loud: a gate told nothing would show the question
    * answered while the task waits on, until something cancels it.
    */
   it.each<[string, Record<string, HitlAnswer>, RegExp]>([
@@ -507,7 +507,7 @@ describe("asking the caller", () => {
     "refuses a reply with %s, and stays parked",
     async (_label, answers, why) => {
       const { harness, debug } = harnessFor("bad-answer");
-      using _ = harness.interceptGatekeeper();
+      using _ = harness.interceptGate();
 
       const accepted = await harness.send("ask:which one?");
       const [parked] = await asked(harness, accepted.id);
@@ -523,7 +523,7 @@ describe("asking the caller", () => {
 
   it("takes a typed answer in place of an option", async () => {
     const { harness } = harnessFor("typed");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("ask:which one?");
     const [parked] = await asked(harness, accepted.id);
@@ -537,7 +537,7 @@ describe("asking the caller", () => {
 
   it("asks several questions in one call, and reads every answer in one message", async () => {
     const { harness } = harnessFor("form");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("form:");
     const [parked] = await asked(harness, accepted.id);
@@ -587,7 +587,7 @@ describe("asking the caller", () => {
 
   it("ignores a reply naming a question this task never asked", async () => {
     const { harness, debug } = harnessFor("foreign");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("ask:which one?");
     await asked(harness, accepted.id);
@@ -602,7 +602,7 @@ describe("asking the caller", () => {
 
   it("tells the model a question expired, and finishes on what it says", async () => {
     const { harness, debug } = harnessFor("expire");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("ask:which one?");
     const [parked] = await asked(harness, accepted.id);
@@ -633,7 +633,7 @@ describe("asking the caller to approve an artifact", () => {
 
   it("parks on an approval carrying the artifact's link", async () => {
     const { harness, scope } = harnessFor("approve-park");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const accepted = await harness.send(`approve-artifact:${token}`);
@@ -653,7 +653,7 @@ describe("asking the caller to approve an artifact", () => {
 
   it("locks an approved artifact, and tells the model", async () => {
     const { harness, scope } = harnessFor("approve-yes");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const accepted = await harness.send(`approve-artifact:${token}`);
@@ -682,7 +682,7 @@ describe("asking the caller to approve an artifact", () => {
    */
   it("leaves the question in the history as the call it was, artifact and all", async () => {
     const { harness, agent, scope } = harnessFor("approve-history");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const accepted = await harness.send(`approve-artifact:${token}`);
@@ -712,7 +712,7 @@ describe("asking the caller to approve an artifact", () => {
 
   it("records a rejection and a comment without locking", async () => {
     const { harness, scope } = harnessFor("approve-no");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const rejected = await harness.send(`approve-artifact:${token}`);
@@ -751,7 +751,7 @@ describe("asking the caller to approve an artifact", () => {
    */
   it("tells the model an answer that another answer overtook", async () => {
     const { harness, scope } = harnessFor("approve-race");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const first = await harness.send(`approve-artifact:${token}`);
@@ -779,7 +779,7 @@ describe("asking the caller to approve an artifact", () => {
 
   it("files only the approval of a form that also asks a choice", async () => {
     const { harness, scope } = harnessFor("approve-form");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const accepted = await harness.send(`approve-form:${token}`);
@@ -842,7 +842,7 @@ describe("asking the caller to approve an artifact", () => {
     ["one with no owner at all", async () => plan()]
   ])("tells the model it cannot ask about %s", async (_label, make) => {
     const { harness, scope } = harnessFor("approve-refused");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const artifact = await make(scope);
 
     const accepted = await harness.send(`approve-artifact:${artifact}`);
@@ -867,7 +867,7 @@ describe("asking the caller to approve an artifact", () => {
   it("leaves another caller's artifact untouched when a caller tries to approve it", async () => {
     const owner = harnessFor("approve-owner");
     const stranger = harnessFor("approve-stranger");
-    using _ = stranger.harness.interceptGatekeeper();
+    using _ = stranger.harness.interceptGate();
     const token = await plan(owner.scope);
 
     const accepted = await stranger.harness.send(`approve-artifact:${token}`);
@@ -891,7 +891,7 @@ describe("asking the caller to approve an artifact", () => {
    */
   it("records nothing when the artifact settled while the question was out", async () => {
     const { harness, scope } = harnessFor("approve-settled-late");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const token = await plan(scope);
 
     const accepted = await harness.send(`approve-artifact:${token}`);
@@ -916,7 +916,7 @@ describe("asking the caller to approve an artifact", () => {
 describe("an awaited sub-agent", () => {
   it("answers with the child's result, and files its note once", async () => {
     const { harness, debug } = harnessFor("delegate");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("delegate:sleep:1");
     const done = await harness.waitForTerminal(accepted.id);
@@ -961,7 +961,7 @@ describe("an awaited sub-agent", () => {
 
   it("files a note at the time the child says it happened", async () => {
     const { harness, debug } = harnessFor("delegate-at");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("delegate:note-at");
     await harness.waitForTerminal(accepted.id);
@@ -978,7 +978,7 @@ describe("an awaited sub-agent", () => {
 
   it("files a note the live path missed, from the replay", async () => {
     const { harness, debug } = harnessFor("noprogress", "NOPROGRESS_AGENT");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("noprogress:delegate:sleep:1");
     await harness.waitForTerminal(accepted.id);
@@ -1008,7 +1008,7 @@ describe("an awaited sub-agent", () => {
 
   it("is stopped when the task is canceled", async () => {
     const { harness, debug } = harnessFor("delegate-cancel");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("delegate:sleep:20");
     await until(
@@ -1029,7 +1029,7 @@ describe("an awaited sub-agent", () => {
 describe("a detached sub-agent", () => {
   it("keeps the job working until the run reports, then answers once", async () => {
     const { harness, debug } = harnessFor("bg");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate:sleep:1");
     const done = await harness.waitForTerminal(accepted.id);
@@ -1052,7 +1052,7 @@ describe("a detached sub-agent", () => {
 
   it("settles only once every run has reported", async () => {
     const { harness } = harnessFor("bg-two");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate2:sleep:1|sleep:4");
     await until(
@@ -1069,7 +1069,7 @@ describe("a detached sub-agent", () => {
 
   it("is stopped with the task, and its late finish is ignored", async () => {
     const { harness, debug } = harnessFor("bg-cancel");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate:sleep:20");
     await until(
@@ -1092,7 +1092,7 @@ describe("a detached sub-agent", () => {
 
   it("starts nothing for a job stopped while it prepares, and releases what was prepared", async () => {
     const { harness, debug } = harnessFor("bg-prepare");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate:slowprep");
     // Pushed as the tool call starts, so `prepare` is running.
@@ -1111,7 +1111,7 @@ describe("a detached sub-agent", () => {
 
   it("does not leave the job open when the dispatch is refused, and releases what was prepared", async () => {
     const { harness, debug } = harnessFor("capped", "CAPPED_AGENT");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("capped:bgdelegate:sleep:1");
     const done = await harness.waitForTerminal(accepted.id);
@@ -1171,7 +1171,7 @@ describe("a detached sub-agent", () => {
 
   it("reports a run the runtime cut twice whole, though its turn is two messages", async () => {
     const { harness, stub, debug } = harnessFor("bg-cut");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate:cut:2");
     for (const n of [1, 2]) {
@@ -1208,7 +1208,7 @@ describe("a detached sub-agent", () => {
    */
   it("continues a run cut after it has worked longer than Think's staleness cutoff", async () => {
     const { harness, stub, debug } = harnessFor("bg-stale-cut");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate:cut:1");
     const runId = await until(
@@ -1252,7 +1252,7 @@ describe("a run's transcript", () => {
 
   it("is the run's own, with a link of its own, and ends with the run", async () => {
     const { harness, debug } = harnessFor("pages-two");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate2:sleep:1|sleep:2");
     await harness.waitForTerminal(accepted.id);
@@ -1275,7 +1275,7 @@ describe("a run's transcript", () => {
    */
   it("is ended by a run that reopened it and was refused", async () => {
     const { harness } = harnessFor("pages-refused", "CAPPED_AGENT");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const page = crypto.randomUUID();
     const artifacts = requireArtifactsStub(testEnv);
     const token = await artifacts.createArtifact(
@@ -1295,7 +1295,7 @@ describe("a run's transcript", () => {
 
   it("is carried on by a run that continues it, with no second link", async () => {
     const { harness } = harnessFor("pages-same");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const page = crypto.randomUUID();
 
     const first = await harness.send(`delegate:same-page:${page}:one`);
@@ -1331,7 +1331,7 @@ describe("a run's transcript", () => {
 describe("a result that lands while the person is being asked", () => {
   it("runs as a turn of its own, and the question stays open", async () => {
     const { harness, debug } = harnessFor("bg-parked");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgask:sleep:1");
     const [parked] = await asked(harness, accepted.id);
@@ -1368,7 +1368,7 @@ describe("a result that lands while the person is being asked", () => {
 
   it("asks about each result as it lands, both questions open at once", async () => {
     const { harness, debug } = harnessFor("bg-asks");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send(
       "bgdelegate2:please-ask:1|please-ask:2"
@@ -1467,7 +1467,7 @@ describe("a turn the runtime cuts", () => {
   it("is continued under its submission, and its job reports once", async () => {
     const agent = harnessFor("cut");
     const { harness, stub, debug } = agent;
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("wait:4");
     await cutMidStep(agent, accepted.id);
@@ -1484,7 +1484,7 @@ describe("a turn the runtime cuts", () => {
   it("fails its job on Think's own staleness cutoff, and is not run beside the retry", async () => {
     const agent = harnessFor("stale", "STALE_AGENT");
     const { harness, stub, debug, jobDebug } = agent;
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("stale:wait:4");
     await cutMidStep(agent, accepted.id);
@@ -1504,7 +1504,7 @@ describe("a turn the runtime cuts", () => {
   it("is declined once its job was canceled, and the agent runs its next job", async () => {
     const agent = harnessFor("cut-cancel");
     const { harness, stub, debug } = agent;
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("wait:4");
     // The stop's first write, held, with the cut before it reached the turn.
@@ -1745,7 +1745,7 @@ describe("stopping a job's work", () => {
 describe("check_back", () => {
   it("ends the turn, keeps the job open, and settles after the wake", async () => {
     const { harness, debug } = harnessFor("checkback");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("checkback:10");
     const waiting = await until(
@@ -1865,7 +1865,7 @@ describe("a turn for a job that has ended", () => {
 
   it("stops at its next step when its job ends while it runs", async () => {
     const { harness, agent, debug } = harnessFor("closing");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("closing:2");
     const stepJobId = `${accepted.id}:main`;

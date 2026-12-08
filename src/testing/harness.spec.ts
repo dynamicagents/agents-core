@@ -20,7 +20,7 @@ import { createAgentHarness } from "./harness.js";
 import { TEST_TENANT } from "./auth.js";
 import {
   AGENT_ORIGIN,
-  GATEKEEPER_ORIGIN,
+  GATE_ORIGIN,
   TEST_AGENT_PRIVATE_JWK
 } from "./fixtures.js";
 
@@ -56,7 +56,7 @@ interface TestEnv extends A2ASecretsEnv {
 
 const env: TestEnv = {
   A2A_SIGNING_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
-  GATEKEEPER_ORIGINS: GATEKEEPER_ORIGIN
+  GATE_ORIGINS: GATE_ORIGIN
 };
 
 /** Accepted turns, so a spec can read what the edge actually forwarded. */
@@ -106,7 +106,7 @@ const worker = { fetch: handler };
 describe("createAgentHarness", () => {
   it("mints a token the edge accepts, and gets back a submitted Task", async () => {
     const harness = createAgentHarness({ worker, env, tenant: TEST_TENANT });
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const task = await harness.send("what's the weather?");
 
@@ -148,7 +148,7 @@ describe("createAgentHarness", () => {
     // Proves the scoping above is load-bearing rather than decorative: the
     // harness can mint a mismatched token, and the edge must refuse it.
     const harness = createAgentHarness({ worker, env, tenant: TEST_TENANT });
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const res = await harness.rpc(
       {
@@ -177,15 +177,15 @@ describe("createAgentHarness", () => {
     expect(await res.text()).toMatch(/tenant|unauthoriz/i);
   });
 
-  it("serves the gatekeeper JWKS and 404s anything else", async () => {
+  it("serves the gate JWKS and 404s anything else", async () => {
     // The third. Without the JWKS reachable, every token fails to verify and
     // every spec below it reports a 401 that has nothing to do with its subject.
     // The 404 is deliberate: an unexpected outbound call fails loudly instead of
     // hanging or escaping the isolate.
     const harness = createAgentHarness({ worker, env, tenant: TEST_TENANT });
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
-    const jwks = await fetch(`${GATEKEEPER_ORIGIN}/.well-known/jwks.json`);
+    const jwks = await fetch(`${GATE_ORIGIN}/.well-known/jwks.json`);
     expect(jwks.ok).toBe(true);
     expect(await jwks.json()).toHaveProperty("keys");
 
@@ -202,7 +202,7 @@ describe("createAgentHarness", () => {
     // exact producer the agent uses. Hand-rolling the shape here would
     // test the harness against a message no agent actually sends.
     const harness = createAgentHarness({ worker, env, tenant: TEST_TENANT });
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const task = await harness.send("hello");
     const terminal = buildCompletedTask(task.id, task.contextId, "the reply");
@@ -238,7 +238,7 @@ describe("createAgentHarness", () => {
     const before = globalThis.fetch;
     {
       const harness = createAgentHarness({ worker, env, tenant: TEST_TENANT });
-      using _ = harness.interceptGatekeeper();
+      using _ = harness.interceptGate();
       expect(globalThis.fetch).not.toBe(before);
     }
     expect(globalThis.fetch).toBe(before);
@@ -246,12 +246,12 @@ describe("createAgentHarness", () => {
 });
 
 /**
- * What a gatekeeper sends onto a Task parked on a question: an answer, or word
+ * What a gate sends onto a Task parked on a question: an answer, or word
  * that the question expired.
  *
  * Driven against an edge whose agent records what reached it, because what the
  * harness owes a consumer is exactly that: a reply shaped so the edge takes it
- * as an answer, under the message id a real gatekeeper would give it.
+ * as an answer, under the message id a real gate would give it.
  */
 describe("replying to a question through the harness", () => {
   const replies: unknown[] = [];
@@ -285,13 +285,13 @@ describe("replying to a question through the harness", () => {
   });
   const parkedWorker = { fetch: parkedHandler };
 
-  it("answers the way the gatekeeper answers", async () => {
+  it("answers the way the gate answers", async () => {
     const harness = createAgentHarness({
       worker: parkedWorker,
       env,
       tenant: TEST_TENANT
     });
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const task = await harness.answer(
       "t1",
@@ -303,7 +303,7 @@ describe("replying to a question through the harness", () => {
     expect(task.id).toBe("t1");
     expect(replies.at(-1)).toEqual({
       taskId: "t1",
-      // The gatekeeper's own derivation, so a second call is the same answer.
+      // The gate's own derivation, so a second call is the same answer.
       messageId: "harness-push-token:r:q1",
       reply: {
         kind: "answer",
@@ -313,13 +313,13 @@ describe("replying to a question through the harness", () => {
     });
   });
 
-  it("expires a question the way the gatekeeper expires one", async () => {
+  it("expires a question the way the gate expires one", async () => {
     const harness = createAgentHarness({
       worker: parkedWorker,
       env,
       tenant: TEST_TENANT
     });
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     await harness.timeout("t1", "q1");
 

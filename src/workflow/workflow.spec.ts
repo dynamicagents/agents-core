@@ -202,7 +202,7 @@ async function sendAs(
 }
 
 /**
- * Send a message onto a task, as the gatekeeper does, until the task's job is
+ * Send a message onto a task, as the gate does, until the task's job is
  * there to take it: one sent before its start step has run is refused.
  */
 async function joinOnce(
@@ -263,7 +263,7 @@ describe("G0: the base class owns run()", () => {
 
   it("gives a pipeline that declares run() its host and its helpers", async () => {
     const { harness } = setup("g0");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("echo:hello");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
@@ -274,7 +274,7 @@ describe("G0: the base class owns run()", () => {
 describe("G1: the edge → the host → the workflow", () => {
   it("makes one instance per task, id = task id, and reports its verdict", async () => {
     const { harness } = setup("g1-one");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("echo:one");
     await using instance = await introspectWorkflowInstance(
       testEnv.TEST_TASK,
@@ -292,7 +292,7 @@ describe("G1: the edge → the host → the workflow", () => {
 
   it("starts nothing for a redelivered messageId", async () => {
     const { scope, harness } = setup("g1-redeliver");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const messageId = crypto.randomUUID();
     const first = await sendAs(harness, messageId, "echo:once");
     const second = await sendAs(harness, messageId, "echo:once");
@@ -310,7 +310,7 @@ describe("G1: the edge → the host → the workflow", () => {
   for (const boundary of ["row", "create", "tracking"] as const) {
     it(`recovers from a start cut after the ${boundary}, to one instance`, async () => {
       const { key, scope, harness, host } = setup(`g1-${boundary}`);
-      using _ = harness.interceptGatekeeper();
+      using _ = harness.interceptGate();
       const messageId = crypto.randomUUID();
       const taskId = crypto.randomUUID();
       const turn = {
@@ -393,7 +393,7 @@ describe("G1: the edge → the host → the workflow", () => {
 
   it("settles a task whose completion report never arrived, on the next read", async () => {
     const { harness } = setup("g1-reconcile");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("echo:lost:the report");
     await until(
       "complete",
@@ -415,7 +415,7 @@ describe("G1: the edge → the host → the workflow", () => {
 
   it("fails a pipeline that throws, in this deployment's words", async () => {
     const { harness } = setup("g1-throw");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("throw");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_FAILED");
@@ -427,7 +427,7 @@ describe("G1: the edge → the host → the workflow", () => {
 describe("G2: a pipeline of different agents", () => {
   it("runs a step on each of two namespaces, feeding one to the next", async () => {
     const { harness, agentB, reports } = setup("g2");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("two:hello");
     const done = await harness.waitForTerminal(task.id);
     expect(done.text).toBe("B saw hello");
@@ -443,7 +443,7 @@ describe("G2: a pipeline of different agents", () => {
 
   it("returns from the start step while the job is still working", async () => {
     const { harness } = setup("g2-start");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const sent = Date.now();
     const task = await harness.send("wait:3");
     await using instance = await introspectWorkflowInstance(
@@ -462,7 +462,7 @@ describe("G2: a pipeline of different agents", () => {
 describe("G3: a job that spans turns", () => {
   it("stays open across its background run's follow-up, and reports once", async () => {
     const { harness, reports } = setup("g3");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("bgdelegate:sleep:1");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
@@ -479,7 +479,7 @@ describe("G3: a job that spans turns", () => {
 describe("G4: a step agent's question", () => {
   it("relays the job's ask_user through the host, and completes on the answer", async () => {
     const { harness, reports } = setup("g4");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:which one?");
     const question = await lastQuestion(harness, task.id);
     expect(question.type).toBe(HITL_REQUEST_TYPE);
@@ -504,7 +504,7 @@ describe("G4: a step agent's question", () => {
 
   it("holds two questions open at once, and takes their answers in either order", async () => {
     const { harness } = setup("g4-two");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:first?");
     const first = await lastQuestion(harness, task.id, 1);
     // A message that joins the task asks a second question beside the first.
@@ -535,7 +535,7 @@ describe("G4: a step agent's question", () => {
 describe("G5: stopping", () => {
   it("cancels mid-job: instance terminated, job stopped and kept, no callback", async () => {
     const { harness, agent, debug, settled } = setup("g5-job");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("bgdelegate:sleep:30");
     await harness.waitForState(task.id, "TASK_STATE_WORKING");
     const stepJobId = `${task.id}:main`;
@@ -574,7 +574,7 @@ describe("G5: stopping", () => {
 
   it("cancels a task parked on its job's question", async () => {
     const { harness, debug } = setup("g5-question");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:still there?");
     await lastQuestion(harness, task.id);
     await cancel(harness, task.id);
@@ -594,7 +594,7 @@ describe("G5: stopping", () => {
 
   it("tells the job a question expired, and lets it decide", async () => {
     const { harness, debug } = setup("g5-expiry");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:anyone?");
     const question = await lastQuestion(harness, task.id);
     await harness.timeout(task.id, question.requestId);
@@ -691,7 +691,7 @@ describe("G5: stopping", () => {
 describe("G10: a message that joins the task", () => {
   it("runs in the task while the job works, and the task ends once", async () => {
     const { harness } = setup("g10-working");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("bgdelegate:sleep:3");
     await harness.waitForState(task.id, "TASK_STATE_WORKING");
 
@@ -713,7 +713,7 @@ describe("G10: a message that joins the task", () => {
 
   it("runs while a question is open, and leaves the question open", async () => {
     const { harness } = setup("g10-asking");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:which one?");
     const question = await lastQuestion(harness, task.id);
     await harness.waitForState(task.id, "TASK_STATE_INPUT_REQUIRED");
@@ -735,13 +735,13 @@ describe("G10: a message that joins the task", () => {
 
   it("is answered with the task, not refused, when sent again after the task ended", async () => {
     const { harness } = setup("g10-replay");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("bgdelegate:sleep:1");
     const messageId = crypto.randomUUID();
     await joinOnce(harness, task.id, "echo:once more", messageId);
     await harness.waitForTerminal(task.id);
 
-    // The gatekeeper lost the accept and sends the same message again.
+    // The gate lost the accept and sends the same message again.
     const res = await harness.rpc({
       jsonrpc: "2.0",
       id: 6,
@@ -769,7 +769,7 @@ describe("G10: a message that joins the task", () => {
 
   it("is handed to the job even when it arrives in one batch after the job went idle", async () => {
     const { harness, agent, host } = setup("g10-batch");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     // Both lost, so the pull brings them together: the idle report, then the
     // join that came in before it was read.
     await agent.dropReport(0);
@@ -783,7 +783,7 @@ describe("G10: a message that joins the task", () => {
 
   it("reaches the retry of a job that failed before reading it", async () => {
     const { harness, agent, host } = setup("g10-retry");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     await agent.dropReport(0);
     await host.dropInput(0);
     const task = await harness.send("flaky");
@@ -797,7 +797,7 @@ describe("G10: a message that joins the task", () => {
 
   it("reaches the retry of a job that failed after taking it", async () => {
     const { harness, agent } = setup("g10-retry-late");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     // The failure's report is late, so the join is read and handed first, to
     // a job that has already ended and runs nothing more.
     await agent.dropReport(0);
@@ -810,7 +810,7 @@ describe("G10: a message that joins the task", () => {
 
   it("closes the questions of a step that failed, and refuses an answer to one", async () => {
     const { harness } = setup("g10-retry-asked");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:first?");
     const first = await lastQuestion(harness, task.id);
     await harness.waitForState(task.id, "TASK_STATE_INPUT_REQUIRED");
@@ -832,7 +832,7 @@ describe("G10: a message that joins the task", () => {
 
   it("leaves the caller on input-required when a question posts behind it", async () => {
     const { harness } = setup("g10-question-order");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     // The first empty `working` post fails once, so the state slot holds its
     // place in the queue ahead of the question asked after it.
     const intercept = globalThis.fetch;
@@ -885,7 +885,7 @@ describe("G10: a message that joins the task", () => {
 
   it("works again the moment its last question is answered", async () => {
     const { harness, host } = setup("g10-answered-state");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     // The answer's event is lost, so the agent cannot be the one to say so.
     await host.dropInput(0);
     const task = await harness.send("ask:which one?");
@@ -903,7 +903,7 @@ describe("G10: a message that joins the task", () => {
 
   it("refuses an answer that does not parse, rather than joining it", async () => {
     const { harness } = setup("g10-bad-answer");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:which one?");
     await harness.waitForState(task.id, "TASK_STATE_INPUT_REQUIRED");
     const res = await harness.rpc({
@@ -935,7 +935,7 @@ describe("G10: a message that joins the task", () => {
 
   it("is refused by a task whose step takes none, so the caller starts another", async () => {
     const { harness } = setup("g10-solo");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("solo:bgdelegate:sleep:3");
     await harness.waitForState(task.id, "TASK_STATE_WORKING");
     const res = await harness.rpc({
@@ -963,7 +963,7 @@ describe("G10: a message that joins the task", () => {
 describe("G11: an event the platform loses", () => {
   it("pulls a report whose event never arrived, and the task finishes", async () => {
     const { harness, agent, reports } = setup("g11-report");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     // The agent's first report is sent, as far as it knows, and never arrives.
     await agent.dropReport(0);
     const task = await harness.send("echo:still here");
@@ -977,7 +977,7 @@ describe("G11: an event the platform loses", () => {
 
   it("pulls an input whose event never arrived, and the job takes it", async () => {
     const { harness, host } = setup("g11-input");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     await host.dropInput(0);
     const task = await harness.send("ask:which one?");
     const question = await lastQuestion(harness, task.id);
@@ -1026,7 +1026,7 @@ describe("the cost of waiting", () => {
 describe("a failed step is retried once", () => {
   it("runs the step again, told it is a retry, and completes", async () => {
     const { harness } = setup("retry");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("flaky");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
@@ -1038,7 +1038,7 @@ describe("a failed step is retried once", () => {
 
   it("fails the task when the retry fails too", async () => {
     const { harness } = setup("retry-fails");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("broken");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_FAILED");
@@ -1056,7 +1056,7 @@ describe("a pipeline's question under its own ids", () => {
     "refuses an answer that leaves %s unanswered, and stays parked",
     async (id) => {
       const { harness } = setup(`ask-id-${id}`);
-      using _ = harness.interceptGatekeeper();
+      using _ = harness.interceptGate();
       const task = await harness.send(`ask-id:${id}`);
       const question = await lastQuestion(harness, task.id);
       expect(question.questions[0]?.id).toBe(id);
@@ -1073,7 +1073,7 @@ describe("a pipeline's question under its own ids", () => {
 describe("G9 in miniature: the approval loop", () => {
   it("replans on a rejection's feedback, then acts once approved", async () => {
     const { harness } = setup("g9");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("approve:the thing");
 
     const first = await lastQuestion(harness, task.id, 1);
@@ -1104,7 +1104,7 @@ describe("G9 in miniature: the approval loop", () => {
 describe("attribution and role", () => {
   it("gives a job's turn the A2A task id, its job id and its role", async () => {
     const { harness } = setup("whoami");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("whoami");
     const done = await harness.waitForTerminal(task.id);
     expect(JSON.parse(done.text)).toEqual({
@@ -1116,7 +1116,7 @@ describe("attribution and role", () => {
 
   it("hands a job's role to its turn", async () => {
     const { harness } = setup("role");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("role:plan:whoami");
     const done = await harness.waitForTerminal(task.id);
     expect(JSON.parse(done.text)).toMatchObject({ role: "plan" });
@@ -1124,7 +1124,7 @@ describe("attribution and role", () => {
 
   it("pushes a step's say line once", async () => {
     const { harness } = setup("say");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("say:echo:hi");
     await harness.waitForTerminal(task.id);
     expect(
@@ -1136,7 +1136,7 @@ describe("attribution and role", () => {
 describe("the host's own bookkeeping", () => {
   it("runs the settle hooks a settled task still owes, once", async () => {
     const { harness, host, hostDebug } = setup("hooks");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const taskId = crypto.randomUUID();
     // Started first: a start that finds the hooks owed queues a run of its own.
     await host.getTask("none");
@@ -1170,7 +1170,7 @@ describe("the host's own bookkeeping", () => {
 
   it("stops the run a settle cut short still owes", async () => {
     const { harness, host, hostDebug, debug } = setup("stop-owed");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:still there?");
     await lastQuestion(harness, task.id);
 
@@ -1197,7 +1197,7 @@ describe("the host's own bookkeeping", () => {
 
   it("fails a task whose instance was stopped from outside, on the next read", async () => {
     const { harness } = setup("terminated");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:still there?");
     await lastQuestion(harness, task.id);
 
@@ -1220,7 +1220,7 @@ describe("the host's own bookkeeping", () => {
 
   it("reconciles and sweeps in its weekly retention", async () => {
     const { harness, host } = setup("retention");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("echo:lost:swept");
     await until(
       "complete",
@@ -1245,7 +1245,7 @@ describe("the host's own bookkeeping", () => {
 
   it("relays an input an eviction left unsent, once, from its next start", async () => {
     const { harness, host } = setup("owed-input");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:which one?");
     const question = await lastQuestion(harness, task.id);
 
@@ -1257,7 +1257,7 @@ describe("the host's own bookkeeping", () => {
         requestId: question.requestId,
         answers: { q1: { optionIds: ["q1.o1"] } }
       });
-      // The gatekeeper's retry, under the same message id, finds it taken.
+      // The gate's retry, under the same message id, finds it taken.
       const taken = await instance.answerTask({
         taskId: task.id,
         messageId: "m-cut",
@@ -1298,7 +1298,7 @@ describe("the host's own bookkeeping", () => {
 
   it("owes a stop until every part of it has held", async () => {
     const { harness, host } = setup("stop-kept");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const taskId = crypto.randomUUID();
 
     await runInDurableObject(host, async (instance) => {
@@ -1338,7 +1338,7 @@ describe("the host's own bookkeeping", () => {
 
   it("owes each end-of-task notice until its agent takes it", async () => {
     const { harness, host } = setup("notices");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const taskId = crypto.randomUUID();
     const state = TaskState.TASK_STATE_FAILED;
     await host.getTask("none");
@@ -1394,7 +1394,7 @@ describe("the host's own bookkeeping", () => {
 describe("a pipeline's own guards", () => {
   it("stops a job its task no longer waits for, keeping its work", async () => {
     const { harness, debug } = setup("orphan");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("orphan:wait:20");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_FAILED");
@@ -1408,7 +1408,7 @@ describe("a pipeline's own guards", () => {
 
   it("refuses a label run twice, by name", async () => {
     const { harness } = setup("twice");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("twice:");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_FAILED");
@@ -1418,7 +1418,7 @@ describe("a pipeline's own guards", () => {
 
   it("waits on the person while it asks, and works again once answered", async () => {
     const { harness } = setup("ask-state");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask-id:q1");
     const question = await lastQuestion(harness, task.id);
     await harness.waitForState(task.id, "TASK_STATE_INPUT_REQUIRED");
@@ -1429,7 +1429,7 @@ describe("a pipeline's own guards", () => {
 
   it("waits on the person only once no other branch works", async () => {
     const { harness, debug, agentB } = setup("parallel");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("parallel:which one?");
     const question = await lastQuestion(harness, task.id);
 
@@ -1448,7 +1448,7 @@ describe("a pipeline's own guards", () => {
 
   it("asks two questions of its own at once, and takes both answers", async () => {
     const { harness } = setup("asks");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("asks:");
     const [one] = [await lastQuestion(harness, task.id, 1)];
     const two = await lastQuestion(harness, task.id, 2);
@@ -1465,7 +1465,7 @@ describe("a pipeline's own guards", () => {
 
   it("refuses a step named as a retry", async () => {
     const { harness } = setup("retry-named");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("retry-named:");
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_FAILED");

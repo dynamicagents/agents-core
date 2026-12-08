@@ -17,7 +17,7 @@
  * That is *all* it does. The secrets are read once per request and belong to the
  * deployment, not to an agent: several agents share one Worker as tenants of one
  * origin, and they share this one signing identity with it. What separates them
- * is the tenant claim on the gatekeeper token, not a key apiece. See
+ * is the tenant claim on the gate token, not a key apiece. See
  * {@link file://./worker/index.ts}.
  *
  * A slice here is something core cannot run without, and every one of them is
@@ -45,14 +45,14 @@ export interface AiEnv {
  *
  * - `A2A_SIGNING_KEY` — Ed25519 private JWK (JSON, **must** include `kid`). Signs
  *   the AgentCard and every push-notification callback JWT. Its public half is
- *   served at the agent's JWKS path and pinned by the gatekeeper on first
+ *   served at the agent's JWKS path and pinned by the gate on first
  *   registration (Trust-On-First-Use).
- * - `GATEKEEPER_ORIGINS` — JSON array of origins allowed to call this agent. The
- *   allowlist a gatekeeper JWT's `jku` and `iss` are checked against; see
+ * - `GATE_ORIGINS` — JSON array of origins allowed to call this agent. The
+ *   allowlist a gate JWT's `jku` and `iss` are checked against; see
  *   {@link file://./a2a/verify.ts}.
  *
  * No shared secret ever crosses the boundary in either direction: the agent
- * verifies the gatekeeper with the gatekeeper's public JWKS, and the gatekeeper verifies
+ * verifies the gate with the gate's public JWKS, and the gate verifies
  * the agent with the agent's.
  *
  * ## What the allowlist decides, and what it does not
@@ -62,21 +62,21 @@ export interface AiEnv {
  * question is answered by construction rather than by configuration, in
  * {@link file://./a2a/caller-scope.ts verifiedCaller}: a caller's durable scope
  * is named by the verified issuing origin together with the instance key the
- * issuer claimed, so a listed gatekeeper naming another's caller key reaches its
+ * issuer claimed, so a listed gate naming another's caller key reaches its
  * own instance and never that caller's.
  *
  * The tenant claim is decided the same way, and the decision is that **a listed
  * origin may address every tenant this deployment mounts, and reaches only its
- * own instances of each.** Registration is one-directional (the gatekeeper pins
+ * own instances of each.** Registration is one-directional (the gate pins
  * the agent's card key on first registration, not the reverse), so an agent
- * holds no record of which gatekeeper was registered for which tenant and
+ * holds no record of which gate was registered for which tenant and
  * "on the allowlist" is the only caller-side authorization there is. A
  * deployment that needs a narrower boundary needs a per-origin tenant
  * authorization carried alongside this value, which nothing here reads yet.
  */
 export interface A2ASecretsEnv {
   A2A_SIGNING_KEY: string;
-  GATEKEEPER_ORIGINS: string;
+  GATE_ORIGINS: string;
 }
 
 /**
@@ -102,27 +102,25 @@ export interface ArtifactsEnv {
 export type CoreEnv = AiEnv & A2ASecretsEnv & ArtifactsEnv;
 
 /**
- * Parse `GATEKEEPER_ORIGINS`. Accepts a JSON array (the documented form) or a
+ * Parse `GATE_ORIGINS`. Accepts a JSON array (the documented form) or a
  * single bare origin, so a misconfigured secret fails with a readable message
  * rather than as an empty allowlist that rejects every caller identically.
  */
-export function parseGatekeeperOrigins(raw: string): string[] {
+export function parseGateOrigins(raw: string): string[] {
   const trimmed = raw.trim();
-  if (!trimmed) throw new Error("GATEKEEPER_ORIGINS is empty");
+  if (!trimmed) throw new Error("GATE_ORIGINS is empty");
   if (!trimmed.startsWith("[")) return [trimmed];
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch (err) {
     throw new Error(
-      `GATEKEEPER_ORIGINS is not valid JSON: ${(err as Error).message}`
+      `GATE_ORIGINS is not valid JSON: ${(err as Error).message}`
     );
   }
   if (!Array.isArray(parsed) || parsed.some((o) => typeof o !== "string")) {
-    throw new Error(
-      "GATEKEEPER_ORIGINS must be a JSON array of origin strings"
-    );
+    throw new Error("GATE_ORIGINS must be a JSON array of origin strings");
   }
-  if (parsed.length === 0) throw new Error("GATEKEEPER_ORIGINS is empty");
+  if (parsed.length === 0) throw new Error("GATE_ORIGINS is empty");
   return parsed as string[];
 }

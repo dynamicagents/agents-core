@@ -1,7 +1,7 @@
 /**
  * `@dynamicagents/agents-core/a2a` — the A2A protocol adapter.
  *
- * The zero-trust contract in both directions (verify the gatekeeper with its public
+ * The zero-trust contract in both directions (verify the gate with its public
  * JWKS, prove ourselves with ours), the accept-and-notify task lifecycle, and the
  * narrowed task types that survive Durable Object RPC. Nothing here knows what an
  * agent *does* — past {@link A2AExecutor} everything is plain strings.
@@ -13,10 +13,10 @@
  * contract with a token issuer — see {@link file://./verify.ts} for why that is
  * a separate package. They are re-exported here so an agent's imports are
  * unchanged: `IDENTITY_CLAIM`, `TENANT_CLAIM`, `A2A_RPC_PATH` and
- * `GatekeeperIdentity` still come from `@dynamicagents/agents-core/a2a`.
+ * `GateIdentity` still come from `@dynamicagents/agents-core/a2a`.
  *
  * The pure helpers are re-exported too, because an agent that builds a URL by
- * hand is an agent that can disagree with the gatekeeper about it.
+ * hand is an agent that can disagree with the gate about it.
  */
 
 export {
@@ -56,11 +56,11 @@ export {
 export {
   IDENTITY_CLAIM,
   TENANT_CLAIM,
-  GatekeeperAuthError,
+  GateAuthError,
   bearerToken,
-  normalizeGatekeeperOrigins,
-  verifyGatekeeperToken,
-  type GatekeeperIdentity,
+  normalizeGateOrigins,
+  verifyGateToken,
+  type GateIdentity,
   type VerifyOptions
 } from "./verify.js";
 

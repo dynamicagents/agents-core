@@ -160,7 +160,7 @@ export abstract class StepAgent<
 > extends Think<Env> {
   /**
    * A re-attaching parent gives up on a silent awaited child after this. The
-   * gatekeeper's hour is the only bound wanted: a child quiet for minutes while
+   * gate's hour is the only bound wanted: a child quiet for minutes while
    * a tool runs is normal.
    */
   static override options = { agentToolReattachNoProgressTimeoutMs: Infinity };
@@ -638,7 +638,7 @@ export abstract class StepAgent<
   }
 
   /**
-   * A request nobody answered before the gatekeeper gave up on it: closed, and
+   * A request nobody answered before the gate gave up on it: closed, and
    * the model told, so it decides whether to go on without the answer or ask
    * again. The task does not fail for it.
    */
@@ -891,7 +891,7 @@ export abstract class StepAgent<
   }
 
   /**
-   * The questions a turn asked, as the gatekeeper receives them. Ids are
+   * The questions a turn asked, as the gate receives them. Ids are
    * core's — `q1`, and `q1.o1` for its options — so the model never invents
    * one, and an option's id is unique across the whole request.
    *

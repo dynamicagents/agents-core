@@ -81,7 +81,7 @@ export class InboundPartError extends Error {
  * Why this message's text cannot be taken, or `undefined` when it can.
  *
  * The bound is `MAX_MESSAGE_TEXT_BYTES`, and it is the protocol package's rather
- * than this one's because the sending side has to know it too: a gatekeeper that
+ * than this one's because the sending side has to know it too: a gate that
  * will send anything an agent will refuse discovers the bound by hitting it, and
  * the expensive case is a person's answer to a question that is now spent. That
  * module's doc carries the half of the agreement that is not the number — UTF-8
@@ -122,9 +122,9 @@ export function inboundText(message: Message): string {
 
 /**
  * An `agent`-role message carrying one text part, with the proto-required
- * fields this agent never sets filled in. `messageId` is the gatekeeper's dedupe
+ * fields this agent never sets filled in. `messageId` is the gate's dedupe
  * key, so callers pass a **stable** id (never a fresh random per attempt) — a
- * callback that is retried must reuse the same id or the gatekeeper
+ * callback that is retried must reuse the same id or the gate
  * treats the replay as a new message and double-posts.
  */
 export function agentTextMessage(input: {

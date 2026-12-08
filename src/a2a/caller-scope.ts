@@ -1,4 +1,4 @@
-import type { GatekeeperIdentity } from "./verify.js";
+import type { GateIdentity } from "./verify.js";
 
 /**
  * Who a verified call is for, and the name the durable state it may reach is
@@ -6,16 +6,16 @@ import type { GatekeeperIdentity } from "./verify.js";
  *
  * ## Two facts decide the scope, and only one of them is the issuer's
  *
- * A gatekeeper token carries an identity claim naming the caller instance it
+ * A gate token carries an identity claim naming the caller instance it
  * dispatched for, and the issuer writes every field of it: the claim reader in
  * `@dynamicagents/g2a-protocol` returns that object as minted, and a signature
  * proves it was not altered, never that it was honest. What verification
  * establishes separately is the origin that signed: `iss`, required to be on the
  * allowlist and to equal the `jku` origin the key was fetched from.
  *
- * The Durable Object name composes both, so the objects one listed gatekeeper
- * can address are a disjoint set from every other listed gatekeeper's, and the
- * claim alone selects nothing. `GATEKEEPER_ORIGINS` answers *who may call*; it
+ * The Durable Object name composes both, so the objects one listed gate
+ * can address are a disjoint set from every other listed gate's, and the
+ * claim alone selects nothing. `GATE_ORIGINS` answers *who may call*; it
  * cannot answer *whom a caller may act as*, because every origin on it satisfies
  * it equally. This composition is the second answer, and it needs no second
  * configuration value to give it.
@@ -23,7 +23,7 @@ import type { GatekeeperIdentity } from "./verify.js";
 export interface VerifiedCaller {
   /**
    * The origin the token was verified against: its `iss`, which
-   * {@link file://./verify.ts verifyGatekeeperToken} has already required to be
+   * {@link file://./verify.ts verifyGateToken} has already required to be
    * allowlisted and to equal the `jku` origin.
    */
   issuer: string;
@@ -32,7 +32,7 @@ export interface VerifiedCaller {
    * what the model is told about its caller
    * ({@link file://./caller.ts callerContext}) and selects nothing.
    */
-  identity: GatekeeperIdentity;
+  identity: GateIdentity;
   /**
    * The Durable Object name this caller is served under: its task host, the step
    * agents the host's workflow resolves, and everything a plugin keys by
@@ -69,7 +69,7 @@ const SCOPE_SEPARATOR = "#";
  * `callerKey` its workflow and step agents resolve by.
  *
  * The issuer is used exactly as verification produced it. Normalizing origins
- * has one home, {@link file://./verify.ts normalizeGatekeeperOrigins}, and an
+ * has one home, {@link file://./verify.ts normalizeGateOrigins}, and an
  * `iss` has to equal an allowlisted `jku` origin to reach here, so the three
  * spellings of one configured origin (a bare host, `http://`, a trailing slash)
  * all arrive as the same string and none of them moves a scope.
@@ -84,7 +84,7 @@ const SCOPE_SEPARATOR = "#";
  * before a deployment took this change are keyed by the bare claim, and a
  * fallback that still read them would be the same unbound claim wearing a
  * migration's clothes: in a deployment listing more than one origin, nothing in
- * such an object says which gatekeeper's callers wrote it, so no issuer can be
+ * such an object says which gate's callers wrote it, so no issuer can be
  * handed its contents. What this costs a deployment is one re-key, and
  * `README.md` says what to expect of it.
  *
@@ -92,17 +92,17 @@ const SCOPE_SEPARATOR = "#";
  * already in the namespace.** The old name was `identity.key` verbatim, which
  * the protocol leaves an arbitrary string, so an object written before the
  * change can carry a name this composes today, and no encoding avoids that: a
- * digest of the pair is public, so a gatekeeper picking its own keys can compute
+ * digest of the pair is public, so a gate picking its own keys can compute
  * one. The bound is on who could have written such a name. Under a single listed
  * origin both that writer and the caller composing it now are the one
- * gatekeeper's, and telling two of its callers apart has always rested on the
+ * gate's, and telling two of its callers apart has always rested on the
  * keys it mints rather than on anything checkable here; a second listed origin
- * is what lets such an object cross between gatekeepers, which is the boundary
+ * is what lets such an object cross between gates, which is the boundary
  * this draws. `README.md` says what a deployment does about it.
  */
 export function verifiedCaller(
   issuer: string,
-  identity: GatekeeperIdentity
+  identity: GateIdentity
 ): VerifiedCaller {
   if (!identity.key) {
     throw new Error(

@@ -18,7 +18,7 @@ import {
  * Core's half of asking a person something: the question it posts, and what it
  * accepts back as an answer.
  *
- * The shapes are the gatekeeper's to render and to answer in, so the question
+ * The shapes are the gate's to render and to answer in, so the question
  * built here is checked against what that side reads — a data part carrying the
  * request, beside a text part saying the same thing — and the reader is fed what
  * that side sends.
@@ -117,7 +117,7 @@ describe("the question an agent posts", () => {
     expect(task.status?.state).toBe(TaskState.TASK_STATE_WORKING);
     const parts = task.status?.message?.parts ?? [];
     // The text is what a client that knows none of this still reads; the data
-    // is what the gatekeeper renders as something to pick from.
+    // is what the gate renders as something to pick from.
     expect(parts[0]?.content).toEqual({
       $case: "text",
       value: formRequestText(question)
@@ -128,7 +128,7 @@ describe("the question an agent posts", () => {
 
   it("posts a retry under the same message id", () => {
     // The delivery queue retries on a non-2xx, and a fresh id per attempt
-    // would reach the gatekeeper as a second question.
+    // would reach the gate as a second question.
     const first = buildAskingTask("t1", "ctx-1", question);
     const again = buildAskingTask("t1", "ctx-1", question);
     expect(first.status?.message?.messageId).toBe(

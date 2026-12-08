@@ -32,14 +32,14 @@ describe("callerContext", () => {
     );
   });
 
-  it("says the gatekeeper named nobody when the claim was empty", () => {
+  it("says the gate named nobody when the claim was empty", () => {
     expect(callerContext({})).toBe(
-      "\n\nCalling agent instance: unknown (the gatekeeper did not include an agent identity)."
+      "\n\nCalling agent instance: unknown (the gate did not include an agent identity)."
     );
   });
 
   it("renders nothing for a field it does not read", () => {
-    // A gatekeeper mints the claim and nothing negotiates its shape, so one can
+    // A gate mints the claim and nothing negotiates its shape, so one can
     // carry a field core has no name for. `workspaceId` is such a field: an
     // issuer that partitions by one can still put it on the wire. Decoded the
     // way a verified token's claim is decoded, it reaches here intact and

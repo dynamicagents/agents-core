@@ -2,10 +2,7 @@ import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import path from "node:path";
 import { createVcr, recordFromEnv } from "./src/testing/node.js";
-import {
-  GATEKEEPER_ORIGIN,
-  TEST_AGENT_PRIVATE_JWK
-} from "./src/testing/fixtures.js";
+import { GATE_ORIGIN, TEST_AGENT_PRIVATE_JWK } from "./src/testing/fixtures.js";
 
 /**
  * Two projects, because the harness has two realms and both need covering.
@@ -52,7 +49,7 @@ export default defineConfig({
               outboundService: vcr.outboundService,
               bindings: {
                 A2A_SIGNING_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
-                GATEKEEPER_ORIGINS: JSON.stringify([GATEKEEPER_ORIGIN])
+                GATE_ORIGINS: JSON.stringify([GATE_ORIGIN])
               },
               // Test-only bindings for the sub-agent facets. A deployment needs
               // none — facet storage is created beneath the bound parent — but

@@ -28,7 +28,7 @@ export {
 } from "./contract/index.js";
 
 export {
-  parseGatekeeperOrigins,
+  parseGateOrigins,
   type A2ASecretsEnv,
   type AiEnv,
   type ArtifactsEnv,

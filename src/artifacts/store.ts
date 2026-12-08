@@ -116,7 +116,7 @@ export interface ArtifactEntryInput {
    * A caller-side dedupe id, making the append idempotent.
    *
    * Both emission sites already hold one — the notification key, which the
-   * gatekeeper dedupes replayed progress on and which is therefore derived from
+   * gate dedupes replayed progress on and which is therefore derived from
    * position rather than from content or a clock. Reusing it here is what lets a
    * finished run replay its notes and leave the log as it found it: a note
    * recorded once, on the sequence it already had, rather than a second copy

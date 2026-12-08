@@ -16,7 +16,7 @@ import type { AcceptedTurn } from "./executor.js";
 export interface TaskAgent {
   /**
    * Record (or reuse) the `submitted` task for a message and start its
-   * workflow. **Idempotent on `messageId`**: the gatekeeper retries dispatch,
+   * workflow. **Idempotent on `messageId`**: the gate retries dispatch,
    * and a task runs once.
    */
   acceptTask(turn: AcceptedTurn): Promise<PlainTask>;
@@ -41,7 +41,7 @@ export interface TaskAgent {
    * Task still has open, which a reply arriving after the Task ended, or after
    * an earlier copy of it was taken, finds; `refused`, with why, for answers
    * that do not fit the questions asked. Idempotent on `messageId`, which the
-   * gatekeeper derives from the request.
+   * gate derives from the request.
    */
   answerTask(input: {
     taskId: string;

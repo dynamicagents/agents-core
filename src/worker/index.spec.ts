@@ -20,14 +20,14 @@ import type { AcceptedTurn } from "../a2a/executor.js";
 import type { HumanReply } from "../a2a/hitl.js";
 import { buildSubmittedTask } from "../a2a/notify.js";
 import type { PlainTask } from "../a2a/task.js";
-import { makeGatekeeperToken, TEST_TENANT } from "../testing/auth.js";
+import { makeGateToken, TEST_TENANT } from "../testing/auth.js";
 import {
   AGENT_ORIGIN,
-  GATEKEEPER_ORIGIN,
-  SECOND_GATEKEEPER_ORIGIN,
+  GATE_ORIGIN,
+  SECOND_GATE_ORIGIN,
   TEST_AGENT_PRIVATE_JWK,
-  TEST_SECOND_GATEKEEPER,
-  gatekeeperJwksResponse,
+  TEST_SECOND_GATE,
+  gateJwksResponse,
   testStatus,
   testTask
 } from "../testing/fixtures.js";
@@ -60,7 +60,7 @@ const hostManifest = manifest("worker-spec-host");
 
 const env: A2ASecretsEnv = {
   A2A_SIGNING_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
-  GATEKEEPER_ORIGINS: JSON.stringify([GATEKEEPER_ORIGIN])
+  GATE_ORIGINS: JSON.stringify([GATE_ORIGIN])
 };
 
 /** Never reached by these specs — every one is refused before dispatch. */
@@ -133,9 +133,9 @@ const sendMessage = (params: object, tenant: string = TEST_TENANT) => ({
 beforeAll(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    // Every fixture gatekeeper's JWKS: a deployment may list more than one, and
+    // Every fixture gate's JWKS: a deployment may list more than one, and
     // `caller routing` below drives calls from two of them.
-    const jwks = gatekeeperJwksResponse(url);
+    const jwks = gateJwksResponse(url);
     if (jwks) return jwks;
     return new Response("not found", { status: 404 });
   });
@@ -157,7 +157,7 @@ describe("discovery routes", () => {
   it("serves the stub card at the well-known path, not any tenant's", async () => {
     // RFC 8615 reserves this URI per *authority*, so exactly one card is
     // discoverable here however many agents the origin serves. Serving a
-    // tenant's card would make that tenant the one every gatekeeper pinned.
+    // tenant's card would make that tenant the one every gate pinned.
     const res = await worker(
       new Request(`${AGENT_ORIGIN}/${AGENT_CARD_PATH}`),
       env
@@ -191,7 +191,7 @@ describe("discovery routes", () => {
     const header = JSON.parse(
       atob(sig.protected.replace(/-/g, "+").replace(/_/g, "/"))
     );
-    // A gatekeeper resolves the card's key from this, so it has to be this agent's.
+    // A gate resolves the card's key from this, so it has to be this agent's.
     expect(header.jku).toBe(`${AGENT_ORIGIN}${JWKS_PATH}`);
     expect(header.kid).toBe(TEST_AGENT_PRIVATE_JWK.kid);
     expect(header.alg).toBe("EdDSA");
@@ -237,7 +237,7 @@ describe("discovery routes", () => {
   });
 });
 
-describe("gatekeeper authentication", () => {
+describe("gate authentication", () => {
   it("refuses a call with no bearer token", async () => {
     const res = await worker(post(sendMessage({})), env);
 
@@ -245,21 +245,21 @@ describe("gatekeeper authentication", () => {
     expect(res.headers.get("www-authenticate")).toContain("invalid_token");
   });
 
-  it("refuses a token from an origin outside GATEKEEPER_ORIGINS", async () => {
-    const token = await makeGatekeeperToken();
+  it("refuses a token from an origin outside GATE_ORIGINS", async () => {
+    const token = await makeGateToken();
     const res = await worker(
       post(sendMessage({}), { authorization: `Bearer ${token}` }),
-      { ...env, GATEKEEPER_ORIGINS: JSON.stringify(["https://other.test"]) }
+      { ...env, GATE_ORIGINS: JSON.stringify(["https://other.test"]) }
     );
 
     expect(res.status).toBe(401);
-    expect(await res.text()).toMatch(/not in the allowed gatekeeper origins/);
+    expect(await res.text()).toMatch(/not in the allowed gate origins/);
   });
 
   it("refuses a verified token that carries no identity key", async () => {
     // Without it the executor cannot route to a DO instance. Refusing beats
     // falling back to a shared instance, which would cross callers' tasks.
-    const token = await makeGatekeeperToken({
+    const token = await makeGateToken({
       identity: { name: "anonymous" }
     });
     const res = await worker(
@@ -332,7 +332,7 @@ describe("startup validation", () => {
  *
  * Both are one-shot: a Worker that reads the wrong binding or demands the wrong
  * audience fails on its first real call, and both failures reach the operator as
- * a 401 that looks like the gatekeeper's fault. Neither has a cheap runtime signal,
+ * a 401 that looks like the gate's fault. Neither has a cheap runtime signal,
  * so the coverage has to be here.
  */
 describe("worker-level configuration", () => {
@@ -344,12 +344,12 @@ describe("worker-level configuration", () => {
    */
   interface RenamedEnv {
     AGENT_KEY: string;
-    ALLOWED_GATEKEEPERS: string;
+    ALLOWED_GATES: string;
   }
 
   const renamedEnv: RenamedEnv = {
     AGENT_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
-    ALLOWED_GATEKEEPERS: JSON.stringify([GATEKEEPER_ORIGIN])
+    ALLOWED_GATES: JSON.stringify([GATE_ORIGIN])
   };
 
   const renamed = createA2AWorker<RenamedEnv>({
@@ -357,7 +357,7 @@ describe("worker-level configuration", () => {
     tenants: { [TEST_TENANT]: tenantAgent("worker-spec-agent") },
     secrets: (e) => ({
       signingKey: e.AGENT_KEY,
-      gatekeeperOrigins: e.ALLOWED_GATEKEEPERS
+      gateOrigins: e.ALLOWED_GATES
     })
   });
 
@@ -374,7 +374,7 @@ describe("worker-level configuration", () => {
   });
 
   it("verifies against the allowlist the secrets reader selected", async () => {
-    const token = await makeGatekeeperToken({
+    const token = await makeGateToken({
       identity: { name: "anonymous" }
     });
     const res = await renamed(
@@ -382,38 +382,37 @@ describe("worker-level configuration", () => {
       renamedEnv
     );
 
-    // 400, not 401: the token verified against `ALLOWED_GATEKEEPERS` and died one
+    // 400, not 401: the token verified against `ALLOWED_GATES` and died one
     // step later on the keyless identity. A 401 would mean the reader never
     // supplied the allowlist and every caller was refused identically.
     expect(res.status).toBe(400);
     expect(await res.text()).toMatch(/identity missing key/);
   });
 
-  it("refuses a gatekeeper outside the selected allowlist", async () => {
-    const token = await makeGatekeeperToken();
+  it("refuses a gate outside the selected allowlist", async () => {
+    const token = await makeGateToken();
     const res = await renamed(
       post(sendMessage({}), { authorization: `Bearer ${token}` }),
       {
         ...renamedEnv,
-        ALLOWED_GATEKEEPERS: JSON.stringify(["https://other.test"])
+        ALLOWED_GATES: JSON.stringify(["https://other.test"])
       }
     );
 
     expect(res.status).toBe(401);
-    expect(await res.text()).toMatch(/not in the allowed gatekeeper origins/);
+    expect(await res.text()).toMatch(/not in the allowed gate origins/);
   });
 
   /**
    * The audience override, both branches.
    *
    * The audience is a two-sided contract — whatever is required here has to be
-   * exactly what the gatekeeper mints — so the load-bearing assertion is that
+   * exactly what the gate mints — so the load-bearing assertion is that
    * setting it *stops* accepting the default. An override that were quietly
    * ignored would still pass every "accepts the right token" test, because the
    * default endpoint audience is what the tests mint by default.
    */
-  const OVERRIDE_AUDIENCE =
-    "https://gatekeeper.test/minted-for-this-deployment";
+  const OVERRIDE_AUDIENCE = "https://gate.test/minted-for-this-deployment";
 
   const overridden = createA2AWorker({
     manifest: hostManifest,
@@ -422,7 +421,7 @@ describe("worker-level configuration", () => {
   });
 
   it("rejects the default endpoint audience once an override is set", async () => {
-    const token = await makeGatekeeperToken(); // the default `${origin}/a2a`
+    const token = await makeGateToken(); // the default `${origin}/a2a`
     const res = await overridden(
       post(sendMessage({}), { authorization: `Bearer ${token}` }),
       env
@@ -432,7 +431,7 @@ describe("worker-level configuration", () => {
   });
 
   it("accepts a token minted for the overridden audience", async () => {
-    const token = await makeGatekeeperToken({
+    const token = await makeGateToken({
       audience: OVERRIDE_AUDIENCE,
       identity: { name: "anonymous" }
     });
@@ -459,7 +458,7 @@ describe("worker-level configuration", () => {
       }
     });
 
-    const token = await makeGatekeeperToken({
+    const token = await makeGateToken({
       audience: `${AGENT_ORIGIN}/from-callback`,
       identity: { name: "anonymous" }
     });
@@ -489,7 +488,7 @@ describe("tenant routing", () => {
   it("refuses a request that names no tenant", async () => {
     // No default agent: picking one would mean serving a caller an agent it
     // never asked for.
-    const token = await makeGatekeeperToken();
+    const token = await makeGateToken();
     const res = await call(
       { jsonrpc: "2.0", id: 7, method: "SendMessage", params: {} },
       token
@@ -502,7 +501,7 @@ describe("tenant routing", () => {
   });
 
   it("refuses a tenant no agent is registered under", async () => {
-    const token = await makeGatekeeperToken({ tenant: "ghost" });
+    const token = await makeGateToken({ tenant: "ghost" });
     const res = await call(sendMessage({}, "ghost"), token);
     const body = await res.json<{ error: { message: string } }>();
 
@@ -518,9 +517,9 @@ describe("tenant routing", () => {
       // reaches past the guard and dies reading `.manifest` off it: a 500 in
       // place of the 400 this names.
       //
-      // Reachable without a hostile gatekeeper. A tenant id is whatever an agent
+      // Reachable without a hostile gate. A tenant id is whatever an agent
       // was registered under, and `constructor` is a plausible name.
-      const token = await makeGatekeeperToken({ tenant: name });
+      const token = await makeGateToken({ tenant: name });
       const res = await call(sendMessage({}, name), token);
       const body = await res.json<{ error: { message: string } }>();
 
@@ -530,11 +529,11 @@ describe("tenant routing", () => {
 
   it("refuses a token minted for a sibling tenant", async () => {
     // The replay this design has to stop. The token is entirely valid — right
-    // gatekeeper, right signature, right audience, and the audience *cannot*
+    // gate, right signature, right audience, and the audience *cannot*
     // distinguish siblings because they share one endpoint. Only the tenant
     // claim separates them, so if this ever returns anything but 401, one agent
     // can spend another's token by editing a field in the request body.
-    const token = await makeGatekeeperToken({ tenant: "sibling" });
+    const token = await makeGateToken({ tenant: "sibling" });
     const res = await call(sendMessage({}, TEST_TENANT), token);
 
     expect(res.status).toBe(401);
@@ -547,7 +546,7 @@ describe("tenant routing", () => {
     // so it is what the executor, the task store and the card provider all read.
     // Nothing downstream of here re-checks it against the token — this is the
     // only place the two are ever compared.
-    const token = await makeGatekeeperToken();
+    const token = await makeGateToken();
     const res = await call(sendMessage({}, "sibling"), token);
 
     expect(res.status).toBe(401);
@@ -557,9 +556,9 @@ describe("tenant routing", () => {
   });
 
   it("refuses a token carrying no tenant claim at all", async () => {
-    // A gatekeeper too old to scope its tokens. Treating an absent claim as a
+    // A gate too old to scope its tokens. Treating an absent claim as a
     // wildcard would silently reopen the replay above for every such caller.
-    const token = await makeGatekeeperToken({ tenant: "" });
+    const token = await makeGateToken({ tenant: "" });
     const res = await call(sendMessage({}, TEST_TENANT), token);
 
     expect(res.status).toBe(401);
@@ -567,7 +566,7 @@ describe("tenant routing", () => {
   });
 
   it("accepts a token whose tenant matches the one addressed", async () => {
-    const token = await makeGatekeeperToken({
+    const token = await makeGateToken({
       identity: { name: "anonymous" }
     });
     const res = await call(sendMessage({}, TEST_TENANT), token);
@@ -585,9 +584,9 @@ describe("tenant routing", () => {
  *
  * The tenant above chooses the agent; this chooses the object, and it is the
  * only authorization a caller's durable state has. A deployment may list several
- * gatekeepers, each of which signs honestly for callers of its own, and each of
+ * gates, each of which signs honestly for callers of its own, and each of
  * which writes the instance key in its token itself. So the name an object is
- * reached under cannot be that key alone: two gatekeepers may claim one, and a
+ * reached under cannot be that key alone: two gates may claim one, and a
  * shared name is a shared task list, a shared parked question and a shared push
  * channel.
  *
@@ -595,7 +594,7 @@ describe("tenant routing", () => {
  * the decision is observable before a Durable Object exists.
  */
 describe("caller routing", () => {
-  /** The key both gatekeepers claim below. A routing name, never a secret. */
+  /** The key both gates claim below. A routing name, never a secret. */
   const SHARED_KEY = "remote:7:analytics";
 
   /**
@@ -634,14 +633,11 @@ describe("caller routing", () => {
         })
       ]
     });
-    // Both gatekeepers listed: the exposure this routing answers needs a second
+    // Both gates listed: the exposure this routing answers needs a second
     // listed origin to exist at all, so every case here is read against one.
     const bound: TestEnv = {
       A2A_SIGNING_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
-      GATEKEEPER_ORIGINS: JSON.stringify([
-        GATEKEEPER_ORIGIN,
-        SECOND_GATEKEEPER_ORIGIN
-      ]),
+      GATE_ORIGINS: JSON.stringify([GATE_ORIGIN, SECOND_GATE_ORIGIN]),
       AGENT_DO: namespace
     };
     const list = async (token: string): Promise<Response> =>
@@ -663,14 +659,14 @@ describe("caller routing", () => {
     return { names, list };
   };
 
-  it("serves two listed gatekeepers claiming one caller key two instances", async () => {
+  it("serves two listed gates claiming one caller key two instances", async () => {
     // Both tokens are honest: each is signed by the origin it names, and each
     // carries a tenant this deployment mounts. They differ only in who signed,
     // which is exactly what the claimed key cannot express.
     const { names, list } = mount();
-    const mine = await makeGatekeeperToken({ identity: { key: SHARED_KEY } });
-    const theirs = await makeGatekeeperToken({
-      gatekeeper: TEST_SECOND_GATEKEEPER,
+    const mine = await makeGateToken({ identity: { key: SHARED_KEY } });
+    const theirs = await makeGateToken({
+      gate: TEST_SECOND_GATE,
       identity: { key: SHARED_KEY }
     });
 
@@ -682,8 +678,8 @@ describe("caller routing", () => {
     // The claimed key alone is not the name, which is the whole of it: were it
     // the name, the two calls above would have been served one object.
     expect(names).not.toContain(SHARED_KEY);
-    expect(names[0].startsWith(GATEKEEPER_ORIGIN)).toBe(true);
-    expect(names[1].startsWith(SECOND_GATEKEEPER_ORIGIN)).toBe(true);
+    expect(names[0].startsWith(GATE_ORIGIN)).toBe(true);
+    expect(names[1].startsWith(SECOND_GATE_ORIGIN)).toBe(true);
   });
 
   it("serves one caller the same instance on every request", async () => {
@@ -691,22 +687,22 @@ describe("caller routing", () => {
     // request that made them, so the name has to be a function of the pair and
     // of nothing else about the call.
     const { names, list } = mount();
-    const token = await makeGatekeeperToken({ identity: { key: SHARED_KEY } });
+    const token = await makeGateToken({ identity: { key: SHARED_KEY } });
 
     await list(token);
-    await list(await makeGatekeeperToken({ identity: { key: SHARED_KEY } }));
+    await list(await makeGateToken({ identity: { key: SHARED_KEY } }));
 
     expect(names).toHaveLength(2);
     expect(names[1]).toBe(names[0]);
   });
 
-  it("serves one gatekeeper's two callers two instances", async () => {
+  it("serves one gate's two callers two instances", async () => {
     // The isolation that was already there, re-asserted: binding to the issuer
-    // must not collapse a gatekeeper's own callers into one object.
+    // must not collapse a gate's own callers into one object.
     const { names, list } = mount();
 
-    await list(await makeGatekeeperToken({ identity: { key: "remote:7:a" } }));
-    await list(await makeGatekeeperToken({ identity: { key: "remote:7:b" } }));
+    await list(await makeGateToken({ identity: { key: "remote:7:a" } }));
+    await list(await makeGateToken({ identity: { key: "remote:7:b" } }));
 
     expect(names).toHaveLength(2);
     expect(names[0]).not.toBe(names[1]);
@@ -730,7 +726,7 @@ describe("claim-name overrides", () => {
     renamedClaims(post(body, { authorization: `Bearer ${token}` }), env);
 
   it("reads both claims from the configured names", async () => {
-    const token = await makeGatekeeperToken({ identityClaim, tenantClaim });
+    const token = await makeGateToken({ identityClaim, tenantClaim });
     const res = await renamedClaims(
       post(
         sendMessage({
@@ -753,7 +749,7 @@ describe("claim-name overrides", () => {
     // that check sits past *both* claim reads: getting here means the identity
     // was found under its configured name (an unread identity has no key, which
     // 400s first) and the tenant matched under its own. A 401 is the tenant
-    // claim not reaching `verifyGatekeeperToken` — it falls back to the default
+    // claim not reaching `verifyGateToken` — it falls back to the default
     // name, finds nothing, and refuses a legitimate call as carrying no tenant.
     expect(res.status).toBe(200);
     expect(body.error.message).toMatch(/taskPushNotificationConfig/);
@@ -767,7 +763,7 @@ describe("claim-name overrides", () => {
     //
     // The identity claim is minted at the configured name on purpose, so the
     // keyless-identity 400 cannot mask what this is asserting.
-    const token = await makeGatekeeperToken({ identityClaim });
+    const token = await makeGateToken({ identityClaim });
     const res = await call(sendMessage({}, TEST_TENANT), token);
 
     expect(res.status).toBe(401);
@@ -777,7 +773,7 @@ describe("claim-name overrides", () => {
 
 describe("GetExtendedAgentCard", () => {
   const getCard = async (tenant: string, tokenTenant = tenant) => {
-    const token = await makeGatekeeperToken({ tenant: tokenTenant });
+    const token = await makeGateToken({ tenant: tokenTenant });
     return worker(
       post(
         {
@@ -797,7 +793,7 @@ describe("GetExtendedAgentCard", () => {
 
   it("returns the addressed tenant's own signed card", async () => {
     // The only way to get a tenant's card, since the well-known path serves the
-    // stub. A gatekeeper registering an agent pins the key from exactly this.
+    // stub. A gate registering an agent pins the key from exactly this.
     const res = await getCard(TEST_TENANT);
     const body = await res.json<{
       result: {
@@ -835,7 +831,7 @@ describe("GetExtendedAgentCard", () => {
     // `advertiseSecuritySchemes` is on here deliberately, and this spec is
     // close to worthless without it: `securitySchemes` is the card's only
     // protobuf *oneof*, and the second encode is what collapses
-    // `{ gatekeeperJwt: { httpAuthSecurityScheme: … } }` to `{ gatekeeperJwt: {} }`.
+    // `{ gateJwt: { httpAuthSecurityScheme: … } }` to `{ gateJwt: {} }`.
     // With schemes off — the default — encoding twice is a no-op and this
     // passes against the broken implementation too.
     const advertising = createA2AWorker({
@@ -853,7 +849,7 @@ describe("GetExtendedAgentCard", () => {
           params: { tenant: TEST_TENANT }
         },
         {
-          authorization: `Bearer ${await makeGatekeeperToken()}`,
+          authorization: `Bearer ${await makeGateToken()}`,
           "A2A-Version": A2A_PROTOCOL_VERSION
         }
       ),
@@ -864,7 +860,7 @@ describe("GetExtendedAgentCard", () => {
     // The scheme survived the round trip at all — if this collapsed, the
     // signature check below would fail for a reason worth naming separately.
     expect(result.securitySchemes).toMatchObject({
-      gatekeeperJwt: { httpAuthSecurityScheme: { scheme: "bearer" } }
+      gateJwt: { httpAuthSecurityScheme: { scheme: "bearer" } }
     });
 
     // Verified exactly as slack-gate does: decode what arrived, re-encode,
@@ -890,7 +886,7 @@ describe("the accept-and-notify contract", () => {
   const authed = async (params: object) =>
     worker(
       post(sendMessage(params), {
-        authorization: `Bearer ${await makeGatekeeperToken()}`,
+        authorization: `Bearer ${await makeGateToken()}`,
         "A2A-Version": A2A_PROTOCOL_VERSION
       }),
       env
@@ -917,7 +913,7 @@ describe("the accept-and-notify contract", () => {
     const res = await authed({
       request: { message },
       configuration: {
-        taskPushNotificationConfig: { url: "https://gatekeeper.test/cb" }
+        taskPushNotificationConfig: { url: "https://gate.test/cb" }
       }
     });
     const body = await res.json<{ error: { message: string } }>();
@@ -940,7 +936,7 @@ describe("the accept-and-notify contract", () => {
   /** A push config the contract check passes, so a send reaches the next one. */
   const pushed = {
     taskPushNotificationConfig: {
-      url: "https://gatekeeper.test/cb",
+      url: "https://gate.test/cb",
       token: "t"
     }
   };
@@ -991,7 +987,7 @@ describe("the accept-and-notify contract", () => {
 
     const res = await inline(
       post(sendMessage({ request: { message } }), {
-        authorization: `Bearer ${await makeGatekeeperToken()}`,
+        authorization: `Bearer ${await makeGateToken()}`,
         "A2A-Version": A2A_PROTOCOL_VERSION
       }),
       env
@@ -1010,7 +1006,7 @@ describe("protocol version negotiation", () => {
     // not advertise — rejected here rather than silently mis-served.
     const res = await worker(
       post(sendMessage({}), {
-        authorization: `Bearer ${await makeGatekeeperToken()}`
+        authorization: `Bearer ${await makeGateToken()}`
       }),
       env
     );
@@ -1124,7 +1120,7 @@ describe("a message on an existing task", () => {
     const call = async (body: unknown) =>
       handler(
         post(body, {
-          authorization: `Bearer ${await makeGatekeeperToken()}`,
+          authorization: `Bearer ${await makeGateToken()}`,
           "A2A-Version": A2A_PROTOCOL_VERSION
         }),
         env
@@ -1143,7 +1139,7 @@ describe("a message on an existing task", () => {
       },
       configuration: {
         taskPushNotificationConfig: {
-          url: "https://gatekeeper.test/cb",
+          url: "https://gate.test/cb",
           token: "gk-token"
         }
       }
@@ -1247,7 +1243,7 @@ describe("a message on an existing task", () => {
     }>();
 
     // The code the handler gives a message onto a terminal task: the
-    // gatekeeper reads it as "start a new task with this one".
+    // gate reads it as "start a new task with this one".
     expect(body.error?.code).toBe(A2A_ERROR_CODE.UNSUPPORTED_OPERATION);
     expect(body.error?.message).toMatch(/start a new task/);
     expect(joined).toEqual([]);
@@ -1265,7 +1261,7 @@ describe("a message on an existing task", () => {
   });
 
   it("refuses an answer that does not fit the question, saying why, and leaves the task waiting", async () => {
-    // Answered with the waiting Task instead, the gatekeeper would take the
+    // Answered with the waiting Task instead, the gate would take the
     // question as answered on an answer the agent never took.
     const { call, state } = parkedTenant({ answer: "refused" });
 
@@ -1283,7 +1279,7 @@ describe("a message on an existing task", () => {
   });
 
   it("refuses an over-long answer, and leaves the task waiting", async () => {
-    // The case the bound is written down for. A person answers, the gatekeeper
+    // The case the bound is written down for. A person answers, the gate
     // marks the question answered and forwards the text; a refusal that arrives
     // after that leaves the question spent and the answer nowhere, and the only
     // repair is to ask again. As a JSON-RPC error it is a refusal of the
@@ -1332,7 +1328,7 @@ describe("a message on an existing task", () => {
         },
         configuration: {
           taskPushNotificationConfig: {
-            url: "https://gatekeeper.test/cb",
+            url: "https://gate.test/cb",
             token: "gk-token"
           }
         }
@@ -1384,7 +1380,7 @@ describe("delivery", () => {
       init?: RequestInit
     ) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.startsWith("https://gatekeeper.test/cb")) posted.push(url);
+      if (url.startsWith("https://gate.test/cb")) posted.push(url);
       return before(input, init);
     }) as typeof fetch;
     try {
@@ -1398,13 +1394,13 @@ describe("delivery", () => {
             },
             configuration: {
               taskPushNotificationConfig: {
-                url: "https://gatekeeper.test/cb",
+                url: "https://gate.test/cb",
                 token: "gk-token"
               }
             }
           }),
           {
-            authorization: `Bearer ${await makeGatekeeperToken()}`,
+            authorization: `Bearer ${await makeGateToken()}`,
             "A2A-Version": A2A_PROTOCOL_VERSION
           }
         ),
