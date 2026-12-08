@@ -67,7 +67,7 @@ async function signingKeyFor(
  * Sign a short-lived token identifying **this agent as a caller** to another
  * service that trusts its card key.
  *
- * The production sibling of `/testing`'s `makeGatekeeperToken`. Hand-writing
+ * The production sibling of `/testing`'s `makeGateToken`. Hand-writing
  * this shape instead is how a deployment ends up with its own subtly different
  * version of the `iss`/`jku` agreement above.
  *

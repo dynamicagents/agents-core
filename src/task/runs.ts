@@ -172,7 +172,7 @@ export class TaskRuns {
 
   /**
    * Record one input for a job, numbered after its last, and answer its
-   * number, or `null` for a `messageId` already recorded: the gatekeeper sends
+   * number, or `null` for a `messageId` already recorded: the gate sends
    * an answer again, and the input it already gave counts once.
    */
   addInput(

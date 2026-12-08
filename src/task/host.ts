@@ -22,7 +22,7 @@ import {
 } from "../a2a/notify.js";
 import { createPushChannel, type PushChannel } from "../a2a/push.js";
 import { taskStateLabel, type PlainTask } from "../a2a/task.js";
-import type { GatekeeperIdentity } from "../a2a/verify.js";
+import type { GateIdentity } from "../a2a/verify.js";
 import type { CoreEnv } from "../env.js";
 import { isTerminalState, TASK_RETENTION_MS } from "../ledger.js";
 import { jobEventType } from "../workflow/keys.js";
@@ -74,7 +74,7 @@ interface InputJob {
  * ({@link file://../a2a/caller-scope.ts VerifiedCaller}), as step agents are,
  * behind core's unchanged edge.
  *
- * It holds everything the gatekeeper hears — the ledger, the push channel, the
+ * It holds everything the gate hears — the ledger, the push channel, the
  * delivery outbox, the cancel ordering — and nothing about how a task is done.
  * That is the workflow's, one instance per task, id = task id, and the step
  * agents' it runs.
@@ -222,7 +222,7 @@ export abstract class TaskHost<
    * A reply naming no open request of this task changes nothing: it is late,
    * for a request already answered or expired. One whose answers do not fit the
    * questions asked (one missing, an option never offered, two picked of a
-   * question that takes one) is refused with the reason, so the gatekeeper can
+   * question that takes one) is refused with the reason, so the gate can
    * say so instead of showing the question answered while the task waits on. A
    * timeout closes the request as expired, and the job is told so: it decides
    * whether to go on without the answer, and the task does not fail for it.
@@ -248,7 +248,7 @@ export abstract class TaskHost<
       });
       // An answer to a question that has closed, sent for the first time: a
       // failed step's, expired with it. Taken, it would be dropped unread; the
-      // gatekeeper tells the person instead. A replay, or a timeout, is not.
+      // gate tells the person instead. A replay, or a timeout, is not.
       if (
         row &&
         !isTerminalState(row.state) &&
@@ -297,10 +297,10 @@ export abstract class TaskHost<
    * A message that joins the task: more input to the work already running, in
    * the conversation it belongs to. Relayed to the job its pipeline named to
    * take joined messages. `closed` when the task has ended, or takes none right
-   * now: the gatekeeper starts a new task with the message instead. Idempotent
+   * now: the gate starts a new task with the message instead. Idempotent
    * on `messageId`, and checked before either: a message already taken, sent
    * again because its accept was lost, is taken again rather than refused, or
-   * the gatekeeper would start a second task with it.
+   * the gate would start a second task with it.
    */
   async joinTask(input: {
     taskId: string;
@@ -428,7 +428,7 @@ export abstract class TaskHost<
 
   /**
    * The task's A2A state, read from its branches: `input-required` once every
-   * branch open waits on the person, which is what stops the gatekeeper's
+   * branch open waits on the person, which is what stops the gate's
    * clock; `working` otherwise, posted with nothing to say. A step a pipeline
    * runs itself is no branch, so a task waiting on one alone reads working.
    */
@@ -483,7 +483,7 @@ export abstract class TaskHost<
 
   /**
    * A progress line, from a step or a step agent. Best-effort, as progress
-   * always was: the gatekeeper dedupes on the key, and a line that does not
+   * always was: the gate dedupes on the key, and a line that does not
    * arrive never fails the work that wrote it.
    */
   async progress(taskId: string, text: string, key: string): Promise<void> {
@@ -871,7 +871,7 @@ export abstract class TaskHost<
    * ({@link file://../a2a/caller.ts callerContext} says what it renders and why
    * it renders no more).
    */
-  protected callerContext(identity: GatekeeperIdentity): string {
+  protected callerContext(identity: GateIdentity): string {
     return callerContext(identity).trim();
   }
 

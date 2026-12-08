@@ -9,13 +9,13 @@ import {
   A2A_JWS_ALG,
   readIdentityClaim,
   readTenantClaim,
-  type GatekeeperIdentity
+  type GateIdentity
 } from "@dynamicagents/g2a-protocol";
 
 /**
- * Verify the gatekeeper identity JWT (the "B authenticates A" half of zero-trust).
+ * Verify the gate identity JWT (the "B authenticates A" half of zero-trust).
  *
- * The gatekeeper signs a short-lived EdDSA JWT and sends it as a Bearer token on
+ * The gate signs a short-lived EdDSA JWT and sends it as a Bearer token on
  * every A2A call. Per RFC 7515 §4.1.2 it embeds a `jku` header pointing at its
  * public JWKS, so remote agents don't need a separately configured JWKS URL —
  * they read `jku` straight from the token and verify the key from there.
@@ -29,13 +29,13 @@ import {
  * are the whole zero-trust contract, and they arrived here byte-identical from
  * two independently-evolved agents. Do not weaken any of them, do not make any
  * of them optional, and do not add a bypass for local development: run a local
- * gatekeeper instead.
+ * gate instead.
  */
 
 /**
  * The wire contract — claim names, algorithm, identity shape — comes from
- * `@dynamicagents/g2a-protocol`, which the gatekeeper also depends on directly.
- * A gatekeeper has to mint against it without taking on this runtime, so the
+ * `@dynamicagents/g2a-protocol`, which the gate also depends on directly.
+ * A gate has to mint against it without taking on this runtime, so the
  * alternative is declaring the contract on each side — and it drifts silently: the two
  * land on different claim namespaces, verification reads an empty tenant, and
  * every request 401s with both builds green.
@@ -50,14 +50,14 @@ import {
 export {
   IDENTITY_CLAIM,
   TENANT_CLAIM,
-  type GatekeeperIdentity
+  type GateIdentity
 } from "@dynamicagents/g2a-protocol";
 
-/** Thrown when a gatekeeper token is missing or fails verification. */
-export class GatekeeperAuthError extends Error {
+/** Thrown when a gate token is missing or fails verification. */
+export class GateAuthError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "GatekeeperAuthError";
+    this.name = "GateAuthError";
   }
 }
 
@@ -81,7 +81,7 @@ export function bearerToken(request: Request): string | null {
 }
 
 export interface VerifyOptions {
-  /** Allowed gatekeeper origins — validates both the `jku` domain and `iss` claim. */
+  /** Allowed gate origins — validates both the `jku` domain and `iss` claim. */
   allowedOrigins: string[];
   audience: string;
   /** Claim carrying the caller identity. Defaults to {@link IDENTITY_CLAIM}. */
@@ -91,31 +91,29 @@ export interface VerifyOptions {
 }
 
 /**
- * Normalize configured gatekeeper origins to the HTTPS origins emitted in gatekeeper
+ * Normalize configured gate origins to the HTTPS origins emitted in gate
  * JWT `jku` and `iss` claims. This accepts a hostname, `http://` URL, or URL
  * with a trailing slash while keeping the verification allowlist exact.
  */
-export function normalizeGatekeeperOrigins(origins: string[]): string[] {
+export function normalizeGateOrigins(origins: string[]): string[] {
   return origins.map((origin) => {
     const trimmed = origin.trim();
     if (!trimmed) {
-      throw new GatekeeperAuthError(
-        "allowed gatekeeper origin cannot be empty"
-      );
+      throw new GateAuthError("allowed gate origin cannot be empty");
     }
     try {
       return new URL(`https://${trimmed.replace(/^https?:\/\//i, "")}`).origin;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      throw new GatekeeperAuthError(
-        `invalid allowed gatekeeper origin '${origin}': ${message}`
+      throw new GateAuthError(
+        `invalid allowed gate origin '${origin}': ${message}`
       );
     }
   });
 }
 
 /**
- * Verify a gatekeeper JWT and return its payload, parsed identity and authorized
+ * Verify a gate JWT and return its payload, parsed identity and authorized
  * tenant.
  *
  * The `jku` JWK Set URL is read directly from the token's protected header
@@ -128,48 +126,46 @@ export function normalizeGatekeeperOrigins(origins: string[]): string[] {
  *
  * `issuer` is the origin this token was verified against, and it is the half of
  * a caller's identity the issuer did not write. Returning it is what lets
- * routing bind the scope a call reaches to the gatekeeper that signed for it:
+ * routing bind the scope a call reaches to the gate that signed for it:
  * see {@link file://./caller-scope.ts verifiedCaller}. Composing the scope here
  * would mean either throwing on the absent-claim case this function deliberately
  * answers with an empty value, or inventing an optional scope for callers the
  * Worker is about to refuse.
  *
- * Throws {@link GatekeeperAuthError} on any failure.
+ * Throws {@link GateAuthError} on any failure.
  */
-export async function verifyGatekeeperToken(
+export async function verifyGateToken(
   token: string,
   opts: VerifyOptions
 ): Promise<{
   payload: JWTPayload;
-  identity: GatekeeperIdentity;
+  identity: GateIdentity;
   tenant: string;
   issuer: string;
 }> {
   try {
-    const allowedOrigins = normalizeGatekeeperOrigins(opts.allowedOrigins);
+    const allowedOrigins = normalizeGateOrigins(opts.allowedOrigins);
     // Extract jku from the protected header — this is the standard way the
-    // gatekeeper advertises where to fetch its public key (RFC 7515 §4.1.2).
+    // gate advertises where to fetch its public key (RFC 7515 §4.1.2).
     const header = decodeProtectedHeader(token) as { jku?: string };
     const jku = header.jku;
     if (!jku) {
-      throw new GatekeeperAuthError(
-        "gatekeeper JWT missing jku header (RFC 7515 §4.1.2)"
-      );
+      throw new GateAuthError("gate JWT missing jku header (RFC 7515 §4.1.2)");
     }
     // Security: validate the jku origin before fetching. Without this an
     // attacker could forge a token with jku pointing at their own JWKS.
     const jkuOrigin = new URL(jku).origin;
     if (!allowedOrigins.includes(jkuOrigin)) {
-      throw new GatekeeperAuthError(
-        `jku origin '${jkuOrigin}' is not in the allowed gatekeeper origins`
+      throw new GateAuthError(
+        `jku origin '${jkuOrigin}' is not in the allowed gate origins`
       );
     }
-    // Prevent one listed gatekeeper from impersonating another: the origin where
+    // Prevent one listed gate from impersonating another: the origin where
     // keys are fetched must match the origin that issued the token.
     const rawIss = decodeJwt(token).iss ?? "";
     const issOrigin = new URL(rawIss).origin;
     if (issOrigin !== jkuOrigin) {
-      throw new GatekeeperAuthError(
+      throw new GateAuthError(
         `jku origin '${jkuOrigin}' does not match iss origin '${issOrigin}'`
       );
     }
@@ -192,7 +188,7 @@ export async function verifyGatekeeperToken(
       issuer: issOrigin
     };
   } catch (err) {
-    if (err instanceof GatekeeperAuthError) throw err;
-    throw new GatekeeperAuthError((err as Error).message);
+    if (err instanceof GateAuthError) throw err;
+    throw new GateAuthError((err as Error).message);
   }
 }

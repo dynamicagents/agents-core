@@ -6,7 +6,7 @@ import { TEST_AGENT_PRIVATE_JWK } from "../testing/fixtures.js";
 const PUSH = {
   taskId: "task-1",
   contextId: "ctx-1",
-  pushUrl: "https://gatekeeper.test/push",
+  pushUrl: "https://gate.test/push",
   pushToken: "push-token",
   jku: "http://localhost/.well-known/jwks.json"
 };

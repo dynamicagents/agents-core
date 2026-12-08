@@ -12,7 +12,7 @@ import {
 
 /**
  * The card signature uses the one algorithm every Dynamic Agents A2A signature uses,
- * and the default RPC path is the one the gatekeeper also knows. Both come from
+ * and the default RPC path is the one the gate also knows. Both come from
  * `@dynamicagents/g2a-protocol` — see {@link file://./verify.ts} for why that is a
  * separate package rather than a constant declared on each side.
  */
@@ -77,13 +77,13 @@ export interface BuildCardOptions {
    */
   tenant?: string;
   /**
-   * Advertise the gatekeeper's Bearer-JWT scheme in `securitySchemes`.
+   * Advertise the gate's Bearer-JWT scheme in `securitySchemes`.
    *
    * **Defaults to `false`**, and the reason is deployment ordering rather than
    * this package. `SecurityScheme` is the card's only protobuf *oneof*, and an
    * SDK copy whose `SecurityScheme.fromJSON` reads only the wire spelling
    * (`{ httpAuthSecurityScheme: … }`) and not the decoded `$case` form collapses
-   * `{ gatekeeperJwt: { httpAuthSecurityScheme: … } }` to `{ gatekeeperJwt: {} }`
+   * `{ gateJwt: { httpAuthSecurityScheme: … } }` to `{ gateJwt: {} }`
    * on the second pass — a different document from the one that was signed, so
    * the signature fails. A verifier that canonicalizes through
    * `toJSON(fromJSON(card))` decodes twice; slack-gate's
@@ -92,7 +92,7 @@ export interface BuildCardOptions {
    * The SDK this package peers decodes an advertised-schemes card as a fixed
    * point, and `card.spec.ts` asserts it directly — the signature verifies both
    * as served and after a double decode. So flip this default once the
-   * gatekeepers in play are known to resolve an SDK that does the same; the
+   * gates in play are known to resolve an SDK that does the same; the
    * specs hold the line if a later one regresses.
    *
    * `securityRequirements` is unaffected either way — it is a plain map, not a
@@ -103,12 +103,12 @@ export interface BuildCardOptions {
 }
 
 /**
- * The `httpAuthSecurityScheme` describing the gatekeeper's Bearer JWT, and the
+ * The `httpAuthSecurityScheme` describing the gate's Bearer JWT, and the
  * requirement that references it. Split out so the requirement can be advertised
  * even when {@link BuildCardOptions.advertiseSecuritySchemes} keeps the scheme
  * itself off the wire.
  */
-const GATEKEEPER_SCHEME_ID = "gatekeeperJwt";
+const GATE_SCHEME_ID = "gateJwt";
 
 /**
  * Build the (unsigned) AgentCard.
@@ -144,7 +144,7 @@ export function buildBaseCard(
     },
     supportedInterfaces: [
       {
-        // The gatekeeper reads this URL off the card and mints `aud` from it with
+        // The gate reads this URL off the card and mints `aud` from it with
         // `audienceFor`; this Worker derives its expected audience the same
         // way. `endpointUrl` is what makes those provably equal — the protocol
         // package pins `audienceFor(endpointUrl(o, p)) === endpointUrl(o, p)`
@@ -160,7 +160,7 @@ export function buildBaseCard(
     iconUrl: undefined,
     securitySchemes: opts.advertiseSecuritySchemes
       ? {
-          [GATEKEEPER_SCHEME_ID]: {
+          [GATE_SCHEME_ID]: {
             scheme: {
               $case: "httpAuthSecurityScheme",
               value: { description: "", scheme: "bearer", bearerFormat: "JWT" }
@@ -168,12 +168,10 @@ export function buildBaseCard(
           }
         }
       : {},
-    // v0.3's `security: [{ gatekeeperJwt: [] }]`. The empty `list` means the scheme
+    // v0.3's `security: [{ gateJwt: [] }]`. The empty `list` means the scheme
     // is required but carries no scopes. Safe to advertise unconditionally: this
     // is a plain map, so it survives the round trip that eats `securitySchemes`.
-    securityRequirements: [
-      { schemes: { [GATEKEEPER_SCHEME_ID]: { list: [] } } }
-    ],
+    securityRequirements: [{ schemes: { [GATE_SCHEME_ID]: { list: [] } } }],
     signatures: []
   };
 }
@@ -192,7 +190,7 @@ export function buildBaseCard(
  * Signing the in-memory proto object instead would canonicalize `$case` tags and
  * proto defaults that never appear on the wire, and every signature would fail.
  *
- * A verifying gatekeeper strips the `signatures` array, recomputes the canonical
+ * A verifying gate strips the `signatures` array, recomputes the canonical
  * payload, and verifies — pinning this key's `kid`+`jku` on first registration
  * (Trust-On-First-Use).
  */
@@ -220,8 +218,8 @@ export async function signCard(
  * returning {@link signCard}'s wire card means `toJSON` runs over a document
  * that has already been encoded. For most cards that is a no-op and looks fine
  * — which is the trap. `securitySchemes` is a protobuf *oneof*: encoding it
- * twice collapses `{ gatekeeperJwt: { httpAuthSecurityScheme: … } }` to
- * `{ gatekeeperJwt: {} }`, the served document stops matching the one that was
+ * twice collapses `{ gateJwt: { httpAuthSecurityScheme: … } }` to
+ * `{ gateJwt: {} }`, the served document stops matching the one that was
  * signed, and every signature verification fails.
  *
  * So the double encode is latent today only because
@@ -257,7 +255,7 @@ export function wireCard(card: AgentCard): AgentCard {
 /**
  * Parse and validate the `A2A_SIGNING_KEY` secret into the private JWK used to
  * sign the card. Throws if the JWK is missing its `kid` (required for the JWS
- * protected header and gatekeeper key-pinning).
+ * protected header and gate key-pinning).
  */
 export function parsePrivateJwk(raw: string): CardSigningConfig["privateJwk"] {
   const jwk = JSON.parse(raw) as { kid?: string };

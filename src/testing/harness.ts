@@ -9,24 +9,24 @@ import {
 } from "@dynamicagents/g2a-protocol";
 import { verifiedCaller } from "../a2a/caller-scope.js";
 import type { PlainTask } from "../a2a/task.js";
-import { makeGatekeeperToken, TEST_TENANT } from "./auth.js";
+import { makeGateToken, TEST_TENANT } from "./auth.js";
 import {
   AGENT_ORIGIN,
-  GATEKEEPER_ORIGIN,
+  GATE_ORIGIN,
   TEST_CALLER_IDENTITY,
-  TEST_GATEKEEPER,
-  gatekeeperJwksResponse
+  TEST_GATE,
+  gateJwksResponse
 } from "./fixtures.js";
 
 /**
- * Drive one A2A turn against a Worker the way a gatekeeper does.
+ * Drive one A2A turn against a Worker the way a gate does.
  *
  * Core already shipped every *piece* of this — a token signer, Ed25519 fixtures,
  * a scripted model — and no assembly, so every consumer wrote the
  * assembly themselves and got the same four things wrong first: the token's
  * audience is the **endpoint** and not the origin, the tenant claim has to match
  * the tenant in the body, `SendMessage` is refused without a push config, and the
- * gatekeeper's own JWKS has to be reachable or verification fails before anything
+ * gate's own JWKS has to be reachable or verification fails before anything
  * interesting happens.
  *
  * None of that is a property of any one agent, so none of it should be written
@@ -34,7 +34,7 @@ import {
  *
  * ```ts
  * const harness = createAgentHarness({ worker, env, tenant: "generic" });
- * using _ = harness.interceptGatekeeper();
+ * using _ = harness.interceptGate();
  *
  * const accepted = await harness.send("what's the weather?");
  * expect(accepted.status.state).toBe(TaskState.TASK_STATE_SUBMITTED);
@@ -63,7 +63,7 @@ export interface AgentHarnessOptions<TEnv> {
   /** The origin the Worker is addressed on. Defaults to the test fixture's. */
   origin?: string;
   /**
-   * The gatekeeper identity every token carries. Its `key` is half of the name
+   * The gate identity every token carries. Its `key` is half of the name
    * the agent's Durable Object is served under ({@link AgentHarness.callerScope}
    * is the whole of it), so two harnesses with different keys drive two objects,
    * which is how specs stay apart when an object runs its turns one at a time.
@@ -92,11 +92,11 @@ export interface CapturedCallback {
 export interface AgentHarness {
   /** The endpoint a token is minted for — the audience, not the origin. */
   readonly endpoint: string;
-  /** The gatekeeper webhook the agent is told to call back on. */
+  /** The gate webhook the agent is told to call back on. */
   readonly pushUrl: string;
   /**
    * The Durable Object name the edge serves this harness's caller under: the
-   * gatekeeper origin it mints as, bound to the identity key it carries.
+   * gate origin it mints as, bound to the identity key it carries.
    *
    * A spec that reads an object's own state (a ledger, a job, a sandbox) has to
    * address it by this and not by the identity key, which is one half of it. See
@@ -106,7 +106,7 @@ export interface AgentHarness {
   readonly callerScope: string;
   /**
    * Send one turn and return the accepted Task. With `taskId`, the message is
-   * sent onto that open Task, as a gatekeeper sends one that joins it.
+   * sent onto that open Task, as a gate sends one that joins it.
    *
    * Throws on a JSON-RPC error rather than returning it, so a spec asserting the
    * happy path fails with the agent's own message instead of on a later
@@ -114,16 +114,16 @@ export interface AgentHarness {
    */
   send(text: string, options?: { taskId?: string }): Promise<PlainTask>;
   /**
-   * Answer a question a Task asked, the way the gatekeeper does once a person
+   * Answer a question a Task asked, the way the gate does once a person
    * picks an option or types a reply, and return the Task the agent hands back.
    *
-   * The message id is derived as the gatekeeper derives an answer's, so calling
+   * The message id is derived as the gate derives an answer's, so calling
    * this twice delivers the same answer twice, not a second answer. Throws on a
    * JSON-RPC error, like {@link send}.
    *
    * `answers` holds one answer per question, keyed by the question's id. The
    * text part beside them carries each answer's text, or its option ids when
-   * there is none. The gatekeeper puts the options' labels there, which the
+   * there is none. The gate puts the options' labels there, which the
    * harness cannot know without the questions. Nothing an agent does turns on
    * it: core takes the answers from the data part, and shows the model the
    * labels from the questions it stored.
@@ -134,25 +134,25 @@ export interface AgentHarness {
     answers: Record<string, HitlAnswer>,
     options?: { answeredBy?: string }
   ): Promise<PlainTask>;
-  /** Tell a Task its question expired unanswered, as the gatekeeper does. */
+  /** Tell a Task its question expired unanswered, as the gate does. */
   timeout(taskId: string, requestId: string): Promise<PlainTask>;
   /**
-   * One raw JSON-RPC call with a valid gatekeeper token, returning the `Response`.
+   * One raw JSON-RPC call with a valid gate token, returning the `Response`.
    * For specs about what the edge *refuses*.
    */
   rpc(body: unknown, init?: { token?: string }): Promise<Response>;
-  /** A valid gatekeeper token for this harness's tenant and endpoint. */
+  /** A valid gate token for this harness's tenant and endpoint. */
   token(overrides?: { tenant?: string }): Promise<string>;
   /**
-   * Stub `fetch` so the gatekeeper's JWKS resolves and every push callback is
+   * Stub `fetch` so the gate's JWKS resolves and every push callback is
    * captured instead of leaving the isolate.
    *
-   * Returns a disposable — `using _ = harness.interceptGatekeeper()` — that restores
+   * Returns a disposable — `using _ = harness.interceptGate()` — that restores
    * the global on scope exit. Anything neither the JWKS nor the webhook 404s, so
    * an unexpected outbound call fails loudly rather than hanging.
    */
-  interceptGatekeeper(): Disposable;
-  /** Callbacks captured since {@link interceptGatekeeper}, in arrival order. */
+  interceptGate(): Disposable;
+  /** Callbacks captured since {@link interceptGate}, in arrival order. */
   readonly callbacks: CapturedCallback[];
   /**
    * Wait for a callback about `taskId` in `state` (e.g. `TASK_STATE_WORKING`),
@@ -232,24 +232,24 @@ export function createAgentHarness<TEnv>(
 ): AgentHarness {
   const origin = options.origin ?? AGENT_ORIGIN;
   const rpcPath = options.rpcPath ?? A2A_RPC_PATH;
-  // The audience a gatekeeper actually mints: the endpoint this deployment serves,
+  // The audience a gate actually mints: the endpoint this deployment serves,
   // which is also exactly what its card advertises as its interface. Composed
   // with the protocol package's own helper, so a harness cannot agree with the
-  // verifier while disagreeing with what a real gatekeeper would send.
+  // verifier while disagreeing with what a real gate would send.
   const endpoint = endpointUrl(origin, rpcPath);
   const tenant = options.tenant ?? TEST_TENANT;
   // Composed with the real thing, so a harness cannot name one object while the
   // edge it drives routes to another.
   const callerScope = verifiedCaller(
-    TEST_GATEKEEPER.origin,
+    TEST_GATE.origin,
     options.identity ?? TEST_CALLER_IDENTITY
   ).scope;
-  const pushUrl = `${GATEKEEPER_ORIGIN}/a2a/push`;
+  const pushUrl = `${GATE_ORIGIN}/a2a/push`;
   const pushToken = "harness-push-token";
   const callbacks: CapturedCallback[] = [];
 
   const token = (overrides: { tenant?: string } = {}) =>
-    makeGatekeeperToken({
+    makeGateToken({
       audience: endpoint,
       tenant: overrides.tenant ?? tenant,
       ...(options.identity ? { identity: { ...options.identity } } : {})
@@ -408,7 +408,7 @@ export function createAgentHarness<TEnv>(
       });
     },
 
-    interceptGatekeeper() {
+    interceptGate() {
       const original = globalThis.fetch;
       globalThis.fetch = (async (
         input: RequestInfo | URL,
@@ -416,12 +416,12 @@ export function createAgentHarness<TEnv>(
       ): Promise<Response> => {
         const url = typeof input === "string" ? input : String(input);
 
-        // A gatekeeper's public JWKS. Without it every token fails to verify, and
+        // A gate's public JWKS. Without it every token fails to verify, and
         // every spec below it reports a 401 that has nothing to do with its subject.
-        // Every fixture gatekeeper is served, not only the one this harness mints
+        // Every fixture gate is served, not only the one this harness mints
         // as: a spec about a deployment with two listed origins drives the second
         // one's calls through `rpc` with a token of its own.
-        const jwks = gatekeeperJwksResponse(url);
+        const jwks = gateJwksResponse(url);
         if (jwks) return jwks;
 
         if (url === pushUrl) {

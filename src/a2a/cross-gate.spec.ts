@@ -5,24 +5,24 @@ import {
   type HitlRequestData
 } from "@dynamicagents/g2a-protocol";
 import { createAgentHarness, type AgentHarness } from "../testing/harness.js";
-import { makeGatekeeperToken, TEST_TENANT } from "../testing/auth.js";
+import { makeGateToken, TEST_TENANT } from "../testing/auth.js";
 import {
-  GATEKEEPER_ORIGIN,
-  SECOND_GATEKEEPER_ORIGIN,
-  TEST_SECOND_GATEKEEPER
+  GATE_ORIGIN,
+  SECOND_GATE_ORIGIN,
+  TEST_SECOND_GATE
 } from "../testing/fixtures.js";
 import worker, { type TestEnv } from "../../test/worker.js";
 
 /**
- * A deployment with two gatekeepers on its allowlist, and what one of them can
+ * A deployment with two gates on its allowlist, and what one of them can
  * reach of the other's.
  *
  * Everything here is driven through core's real edge into real Durable Objects,
  * because that is the only place the answer is visible: both tokens verify, both
  * name a tenant this deployment mounts, and the whole question is which object
- * each is served. The second gatekeeper's token is **honest** about itself (its
+ * each is served. The second gate's token is **honest** about itself (its
  * own origin in `iss`, its own `jku`, its own signature) and names the first
- * gatekeeper's caller key, which is a routing name rather than a secret and is
+ * gate's caller key, which is a routing name rather than a secret and is
  * enumerable by design.
  *
  * What a caller must not reach of another's: its task list, a task by id, a
@@ -36,24 +36,21 @@ import worker, { type TestEnv } from "../../test/worker.js";
 
 const testEnv = env as unknown as TestEnv;
 
-/** What the other gatekeeper would install as its own push channel. */
-const SECOND_PUSH_TOKEN = "gatekeeper-two-push-token";
+/** What the other gate would install as its own push channel. */
+const SECOND_PUSH_TOKEN = "gate-two-push-token";
 
 /**
- * The deployment under test lists both gatekeepers. Spread rather than
+ * The deployment under test lists both gates. Spread rather than
  * configured globally: every other spec runs against one listed origin, which
  * is the ordinary deployment, and this file is about the other one.
  */
 const bothListed: TestEnv = {
   ...testEnv,
-  GATEKEEPER_ORIGINS: JSON.stringify([
-    GATEKEEPER_ORIGIN,
-    SECOND_GATEKEEPER_ORIGIN
-  ])
+  GATE_ORIGINS: JSON.stringify([GATE_ORIGIN, SECOND_GATE_ORIGIN])
 };
 
 /**
- * One caller of the first gatekeeper, and the key the second one will claim.
+ * One caller of the first gate, and the key the second one will claim.
  * A fresh key per spec: the host and its step agents are the caller's, and two
  * specs sharing them would serialize.
  */
@@ -64,10 +61,10 @@ function setup(label: string) {
     env: bothListed,
     identity: { key, name: "Spec Caller", kind: "custom" }
   });
-  /** A token the *other* listed gatekeeper signs, for this same caller key. */
+  /** A token the *other* listed gate signs, for this same caller key. */
   const otherToken = () =>
-    makeGatekeeperToken({
-      gatekeeper: TEST_SECOND_GATEKEEPER,
+    makeGateToken({
+      gate: TEST_SECOND_GATE,
       audience: harness.endpoint,
       tenant: TEST_TENANT,
       identity: { key, name: "Spec Caller", kind: "custom" }
@@ -146,11 +143,11 @@ const cancelTask = (harness: AgentHarness, taskId: string, token?: string) =>
   );
 
 /**
- * A `SendMessage` from the other gatekeeper, carrying a push channel of its own.
+ * A `SendMessage` from the other gate, carrying a push channel of its own.
  *
  * The webhook is this harness's, so that a callback the agent was talked into
  * redirecting is captured rather than lost to a 404 nobody reads. The *token* is
- * the other gatekeeper's, which is what tells the two channels apart on a
+ * the other gate's, which is what tells the two channels apart on a
  * captured callback.
  */
 const sendAsOther = (
@@ -177,16 +174,16 @@ const sendAsOther = (
     { token }
   );
 
-describe("a second listed gatekeeper claiming another's caller key", () => {
+describe("a second listed gate claiming another's caller key", () => {
   it("reaches none of that caller's tasks, questions or callbacks", async () => {
     const { harness, otherToken } = setup("cross-read");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const task = await harness.send("ask:which one?");
     const question = await parkedQuestion(harness, task.id);
     const theirs = await otherToken();
 
     // Its own request succeeds, which is what makes the rest of this spec about
-    // scoping rather than about a token nobody accepts: the other gatekeeper is
+    // scoping rather than about a token nobody accepts: the other gate is
     // a legitimate caller of this deployment and this tenant.
     const listed = await listTasks(harness, theirs);
     expect(listed.status).toBe(200);
@@ -268,7 +265,7 @@ describe("a second listed gatekeeper claiming another's caller key", () => {
     expect(done.text).toBe("Yes");
 
     // The callback went out on the channel this task was accepted with. The
-    // other gatekeeper sent a push config of its own above; had that landed on
+    // other gate sent a push config of its own above; had that landed on
     // this task's scope, this is the assertion that would have caught it.
     expect(done.token).not.toBe(SECOND_PUSH_TOKEN);
     expect(harness.callbacks.some((c) => c.token === SECOND_PUSH_TOKEN)).toBe(
@@ -281,7 +278,7 @@ describe("a second listed gatekeeper claiming another's caller key", () => {
     // for them, so a shared instance would show up here as one task list
     // holding both turns.
     const { harness, otherToken } = setup("cross-write");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
     const mine = await harness.send("echo:mine");
     await harness.waitForTerminal(mine.id);
 

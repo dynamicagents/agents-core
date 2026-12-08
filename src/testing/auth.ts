@@ -9,15 +9,15 @@ import {
 } from "@dynamicagents/g2a-protocol";
 import {
   TEST_CALLER_IDENTITY,
-  TEST_GATEKEEPER,
+  TEST_GATE,
   AGENT_ORIGIN,
-  type TestGatekeeper
+  type TestGate
 } from "./fixtures.js";
 
-export interface GatekeeperTokenOptions {
+export interface GateTokenOptions {
   /**
    * Who the token is for. Defaults to an agent at the default RPC path
-   * (`${AGENT_ORIGIN}${A2A_RPC_PATH}`), which is what a gatekeeper mints: the
+   * (`${AGENT_ORIGIN}${A2A_RPC_PATH}`), which is what a gate mints: the
    * agent's **endpoint**, not its origin.
    *
    * Pass this explicitly when a spec mounts an agent somewhere else — an agent
@@ -26,22 +26,22 @@ export interface GatekeeperTokenOptions {
    */
   audience?: string;
   /**
-   * Which gatekeeper mints it: the origin the `jku` and `iss` are derived from,
+   * Which gate mints it: the origin the `jku` and `iss` are derived from,
    * and the key the signature is made with. Defaults to the fixtures'
-   * `TEST_GATEKEEPER`; pass their `TEST_SECOND_GATEKEEPER`
+   * `TEST_GATE`; pass their `TEST_SECOND_GATE`
    * ({@link file://./fixtures.ts}) for a token that is honest about being the
    * other listed origin's.
    *
    * Set together, deliberately. The origin, the `jku` derived from it and the
-   * signing key agree in anything a real gatekeeper sends, and a verifier
+   * signing key agree in anything a real gate sends, and a verifier
    * refuses a token where they do not, so a spec that could move them apart one
    * at a time would be minting tokens whose rejection says nothing about the
    * case it meant to test. {@link issuer} is the one exception, for the specs
    * that exercise exactly that disagreement.
    */
-  gatekeeper?: TestGatekeeper;
+  gate?: TestGate;
   /**
-   * Override `iss` alone, leaving `jku` and the signature as the gatekeeper's.
+   * Override `iss` alone, leaving `jku` and the signature as the gate's.
    * The mismatch an honest token never has, for the check that catches it.
    */
   issuer?: string;
@@ -64,35 +64,35 @@ export interface GatekeeperTokenOptions {
   tenantClaim?: string;
 }
 
-/** The tenant `makeGatekeeperToken` authorizes unless a spec says otherwise. */
+/** The tenant `makeGateToken` authorizes unless a spec says otherwise. */
 export const TEST_TENANT = "main";
 
-/** Sign a short-lived EdDSA gatekeeper JWT using the test gatekeeper key. */
-export async function makeGatekeeperToken(
-  options: GatekeeperTokenOptions = {}
+/** Sign a short-lived EdDSA gate JWT using the test gate key. */
+export async function makeGateToken(
+  options: GateTokenOptions = {}
 ): Promise<string> {
-  const gatekeeper = options.gatekeeper ?? TEST_GATEKEEPER;
-  const privateKey = await importJWK(gatekeeper.privateJwk, A2A_JWS_ALG);
+  const gate = options.gate ?? TEST_GATE;
+  const privateKey = await importJWK(gate.privateJwk, A2A_JWS_ALG);
   const tenant = options.tenant ?? TEST_TENANT;
   return (
     new SignJWT({
       [options.identityClaim ?? IDENTITY_CLAIM]:
         options.identity ?? TEST_CALLER_IDENTITY,
       // An empty tenant omits the claim entirely rather than signing `""` — that
-      // is the "gatekeeper too old to scope its tokens" case, and it must be
+      // is the "gate too old to scope its tokens" case, and it must be
       // rejected rather than treated as a wildcard.
       ...(tenant ? { [options.tenantClaim ?? TENANT_CLAIM]: tenant } : {})
     })
       // Composed from `@dynamicagents/g2a-protocol`, the same package the real
-      // gatekeeper mints with. A fixture that agrees with the verifier but not with
+      // gate mints with. A fixture that agrees with the verifier but not with
       // the issuer is worse than no fixture: the suite goes green on tokens
       // nothing in production would ever send.
       .setProtectedHeader({
         alg: A2A_JWS_ALG,
-        kid: gatekeeper.privateJwk.kid,
-        jku: jwksUrl(gatekeeper.origin)
+        kid: gate.privateJwk.kid,
+        jku: jwksUrl(gate.origin)
       })
-      .setIssuer(options.issuer ?? gatekeeper.origin)
+      .setIssuer(options.issuer ?? gate.origin)
       .setAudience(options.audience ?? endpointUrl(AGENT_ORIGIN, A2A_RPC_PATH))
       .setExpirationTime(options.expiresIn ?? "5m")
       .sign(privateKey)

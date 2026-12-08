@@ -37,24 +37,24 @@ export {
   type ModelTurnView
 } from "./mock-model.js";
 
-export { makeGatekeeperToken, type GatekeeperTokenOptions } from "./auth.js";
+export { makeGateToken, type GateTokenOptions } from "./auth.js";
 export {
   AGENT_ORIGIN,
-  GATEKEEPER_ORIGIN,
-  SECOND_GATEKEEPER_ORIGIN,
+  GATE_ORIGIN,
+  SECOND_GATE_ORIGIN,
   TEST_AGENT_PRIVATE_JWK,
   TEST_CALLER_IDENTITY,
-  TEST_GATEKEEPER,
-  TEST_GATEKEEPERS,
-  TEST_GATEKEEPER_PRIVATE_JWK,
-  TEST_SECOND_GATEKEEPER,
-  TEST_SECOND_GATEKEEPER_PRIVATE_JWK,
-  gatekeeperJwksResponse,
-  gatekeeperPublicJwks,
+  TEST_GATE,
+  TEST_GATES,
+  TEST_GATE_PRIVATE_JWK,
+  TEST_SECOND_GATE,
+  TEST_SECOND_GATE_PRIVATE_JWK,
+  gateJwksResponse,
+  gatePublicJwks,
   testAgentMessage,
   testStatus,
   testTask,
-  type TestGatekeeper
+  type TestGate
 } from "./fixtures.js";
 
 export { doStorage, makeDoHelpers, type DoTestHelpers } from "./do.js";

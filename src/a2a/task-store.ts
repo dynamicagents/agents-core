@@ -22,10 +22,10 @@ import type { AgentResolver } from "./agent-stub.js";
  *
  * v1.0 passes a `ServerCallContext` to every method so a shared store can scope
  * rows by tenant/owner. This store needs none of that: the DO instance it routes
- * to *is* the scope, and that scope binds the key the gatekeeper claimed to the
+ * to *is* the scope, and that scope binds the key the gate claimed to the
  * origin that signed for it ({@link file://./caller-scope.ts VerifiedCaller}),
  * so a task is unreachable from any other caller by construction, including
- * from another listed gatekeeper naming this caller's key.
+ * from another listed gate naming this caller's key.
  */
 export class DurableTaskStore implements TaskStore {
   constructor(

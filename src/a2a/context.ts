@@ -20,15 +20,15 @@ import type { VerifiedCaller } from "./caller-scope.js";
  */
 
 /**
- * The verified calling gatekeeper-agent, as the SDK's {@link User}. `userName` is
- * the caller's **scope** (e.g. `https://gatekeeper.example#custom:7:analytics`),
+ * The verified calling agent at the gate, as the SDK's {@link User}. `userName`
+ * is the caller's **scope** (e.g. `https://gate.example#custom:7:analytics`),
  * which is the name the agent Durable Object is keyed by, so the SDK's
  * owner-scoped bookkeeping lines up with the isolation this Worker enforces by
- * routing. The claimed key alone would not: two listed gatekeepers may name the
+ * routing. The claimed key alone would not: two listed gates may name the
  * same one, and {@link file://./caller-scope.ts VerifiedCaller} is what keeps
  * those apart.
  */
-class GatekeeperUser implements User {
+class GateUser implements User {
   constructor(private readonly caller: VerifiedCaller) {}
 
   get isAuthenticated(): boolean {
@@ -68,7 +68,7 @@ export function buildCallContext(
     extensions: Extensions.parseServiceParameter(
       request.headers.get(HTTP_EXTENSION_HEADER) ?? undefined
     ),
-    user: new GatekeeperUser(caller),
+    user: new GateUser(caller),
     headers,
     requestedVersion: request.headers.get(A2A_VERSION_HEADER) ?? undefined
   });

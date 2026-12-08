@@ -46,7 +46,7 @@
  * sign as another turn's origin.
  *
  * The cost of pinning is what an agent does not have: several identities. An
- * agent has one endpoint — the one its card advertises, the one a gatekeeper calls
+ * agent has one endpoint — the one its card advertises, the one a gate calls
  * and a verifier allowlists — so there is nothing to follow. Note the asymmetry
  * with a *verifier*, which derives the audience it expects per request and must
  * not cache it: a verifier has to accept every hostname it answers on, while a

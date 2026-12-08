@@ -33,10 +33,10 @@ import {
 import { verifiedCaller, type VerifiedCaller } from "../a2a/caller-scope.js";
 import { buildCallContext, extensionHeaders } from "../a2a/context.js";
 import {
-  GatekeeperAuthError,
+  GateAuthError,
   bearerToken,
-  verifyGatekeeperToken,
-  type GatekeeperIdentity
+  verifyGateToken,
+  type GateIdentity
 } from "../a2a/verify.js";
 import { A2AExecutor } from "../a2a/executor.js";
 import {
@@ -47,7 +47,7 @@ import {
 import { inboundTextError, textOf } from "../a2a/parts.js";
 import { DurableTaskStore } from "../a2a/task-store.js";
 import type { AgentResolver } from "../a2a/agent-stub.js";
-import { parseGatekeeperOrigins, type A2ASecretsEnv } from "../env.js";
+import { parseGateOrigins, type A2ASecretsEnv } from "../env.js";
 import type { MountedAgent } from "./define-agent.js";
 
 /**
@@ -55,8 +55,8 @@ import type { MountedAgent } from "./define-agent.js";
  * puts in front of its Durable Object.
  *
  * Trust flows entirely on domains and asymmetric (Ed25519) signatures over
- * public JWKS: a gatekeeper verifies and pins this agent's identity from its signed
- * card at registration ("G knows R"), and this Worker verifies the gatekeeper's
+ * public JWKS: a gate verifies and pins this agent's identity from its signed
+ * card at registration ("G knows R"), and this Worker verifies the gate's
  * identity JWT on every JSON-RPC call ("R knows G"). No secret is ever shared in
  * either direction.
  *
@@ -74,7 +74,7 @@ import type { MountedAgent } from "./define-agent.js";
  *
  * A handler per path prefix cannot serve this: the card is a **well-known
  * URI**, which RFC 8615 defines per-authority, so only one card per origin is
- * discoverable at the registered path — a gatekeeper resolving
+ * discoverable at the registered path — a gate resolving
  * `…/.well-known/agent-card.json` against the origin reaches whichever agent
  * owns the bare path and pins *its* key for all of them.
  *
@@ -84,7 +84,7 @@ import type { MountedAgent } from "./define-agent.js";
  *     `jku`.
  *  2. `GET …/.well-known/agent-card.json` — the signed **stub** card for the
  *     origin. Matched by suffix, since that path is fixed by the spec.
- *  3. `POST rpcPath` — gatekeeper-authenticated JSON-RPC, routed to the named
+ *  3. `POST rpcPath` — gate-authenticated JSON-RPC, routed to the named
  *     tenant. `GetExtendedAgentCard` returns that tenant's own signed card;
  *     everything else runs a turn against its Durable Object.
  *
@@ -104,7 +104,7 @@ export {
 /**
  * Default path serving the card-signing public JWKS (the card's `jku`).
  *
- * From `@dynamicagents/g2a-protocol`, because the gatekeeper serves its own JWKS at
+ * From `@dynamicagents/g2a-protocol`, because the gate serves its own JWKS at
  * the same path and fetches ours from whatever `jku` says — see
  * {@link file://../a2a/verify.ts} for why the two sides share a package rather
  * than a comment. Re-exported to keep it importable from
@@ -127,8 +127,8 @@ const NO_PUSH: PushNotificationSender = { send: async () => {} };
 export interface A2ASecrets {
   /** Ed25519 private JWK, as JSON. See {@link A2ASecretsEnv.A2A_SIGNING_KEY}. */
   signingKey: string;
-  /** Origin allowlist. See {@link A2ASecretsEnv.GATEKEEPER_ORIGINS}. */
-  gatekeeperOrigins: string;
+  /** Origin allowlist. See {@link A2ASecretsEnv.GATE_ORIGINS}. */
+  gateOrigins: string;
 }
 
 /** One agent served on this origin — everything that differs between tenants. */
@@ -165,7 +165,7 @@ export interface A2AWorkerOptions<TEnv = A2ASecretsEnv> {
    *
    * The tenant chooses *which agent*; the verified caller's scope chooses
    * *which instance of it*, so two callers of one tenant stay in separate
-   * Durable Objects, and so do two gatekeepers naming one caller key. See
+   * Durable Objects, and so do two gates naming one caller key. See
    * {@link file://../a2a/caller-scope.ts VerifiedCaller}.
    *
    * The escape hatch: use it for an agent whose routing or turn-start is
@@ -189,35 +189,35 @@ export interface A2AWorkerOptions<TEnv = A2ASecretsEnv> {
   rpcPath?: string;
   /**
    * Where to read this deployment's two secrets. Defaults to the documented
-   * names, `env.A2A_SIGNING_KEY` and `env.GATEKEEPER_ORIGINS`.
+   * names, `env.A2A_SIGNING_KEY` and `env.GATE_ORIGINS`.
    *
    * There is **one signing key per origin**, not one per tenant: the card is
-   * per-origin, so the key the gatekeeper pins is too. The tenants share a
+   * per-origin, so the key the gate pins is too. The tenants share a
    * Worker and an `env` and can read each other's secrets anyway, so a
    * per-tenant key would express a boundary that does not exist.
    *
    * ```ts
    * secrets: (env) => ({
    *   signingKey: env.AGENT_KEY,
-   *   gatekeeperOrigins: env.ALLOWED_GATEKEEPERS
+   *   gateOrigins: env.ALLOWED_GATES
    * })
    * ```
    *
    * Renaming changes only where the key is read from: it is still Ed25519, it
    * still signs the cards and every callback JWT, and its public half is still
-   * what the gatekeeper pins.
+   * what the gate pins.
    */
   secrets?: (env: TEnv) => A2ASecrets;
   /**
-   * The audience a gatekeeper JWT must carry.
+   * The audience a gate JWT must carry.
    *
    * Defaults to this deployment's **own endpoint** — `${origin}${rpcPath}`, the
    * same URL its cards advertise as their interface — and that default is
-   * almost certainly what you want. Setting this is for a gatekeeper that mints
+   * almost certainly what you want. Setting this is for a gate that mints
    * something else.
    *
    * The audience is one half of a two-sided contract: whatever is required here
-   * has to be exactly what the calling gatekeeper *mints*, and a mismatch is a 401
+   * has to be exactly what the calling gate *mints*, and a mismatch is a 401
    * on every request. slack-gate mints
    * `new URL(agent.a2aEndpoint).origin + pathname`, which is what this default
    * matches.
@@ -241,10 +241,10 @@ export interface A2AWorkerOptions<TEnv = A2ASecretsEnv> {
    * Claim carrying the authorized tenant. Defaults to the Dynamic Agents namespace.
    *
    * Both claim names are one side of the same contract as `audience`: whatever
-   * is named here has to be exactly what the calling gatekeeper *mints*. Override
+   * is named here has to be exactly what the calling gate *mints*. Override
    * them together, or not at all — a deployment fronted by something other than
    * slack-gate that renames only the identity claim keeps reading the
-   * tenant from a key its gatekeeper never sets, and every request 401s on the
+   * tenant from a key its gate never sets, and every request 401s on the
    * empty-tenant comparison below.
    */
   tenantClaim?: string;
@@ -320,7 +320,7 @@ function pushConfigError(rpcBody: {
   }
   if (!pushConfig.token) {
     return (
-      "configuration.taskPushNotificationConfig.token is required: the gatekeeper " +
+      "configuration.taskPushNotificationConfig.token is required: the gate " +
       "uses it to correlate the callback to the pending task (A2A §13.2)"
     );
   }
@@ -427,11 +427,11 @@ function readContinuation(rpcBody: {
  * leaves the Task as it was and answers with an internal error, the code for a
  * fault inside the agent rather than a verdict on the message. Answering with
  * the Task as though the message had landed would be worse than either: the
- * gatekeeper would take it as delivered, to a run that never got it.
+ * gate would take it as delivered, to a run that never got it.
  *
  * A message onto a Task that has closed, or that takes no joined messages, is
  * refused with `UnsupportedOperationError`, the code the handler itself gives a
- * message onto a terminal Task: the gatekeeper starts a new Task with it.
+ * message onto a terminal Task: the gate starts a new Task with it.
  *
  * Nothing here counts on the message being sent again. Recording is idempotent
  * on the message id, so one that does arrive twice records once.
@@ -649,7 +649,7 @@ export function createA2AWorker<TEnv extends object>(
     options.secrets ??
     ((env: TEnv): A2ASecrets => ({
       signingKey: (env as A2ASecretsEnv).A2A_SIGNING_KEY,
-      gatekeeperOrigins: (env as A2ASecretsEnv).GATEKEEPER_ORIGINS
+      gateOrigins: (env as A2ASecretsEnv).GATE_ORIGINS
     }));
 
   return async function fetch(request: Request, env: TEnv): Promise<Response> {
@@ -657,7 +657,7 @@ export function createA2AWorker<TEnv extends object>(
     const origin = url.origin;
     const secrets = readSecrets(env);
     // This agent's own endpoint, which is also exactly what its card advertises
-    // as its interface — so the value the gatekeeper was registered with and the
+    // as its interface — so the value the gate was registered with and the
     // value checked here are the same string by construction.
     const audience =
       typeof options.audience === "function"
@@ -674,7 +674,7 @@ export function createA2AWorker<TEnv extends object>(
       });
 
     // (1) Card-signing public JWKS — resolves every card's `jku` for the
-    // gatekeeper. One key per origin, so one JWKS for every tenant.
+    // gate. One key per origin, so one JWKS for every tenant.
     if (request.method === "GET" && url.pathname === jwksPath) {
       return Response.json(publicCardJwks(privateJwk), {
         headers: { "cache-control": "public, max-age=3600" }
@@ -688,7 +688,7 @@ export function createA2AWorker<TEnv extends object>(
       return Response.json(await signCard(cardFor(options.manifest), signing));
     }
 
-    // (3) A2A JSON-RPC — gatekeeper-authenticated, dispatched into the caller's DO.
+    // (3) A2A JSON-RPC — gate-authenticated, dispatched into the caller's DO.
     //
     // Matched on `rpcPath`, not on the method alone. Accepting every POST makes
     // the path this agent advertises purely decorative: a call to any URL on the
@@ -697,9 +697,9 @@ export function createA2AWorker<TEnv extends object>(
     // instead of 404ing.
     if (request.method === "POST" && url.pathname === rpcPath) {
       const token = bearerToken(request);
-      if (!token) return unauthorized("missing gatekeeper bearer token");
+      if (!token) return unauthorized("missing gate bearer token");
 
-      let identity: GatekeeperIdentity;
+      let identity: GateIdentity;
       let authorizedTenant: string;
       let issuer: string;
       try {
@@ -707,17 +707,15 @@ export function createA2AWorker<TEnv extends object>(
           identity,
           tenant: authorizedTenant,
           issuer
-        } = await verifyGatekeeperToken(token, {
-          allowedOrigins: parseGatekeeperOrigins(secrets.gatekeeperOrigins),
+        } = await verifyGateToken(token, {
+          allowedOrigins: parseGateOrigins(secrets.gateOrigins),
           audience,
           identityClaim: options.identityClaim,
           tenantClaim: options.tenantClaim
         }));
       } catch (err) {
         const message =
-          err instanceof GatekeeperAuthError
-            ? err.message
-            : "verification failed";
+          err instanceof GateAuthError ? err.message : "verification failed";
         return unauthorized(message);
       }
 
@@ -726,7 +724,7 @@ export function createA2AWorker<TEnv extends object>(
       // route the call. Refuse rather than fall back to an instance two callers
       // would share. Guaranteed non-null past this point.
       if (!identity.key) {
-        return new Response("bad request: gatekeeper identity missing key", {
+        return new Response("bad request: gate identity missing key", {
           status: 400
         });
       }
@@ -734,7 +732,7 @@ export function createA2AWorker<TEnv extends object>(
       // The verified half and the claimed half, bound into the one name
       // everything durable about this caller hangs off. Built here, once: a
       // resolver downstream is handed this and never the bare claim, which is
-      // what stops one listed gatekeeper being served another's objects. See
+      // what stops one listed gate being served another's objects. See
       // {@link file://../a2a/caller-scope.ts verifiedCaller}.
       const caller = verifiedCaller(issuer, identity);
 
@@ -768,7 +766,7 @@ export function createA2AWorker<TEnv extends object>(
         );
       }
 
-      // The token names the tenant the gatekeeper authorized; the body names the
+      // The token names the tenant the gate authorized; the body names the
       // one the call addressed. They must agree.
       //
       // This is the check that makes `tenant` more than a routing hint. Every
@@ -779,7 +777,7 @@ export function createA2AWorker<TEnv extends object>(
       // rather than a wildcard for the same reason.
       if (authorizedTenant !== requestedTenant) {
         return unauthorized(
-          `gatekeeper token authorizes tenant '${authorizedTenant || "<none>"}', ` +
+          `gate token authorizes tenant '${authorizedTenant || "<none>"}', ` +
             `but the request addressed '${requestedTenant}'`
         );
       }

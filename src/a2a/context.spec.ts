@@ -19,12 +19,8 @@ import {
 import { verifiedCaller } from "./caller-scope.js";
 import { buildCallContext, extensionHeaders } from "./context.js";
 import { buildBaseCard, type AgentManifest } from "./card.js";
-import type { GatekeeperIdentity } from "./verify.js";
-import {
-  AGENT_ORIGIN,
-  GATEKEEPER_ORIGIN,
-  testTask
-} from "../testing/fixtures.js";
+import type { GateIdentity } from "./verify.js";
+import { AGENT_ORIGIN, GATE_ORIGIN, testTask } from "../testing/fixtures.js";
 
 /**
  * The `fetch`-side call-context seam.
@@ -42,14 +38,14 @@ import {
  * replaced.
  */
 
-const identity: GatekeeperIdentity = {
+const identity: GateIdentity = {
   key: "custom:1:test-agent",
   name: "Test Agent",
   kind: "custom"
 };
 
 /** The caller the Worker would have built by the time it builds a context. */
-const caller = verifiedCaller(GATEKEEPER_ORIGIN, identity);
+const caller = verifiedCaller(GATE_ORIGIN, identity);
 
 /** The tenant these specs address. Named on `params`, never on the context. */
 const TENANT = "context-spec-agent";
@@ -72,7 +68,7 @@ describe("buildCallContext", () => {
   it("carries the verified caller as the SDK's authenticated user", () => {
     // `userName` is the scope the agent Durable Object is named by, so the SDK's
     // owner-scoped bookkeeping and this Worker's routing isolate on the same
-    // value. The claimed key alone is not that value: two listed gatekeepers may
+    // value. The claimed key alone is not that value: two listed gates may
     // claim one, and they are served different objects.
     const { user } = buildCallContext(post(), caller);
 

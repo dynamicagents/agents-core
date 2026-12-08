@@ -19,7 +19,7 @@ import { A2ATasks, STATE_KEY, questionKey } from "./tasks.js";
 
 /**
  * The host's ledger's guarded writes, one invariant each. Every one is a race
- * that reaches the gatekeeper as a wrong callback if it regresses.
+ * that reaches the gate as a wrong callback if it regresses.
  */
 
 const testEnv = env as unknown as TestEnv;
@@ -45,7 +45,7 @@ async function withLedger<R>(fn: (ledger: A2ATasks) => R): Promise<R> {
 const push = {
   taskId: "t1",
   contextId: "c1",
-  pushUrl: "https://gatekeeper.test/cb",
+  pushUrl: "https://gate.test/cb",
   pushToken: "tok",
   jku: "https://agent.test/.well-known/jwks.json"
 };
@@ -62,7 +62,7 @@ function accept(ledger: A2ATasks, taskId = "t1", messageId = "m1") {
 }
 
 describe("accepting a task", () => {
-  it("is idempotent on the gatekeeper's messageId, not the task id", async () => {
+  it("is idempotent on the gate's messageId, not the task id", async () => {
     await withLedger((ledger) => {
       const first = accept(ledger, "t1", "m1");
       const retry = accept(ledger, "t-other", "m1");

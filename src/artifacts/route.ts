@@ -11,9 +11,9 @@
  *
  * It is a helper rather than a mount because an agent Worker already has a
  * router — {@link file://../worker/index.ts createA2AWorker} — and these two
- * paths have nothing to do with A2A: they are not gatekeeper-authenticated,
+ * paths have nothing to do with A2A: they are not gate-authenticated,
  * they carry no tenant, and they answer whoever holds the link rather than a
- * gatekeeper. Sitting in front as one line keeps that separation visible.
+ * gate. Sitting in front as one line keeps that separation visible.
  */
 
 import type { ArtifactsEnv } from "../env.js";

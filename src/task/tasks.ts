@@ -1,6 +1,6 @@
 import { Task, TaskState } from "@a2a-js/sdk";
 import type { HitlRequestData } from "@dynamicagents/g2a-protocol";
-import type { GatekeeperIdentity } from "../a2a/verify.js";
+import type { GateIdentity } from "../a2a/verify.js";
 import { buildSubmittedTask } from "../a2a/notify.js";
 import type { TurnPushContext } from "../a2a/push.js";
 import { taskStateLabel, type PlainTask } from "../a2a/task.js";
@@ -11,7 +11,7 @@ import { isTerminalState, type Sql, type Transaction } from "../ledger.js";
  *
  * **Every transition is a guarded write.** An `UPDATE … WHERE state IN (…)`
  * decides, and the rows it wrote are the verdict. A caller that reads the state
- * and then acts reopens the window in which a cancel lands and the gatekeeper
+ * and then acts reopens the window in which a cancel lands and the gate
  * still gets a `completed`.
  *
  * Every side effect a transition owes — the callback, the settle hooks, the
@@ -46,7 +46,7 @@ export interface RequestRow {
 /**
  * The callback slot for a task's state: one, and the latest wins, because a
  * `working` and an `input-required` delivered out of order would leave the
- * gatekeeper's clock reading the wrong one.
+ * gate's clock reading the wrong one.
  */
 export const STATE_KEY = "state";
 
@@ -57,7 +57,7 @@ export interface TaskRow {
   contextId: string;
   state: string;
   push: TurnPushContext | null;
-  identity: GatekeeperIdentity | null;
+  identity: GateIdentity | null;
   /** Whether the task's workflow has been started and adopted. */
   bound: boolean;
   /**
@@ -268,7 +268,7 @@ export class A2ATasks {
 
   /**
    * Record (or reuse) the `submitted` task for a turn, with everything the
-   * task will need to call back. Idempotent on `messageId`: the gatekeeper
+   * task will need to call back. Idempotent on `messageId`: the gate
    * retries dispatch, and a retry must land on the task the first one made.
    */
   accept(input: {
@@ -276,7 +276,7 @@ export class A2ATasks {
     taskId: string;
     contextId: string;
     push: TurnPushContext;
-    identity: GatekeeperIdentity;
+    identity: GateIdentity;
   }): TaskRow {
     this.#ensure();
     const existing = this.sql<StoredTask>`
@@ -624,7 +624,7 @@ function project(row: StoredTask): TaskRow {
     state: row.state,
     push: row.push_json ? (JSON.parse(row.push_json) as TurnPushContext) : null,
     identity: row.identity_json
-      ? (JSON.parse(row.identity_json) as GatekeeperIdentity)
+      ? (JSON.parse(row.identity_json) as GateIdentity)
       : null,
     bound: row.bound === 1,
     deliveryKey: row.delivery_key,

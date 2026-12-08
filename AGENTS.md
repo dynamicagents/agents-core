@@ -4,7 +4,7 @@ This package is the mandatory floor under every Dynamic Agent. It is
 consumed by [`agents-plugins`](https://github.com/dynamicagents/agents-plugins)
 (optional, composable capabilities), by the projects
 [`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents)
-scaffolds, and by gatekeepers that host their built-in agents on it.
+scaffolds, and by gates that host their built-in agents on it.
 
 Because this is a **published npm package**, most mistakes are invisible in this
 repo and only fail at a consumer's build. The constraints below exist for that
@@ -30,19 +30,19 @@ They are the reason this package exists.
    allowlist → `iss` origin equals `jku` origin → `jwtVerify` pinned to EdDSA —
    are the whole contract. Do not make any of them optional, do not reorder the
    allowlist check after the JWKS fetch, and **do not add a local-development
-   bypass**; run a local gatekeeper instead. `verify.spec.ts` asserts each one
+   bypass**; run a local gate instead. `verify.spec.ts` asserts each one
    negatively, including that an unlisted `jku` is rejected before any fetch.
 
-2. **EdDSA (Ed25519) only.** Both the gatekeeper JWT and the AgentCard signature.
+2. **EdDSA (Ed25519) only.** Both the gate JWT and the AgentCard signature.
    Any other algorithm is rejected.
 
-3. **Zero shared secrets, in either direction.** The agent verifies the gatekeeper
-   against the gatekeeper's public JWKS; the gatekeeper verifies the agent against the
+3. **Zero shared secrets, in either direction.** The agent verifies the gate
+   against the gate's public JWKS; the gate verifies the agent against the
    agent's, pinned on first registration (Trust-On-First-Use). Nothing symmetric
    ever crosses the boundary. The only two secrets an agent carries are
-   `A2A_SIGNING_KEY` (its own private JWK) and `GATEKEEPER_ORIGINS`.
+   `A2A_SIGNING_KEY` (its own private JWK) and `GATE_ORIGINS`.
 
-4. **`GATEKEEPER_ORIGINS` is the allowlist boundary.** Normalized to exact origins,
+4. **`GATE_ORIGINS` is the allowlist boundary.** Normalized to exact origins,
    never matched by suffix or pattern. An empty or unparseable value fails loudly
    rather than degrading to an allowlist that rejects everything identically.
 
@@ -181,7 +181,7 @@ still calls back `completed`.
 
 **Where a change goes.**
 
-- Anything the gatekeeper hears, or how a task is accepted, canceled, answered or
+- Anything the gate hears, or how a task is accepted, canceled, answered or
   settled → the host.
 - How a pipeline's steps start, wait, ask, retry and report → the workflow.
 - How a job's turns run, settle, delegate and stop → the step agent.
@@ -202,7 +202,7 @@ What is genuinely per-agent is explicit and mandatory:
   consumer implements, so it is a decision of its own.
 
 - **The numbers.** The model, compaction thresholds, an output ceiling. Core sets no
-  budget: the gatekeeper cancels a task that has not settled within the hour, so a
+  budget: the gate cancels a task that has not settled within the hour, so a
   ceiling below that is arbitrary, and one above it is never reached.
 
 So when adding to `/task`, `/workflow`, `/agent` or `/subagent`, the test is not
@@ -313,7 +313,7 @@ nowhere else.
 passed and 1 failed of the 439 tests it counts at all: eight files report no
 assertion whatever, taking 173 tests with them uncounted, and workerd logs the
 1009 reason above once for each. The eight are
-`src/a2a/cross-gatekeeper.spec.ts`, `src/agent/step-jobs.spec.ts`,
+`src/a2a/cross-gate.spec.ts`, `src/agent/step-jobs.spec.ts`,
 `src/alarm/index.spec.ts`, `src/artifacts/boot.spec.ts`,
 `src/artifacts/do.spec.ts`, `src/artifacts/store.spec.ts`,
 `src/task/tasks.spec.ts` and `src/workflow/workflow.spec.ts`. **Why those, and

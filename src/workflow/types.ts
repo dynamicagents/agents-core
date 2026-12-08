@@ -1,5 +1,5 @@
 import type { HitlAnswer, HitlRequestData } from "@dynamicagents/g2a-protocol";
-import type { GatekeeperIdentity } from "../a2a/verify.js";
+import type { GateIdentity } from "../a2a/verify.js";
 
 /**
  * What the task host, the task workflow and a step agent say to each other.
@@ -13,7 +13,7 @@ export interface TaskParams {
   contextId: string;
   messageId: string;
   text: string;
-  identity: GatekeeperIdentity;
+  identity: GateIdentity;
   /**
    * The verified caller's scope: the host's name, and each step agent's. The
    * composed name and not the claimed key alone, which is
@@ -43,7 +43,7 @@ export interface StepJob {
   /** What the agent is asked to be for this job. The agent owns what it means. */
   role?: string;
   caller: string;
-  identity: GatekeeperIdentity;
+  identity: GateIdentity;
   jku: string;
   /** The binding name and instance its reports go to. */
   workflow: { name: string; id: string };
@@ -72,7 +72,7 @@ export type StepInput =
   | { kind: "answer"; requestId: string; answers: Record<string, HitlAnswer> }
   /** A message that joined the task while it was open. */
   | { kind: "join"; messageId: string; text: string }
-  /** A request nobody answered before the gatekeeper gave up on it. */
+  /** A request nobody answered before the gate gave up on it. */
   | { kind: "expiry"; requestId: string };
 
 /**

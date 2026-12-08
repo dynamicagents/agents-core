@@ -8,10 +8,10 @@ import {
 } from "./notify.js";
 
 /**
- * The gatekeeper callback channel for one accepted turn.
+ * The gate callback channel for one accepted turn.
  *
  * Every agent that accepts asynchronously has to do the same four things with
- * the push config the gatekeeper handed it: sign a callback JWT against the
+ * the push config the gate handed it: sign a callback JWT against the
  * deployment's card key, POST `working` snapshots as the model reasons, POST the
  * terminal Task, and never let a failed progress post take down a turn.
  *
@@ -20,7 +20,7 @@ import {
  */
 
 /**
- * Everything needed to call a gatekeeper back about one task.
+ * Everything needed to call a gate back about one task.
  *
  * Serializable by construction: it is stored on the task's row and read back
  * by every post, so it holds only strings.
@@ -30,9 +30,9 @@ export interface TurnPushContext {
   taskId: string;
   /** A2A context id, echoed on every callback. */
   contextId: string;
-  /** Gatekeeper push-notification webhook (also the callback JWT `aud`). */
+  /** Gate push-notification webhook (also the callback JWT `aud`). */
   pushUrl: string;
-  /** Per-task validation token the gatekeeper set; echoed in the callback header. */
+  /** Per-task validation token the gate set; echoed in the callback header. */
   pushToken: string;
   /** This agent's card-signing JWKS URL — the callback JWT `jku` (pinned key). */
   jku: string;
@@ -41,7 +41,7 @@ export interface TurnPushContext {
 export interface PushChannel {
   /**
    * POST one `working` Task snapshot, keyed by a stable semantic `key`. Answers
-   * whether the gatekeeper took it.
+   * whether the gate took it.
    *
    * **Best-effort**: every failure is logged and swallowed, so a progress post
    * can never abort generation or fail a durable step. The boolean is for the
@@ -50,7 +50,7 @@ export interface PushChannel {
    * transcript link again until one lands. Most callers ignore it, and that is
    * the contract working with them, not against them.
    *
-   * The key is what lets the gatekeeper dedupe a re-posted event on replay, so
+   * The key is what lets the gate dedupe a re-posted event on replay, so
    * it must be derived from position (`step:3`), never from content or a
    * clock.
    */
@@ -72,7 +72,7 @@ const REUSE_MS = (CALLBACK_TOKEN_TTL_SECONDS - 60) * 1000;
  * `signingKey` is the deployment's Ed25519 private JWK as JSON — `A2A_SIGNING_KEY`
  * by default. There is one per origin, not one per agent: the card sits at a
  * well-known URI, which RFC 8615 defines per-authority, so this origin publishes
- * one card and the gatekeeper pins one key for every agent on it.
+ * one card and the gate pins one key for every agent on it.
  */
 export function createPushChannel(
   signingKey: string,
@@ -81,7 +81,7 @@ export function createPushChannel(
   // Signed lazily and reused: one turn can post many progress snapshots, and
   // re-signing per message costs a key import each time for no benefit. Reused
   // only until a minute before it expires, because a task outlives the token
-  // and the gatekeeper refuses a post that carries a dead one.
+  // and the gate refuses a post that carries a dead one.
   let signed: { jwt: Promise<string>; at: number } | undefined;
   const sign = (): Promise<string> => {
     const now = Date.now();
@@ -131,7 +131,7 @@ export function createPushChannel(
     async deliver(task) {
       const res = await post(task);
       if (!res.ok) {
-        throw new Error(`gatekeeper notification failed: HTTP ${res.status}`);
+        throw new Error(`gate notification failed: HTTP ${res.status}`);
       }
     }
   };

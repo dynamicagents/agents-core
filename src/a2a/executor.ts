@@ -5,20 +5,20 @@ import {
   type RequestContext
 } from "@a2a-js/sdk/server";
 import type { Task } from "@a2a-js/sdk";
-import type { GatekeeperIdentity } from "./verify.js";
+import type { GateIdentity } from "./verify.js";
 import type { VerifiedCaller } from "./caller-scope.js";
 import type { AgentResolver } from "./agent-stub.js";
 import { textOf } from "./parts.js";
 
 /** Everything the executor knows about an accepted turn. */
 export interface AcceptedTurn {
-  /** The gatekeeper's message id — the idempotency key for the whole turn. */
+  /** The gate's message id — the idempotency key for the whole turn. */
   messageId: string;
   taskId: string;
   contextId: string;
   /** The caller's message, flattened to text. */
   text: string;
-  identity: GatekeeperIdentity;
+  identity: GateIdentity;
   /** Webhook the terminal task is POSTed to. */
   pushUrl: string;
   /** Per-task validation token echoed on the callback. */
@@ -43,7 +43,7 @@ export interface ExecutorConfig {
  * does not block on generation: one `acceptTask` call records the `submitted`
  * task in the caller's task host and starts its workflow durably, both idempotent on
  * `messageId`, and the accepted task is published at once as the response. The
- * reply is POSTed to the gatekeeper's push webhook out of band.
+ * reply is POSTed to the gate's push webhook out of band.
  *
  * The verified caller identity comes from the config — the outer Worker builds
  * one executor per verified request. The push config comes from the request

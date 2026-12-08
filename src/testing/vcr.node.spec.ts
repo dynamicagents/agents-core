@@ -248,11 +248,11 @@ describe("routing", () => {
     // Replaces what MockAgent interceptors did: a fixture, not a recording.
     const vcr = playback({
       handlers: {
-        "gatekeeper.test": () => new Response("jwks", { status: 200 })
+        "gate.test": () => new Response("jwks", { status: 200 })
       }
     });
     const res = await vcr.outboundService(
-      request("https://gatekeeper.test/.well-known/jwks.json")
+      request("https://gate.test/.well-known/jwks.json")
     );
     expect(await res.text()).toBe("jwks");
   });

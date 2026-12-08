@@ -40,7 +40,7 @@ export interface DefineAgentOptions<
   TAgent extends TaskAgent & Rpc.DurableObjectBranded
 > {
   /**
-   * The tenant id a caller addresses this agent with, and what a gatekeeper
+   * The tenant id a caller addresses this agent with, and what a gate
    * registers against. Renaming one is a re-registration, not a refactor.
    */
   tenant: string;
@@ -63,9 +63,9 @@ export interface DefineAgentOptions<
  * depth. The class comparison is cheap and catches the same mistakes.
  *
  * `resolveAgent` names the instance by the caller's **scope**, which binds the
- * key the gatekeeper claimed to the origin that signed for it. That composition
+ * key the gate claimed to the origin that signed for it. That composition
  * is what makes one caller's tasks unreachable from another's, including from
- * another gatekeeper naming the same key, and
+ * another gate naming the same key, and
  * {@link file://../a2a/caller-scope.ts verifiedCaller} is where it is explained
  * and where a caller with no key is refused. The guard below is the floor under
  * a hand-built caller: a scope is a routing name, so an empty one is a failure

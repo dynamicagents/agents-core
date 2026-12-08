@@ -447,7 +447,7 @@ export class StepJobs {
   /**
    * The next progress key for a job.
    *
-   * A durable counter rather than a clock or the content: the gatekeeper
+   * A durable counter rather than a clock or the content: the gate
    * dedupes on `${taskId}:${key}`, so a key must be distinct between two posts
    * and never reused by a later one.
    */

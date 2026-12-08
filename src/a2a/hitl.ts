@@ -10,7 +10,7 @@ import { z } from "zod";
 import { dataPart, textPart } from "./parts.js";
 
 /**
- * Asking a person something through the gatekeeper, on the wire.
+ * Asking a person something through the gate, on the wire.
  *
  * A2A carries the exchange: a question rides a status update of the Task, and
  * the answer arrives as a new message on the same Task. Any number may be open,
@@ -20,23 +20,23 @@ import { dataPart, textPart } from "./parts.js";
  * it: building the question, and reading an answer back out of a message that
  * has to be treated as untrusted until it parses.
  *
- * **Every gatekeeper takes part.** Putting a question in front of a person, and
- * sending back their answer or a timeout, is the gatekeeper's side of the
+ * **Every gate takes part.** Putting a question in front of a person, and
+ * sending back their answer or a timeout, is the gate's side of the
  * contract, not an option an agent checks for. So any turn may ask.
  */
 
-/** An answer as the gatekeeper sent it, less the envelope that routed it here. */
+/** An answer as the gate sent it, less the envelope that routed it here. */
 export type HumanAnswer = Omit<HitlResponseData, "type" | "requestId">;
 
 /** What a message onto a parked Task can say. */
 export type HumanReply =
   | { kind: "answer"; requestId: string; answer: HumanAnswer }
-  /** Nobody answered before the gatekeeper gave up on the question. */
+  /** Nobody answered before the gate gave up on the question. */
   | { kind: "timeout"; requestId: string };
 
 /**
  * The questions in words: each in turn, with every option, its description and
- * example, and any link to look at — everything a gatekeeper that renders none
+ * example, and any link to look at — everything a gate that renders none
  * of the data still has to show.
  */
 export function formRequestText(request: HitlRequestData): string {
@@ -75,7 +75,7 @@ function indent(text: string, by: string): string {
 
 /**
  * The `working` Task that asks: the questions as text, for a client that knows
- * none of this, and as data, for the gatekeeper that renders them. `working`,
+ * none of this, and as data, for the gate that renders them. `working`,
  * because asking stops nothing else the task is doing; {@link buildWaitingTask}
  * says when all it does is wait.
  *
@@ -99,7 +99,7 @@ export function buildAskingTask(
 /**
  * The `input-required` Task of an agent idle with only open questions left to
  * wait on. It asks nothing new: each question went out as it was asked.
- * `messageId` is unique to this change of state, so the gatekeeper takes it
+ * `messageId` is unique to this change of state, so the gate takes it
  * once, and once only.
  */
 export function buildWaitingTask(
@@ -168,7 +168,7 @@ const answerSchema = z
   // The same bound a turn's own text is held to, for the same reason: this text
   // is appended to the session and read by every turn after it. Measured on the
   // fields rather than on the message, because these are what is kept — the
-  // text part beside them is the gatekeeper's rendering of the same answers,
+  // text part beside them is the gate's rendering of the same answers,
   // and the Worker holds the message as a whole to the same bound.
   .refine(
     (d) =>

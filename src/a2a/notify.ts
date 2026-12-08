@@ -10,7 +10,7 @@ import type { PlainTask } from "./task.js";
 
 /**
  * Outbound push-notification (accept + notify) helpers — the "notify" half of the
- * async A2A contract. The gatekeeper dispatches `SendMessage` with a
+ * async A2A contract. The gate dispatches `SendMessage` with a
  * `taskPushNotificationConfig` (webhook `url` + validation `token`), we accept
  * immediately with a `submitted` Task, and later POST the terminal Task back to
  * that webhook. This module builds the Task shapes and signs + sends that
@@ -19,7 +19,7 @@ import type { PlainTask } from "./task.js";
  * The callback is authenticated exactly like the AgentCard: a short-lived EdDSA
  * JWT signed by `A2A_SIGNING_KEY`, whose protected header `kid`+`jku` must equal
  * the card's signing `kid`+`jku` (see {@link file://./card.ts} `signCard`) — the
- * gatekeeper pinned those at registration (Trust-On-First-Use) and verifies the
+ * gate pinned those at registration (Trust-On-First-Use) and verifies the
  * callback token against that same public JWKS. No shared secret crosses the
  * boundary; only our public key is ever used to verify.
  */
@@ -27,7 +27,7 @@ import type { PlainTask } from "./task.js";
 /**
  * The two shared values on this hop — the signature algorithm and the header
  * carrying the per-task validation `token` — come from
- * `@dynamicagents/g2a-protocol`, the same package the gatekeeper reads them from.
+ * `@dynamicagents/g2a-protocol`, the same package the gate reads them from.
  *
  * A slightly different case from the claim names: the value is `@a2a-js/sdk`'s
  * own default for `tokenHeaderName`, not Dynamic Agents' choice, but the SDK
@@ -40,7 +40,7 @@ import type { PlainTask } from "./task.js";
 export { NOTIFICATION_TOKEN_HEADER } from "@dynamicagents/g2a-protocol";
 
 /**
- * Callback-JWT lifetime, in seconds. The gatekeeper enforces `maxTokenAge: 10m` with a
+ * Callback-JWT lifetime, in seconds. The gate enforces `maxTokenAge: 10m` with a
  * 60s clock tolerance, so keep this comfortably under that.
  */
 export const CALLBACK_TOKEN_TTL_SECONDS = 5 * 60;
@@ -50,7 +50,7 @@ export const CALLBACK_TOKEN_TTL_SECONDS = 5 * 60;
  * envelope as protobuf-JSON, with content type `application/a2a+json`. v1.0
  * moved push notifications onto the same envelope the streaming transports use
  * (v0.3 POSTed a bare `Task`), so the encoding is the SDK's rather than ours —
- * the gatekeeper decodes it with `StreamResponse.fromJSON`.
+ * the gate decodes it with `StreamResponse.fromJSON`.
  */
 const PUSH_SERIALIZER = new V1PushNotificationSerializer();
 
@@ -76,7 +76,7 @@ function buildBareTask(
 
 /**
  * The `submitted` Task we return synchronously to accept a turn (A2A §7.2). The
- * gatekeeper only requires a non-empty `id`; the actual reply follows later via the
+ * gate only requires a non-empty `id`; the actual reply follows later via the
  * callback.
  */
 export function buildSubmittedTask(
@@ -87,8 +87,8 @@ export function buildSubmittedTask(
 }
 
 /**
- * A Task snapshot POSTed to the gatekeeper callback in a given `state`, carrying one
- * `agent` message. The gatekeeper reads the reply from `status.message.parts`, so
+ * A Task snapshot POSTed to the gate callback in a given `state`, carrying one
+ * `agent` message. The gate reads the reply from `status.message.parts`, so
  * the text lives there.
  */
 function buildTaskUpdate(
@@ -113,11 +113,11 @@ function buildTaskUpdate(
  * Posted from the object as the model says something before a tool call.
  *
  * `messageId` is derived from `${taskId}:${key}` — stable across a re-post (see
- * {@link agentTextMessage}) so the gatekeeper dedupes a redelivery.
+ * {@link agentTextMessage}) so the gate dedupes a redelivery.
  *
  * `key` must be distinct for every post of a task: a task spans several turns,
  * so a per-turn step index makes one turn's third step and the next turn's the
- * same message to the gatekeeper — it dedupes the second away and the user
+ * same message to the gate — it dedupes the second away and the user
  * watches a task go quiet. The agent keys on a durable per-task counter.
  */
 export function buildWorkingTask(
@@ -136,9 +136,9 @@ export function buildWorkingTask(
 }
 
 /**
- * The terminal `completed` Task POSTed to the gatekeeper callback. The `messageId` is
+ * The terminal `completed` Task POSTed to the gate callback. The `messageId` is
  * deterministic (`${taskId}:final`, not a fresh UUID) because a delivery is
- * retried: a random id would change on a retry and the gatekeeper would take the
+ * retried: a random id would change on a retry and the gate would take the
  * final message as a new one and double-post.
  */
 export function buildCompletedTask(
@@ -156,12 +156,12 @@ export function buildCompletedTask(
 }
 
 /**
- * The terminal `failed` Task POSTed to the gatekeeper callback — an unexpected,
+ * The terminal `failed` Task POSTed to the gate callback — an unexpected,
  * non-transient failure aborted the turn.
  *
  * A2A v1.0 gives a task no structured error (`TaskStatus` is only
  * `{state, message, timestamp}`), so the state *is* the failure signal and `text`
- * is the only place to explain. Keep that text user-safe: the gatekeeper renders it
+ * is the only place to explain. Keep that text user-safe: the gate renders it
  * to a human, under its own "⚠️ *Agent …* (failed):" prefix.
  *
  * Shares the `${taskId}:final` messageId with {@link buildCompletedTask} by
@@ -184,9 +184,9 @@ export function buildFailedTask(
 }
 
 /**
- * Sign the callback JWT the gatekeeper verifies against our pinned card key. The
+ * Sign the callback JWT the gate verifies against our pinned card key. The
  * protected header mirrors the card signature (`kid`+`jku`); `aud` must equal the
- * exact webhook URL the gatekeeper handed us in the `taskPushNotificationConfig`.
+ * exact webhook URL the gate handed us in the `taskPushNotificationConfig`.
  */
 export async function signCallbackJwt(
   privateJwk: JWK & { kid: string },
@@ -205,7 +205,7 @@ export async function signCallbackJwt(
 }
 
 /**
- * POST a Task snapshot to the gatekeeper's push-notification webhook, wrapped in the
+ * POST a Task snapshot to the gate's push-notification webhook, wrapped in the
  * v1.0 `StreamResponse` envelope. Returns the raw `Response` so the caller (the
  * delivery queue) can decide whether a non-2xx warrants a retry.
  */
