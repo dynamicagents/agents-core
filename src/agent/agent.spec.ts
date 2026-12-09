@@ -535,9 +535,9 @@ describe("asking the caller", () => {
     );
   });
 
-  it("hands who answered to formatAnswerTurn, from the gatekeeper's reply", async () => {
+  it("hands who answered to formatAnswerTurn, from the gate's reply", async () => {
     const { harness } = harnessFor("answered-by");
-    using _ = harness.interceptGatekeeper();
+    using _ = harness.interceptGate();
 
     const accepted = await harness.send("ask:which one?");
     const [parked] = await asked(harness, accepted.id);

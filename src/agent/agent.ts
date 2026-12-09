@@ -563,7 +563,7 @@ export abstract class StepAgent<
   /**
    * The turn a person's answers become. The answers are written by whoever
    * answered, who may not be whoever made the request, and arrive as a user
-   * turn; a deployment that marks who is speaking (the gatekeeper's `<turn>`
+   * turn; a deployment that marks who is speaking (the gate's `<turn>`
    * wrapper) marks it here too, from `answeredBy`, so the answer is neither
    * read as the requester's nor able to carry a speaker mark of its own.
    * `answeredBy` is absent only on an input queued before it was carried.
