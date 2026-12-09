@@ -561,6 +561,23 @@ export abstract class StepAgent<
   }
 
   /**
+   * The turn a person's answers become. The answers are written by whoever
+   * answered, who may not be whoever made the request, and arrive as a user
+   * turn; a deployment that marks who is speaking (the gatekeeper's `<turn>`
+   * wrapper) marks it here too, from `answeredBy`, so the answer is neither
+   * read as the requester's nor able to carry a speaker mark of its own.
+   * `answeredBy` is absent only on an input queued before it was carried.
+   * `requestId` is the request's own id, for a deployment that keeps the
+   * request's context (where it was asked) under it.
+   */
+  protected formatAnswerTurn(
+    text: string,
+    _answer: { requestId: string; answeredBy?: string }
+  ): string | Promise<string> {
+    return text;
+  }
+
+  /**
    * A person's answers to a request the job asked, relayed by the workflow: a
    * turn of their own, queued behind whatever Think already holds. Submitted
    * before the request is closed and under a fixed key, so a relay run again
@@ -570,7 +587,8 @@ export abstract class StepAgent<
   async answerStepJob(
     stepJobId: string,
     requestId: string,
-    answers: Record<string, HitlAnswer>
+    answers: Record<string, HitlAnswer>,
+    answeredBy?: string
   ): Promise<void> {
     const found = this.ledger.request(stepJobId, requestId);
     if (!found || found.state === "expired") return;
@@ -608,7 +626,10 @@ export abstract class StepAgent<
     await this.#submitInput(
       stepJobId,
       `answer:${requestId}`,
-      answerTurnText(request, texts, othersOpen)
+      await this.formatAnswerTurn(answerTurnText(request, texts, othersOpen), {
+        requestId,
+        answeredBy
+      })
     );
     this.ledger.closeRequest(stepJobId, requestId, "answered");
   }

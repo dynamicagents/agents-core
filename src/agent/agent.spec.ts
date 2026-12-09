@@ -535,6 +535,23 @@ describe("asking the caller", () => {
     );
   });
 
+  it("hands who answered to formatAnswerTurn, from the gatekeeper's reply", async () => {
+    const { harness } = harnessFor("answered-by");
+    using _ = harness.interceptGatekeeper();
+
+    const accepted = await harness.send("ask:which one?");
+    const [parked] = await asked(harness, accepted.id);
+    await harness.answer(
+      accepted.id,
+      questionOf(parked).requestId,
+      { q1: { text: "the third" } },
+      { answeredBy: "mark:U2" }
+    );
+    expect((await harness.waitForTerminal(accepted.id)).text).toBe(
+      "U2: the third"
+    );
+  });
+
   it("asks several questions in one call, and reads every answer in one message", async () => {
     const { harness } = harnessFor("form");
     using _ = harness.interceptGate();
