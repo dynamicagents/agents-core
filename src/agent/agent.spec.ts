@@ -23,11 +23,7 @@ import {
 } from "../testing/harness.js";
 import { TEST_TENANT } from "../testing/auth.js";
 import { requireArtifactsStub } from "../artifacts/binding.js";
-import {
-  ASKED,
-  UNAPPROVABLE_ARTIFACT,
-  unrecordedApprovalText
-} from "./tools.js";
+import { ASKED, UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import { SESSION_TRANSCRIPT_KIND } from "../artifacts/transcript.js";
 import type { StepJob, TaskParams } from "../workflow/types.js";
 import worker, {
@@ -474,10 +470,11 @@ describe("asking the caller", () => {
     await harness.answer(
       accepted.id,
       question.requestId,
-      firstOption(question)
+      firstOption(question),
+      { words: "Yes" }
     );
     const done = await harness.waitForTerminal(accepted.id);
-    // The label the person saw, not the id the wire carried.
+    // The words the gate sent, not the ids the data part carried.
     expect(done.text).toBe("Yes");
     expect(terminals(harness, accepted.id)).toHaveLength(1);
   });
@@ -512,7 +509,9 @@ describe("asking the caller", () => {
       const accepted = await harness.send("ask:which one?");
       const [parked] = await asked(harness, accepted.id);
       await expect(
-        harness.answer(accepted.id, questionOf(parked).requestId, answers)
+        harness.answer(accepted.id, questionOf(parked).requestId, answers, {
+          words: "an answer"
+        })
       ).rejects.toThrow(why);
       await pause(500);
 
@@ -535,21 +534,24 @@ describe("asking the caller", () => {
     );
   });
 
-  it("hands who answered to formatAnswerTurn, from the gate's reply", async () => {
+  /**
+   * Anyone the gate lets answer may, so the turn is the gate's words, which say
+   * who answered the way every turn it sends does.
+   */
+  it("reads an answer in the gate's words, which say who gave it", async () => {
     const { harness } = harnessFor("answered-by");
     using _ = harness.interceptGate();
 
     const accepted = await harness.send("ask:which one?");
     const [parked] = await asked(harness, accepted.id);
+    const words = '<turn from="Bob" id="U2">the third</turn>';
     await harness.answer(
       accepted.id,
       questionOf(parked).requestId,
       { q1: { text: "the third" } },
-      { answeredBy: "mark:U2" }
+      { answeredBy: "U2", words }
     );
-    expect((await harness.waitForTerminal(accepted.id)).text).toBe(
-      "U2: the third"
-    );
+    expect((await harness.waitForTerminal(accepted.id)).text).toBe(words);
   });
 
   it("asks several questions in one call, and reads every answer in one message", async () => {
@@ -588,18 +590,22 @@ describe("asking the caller", () => {
       { kind: "text", id: "q3", prompt: "What should it be called?" }
     ]);
 
-    await harness.answer(accepted.id, question.requestId, {
-      q1: { optionIds: ["q1.o1"] },
-      q2: { optionIds: ["q2.o1", "q2.o2"], text: "and typecheck" },
-      q3: { text: "forms" }
-    });
-    expect((await harness.waitForTerminal(accepted.id)).text).toBe(
-      [
-        "1. Which database?\nPostgres",
-        "2. Which checks must pass?\nlint, test\n\nand typecheck",
-        "3. What should it be called?\nforms"
-      ].join("\n\n")
+    const words = [
+      "Database\nPostgres",
+      "Which checks must pass?\nlint, test\nand typecheck",
+      "What should it be called?\nforms"
+    ].join("\n\n");
+    await harness.answer(
+      accepted.id,
+      question.requestId,
+      {
+        q1: { optionIds: ["q1.o1"] },
+        q2: { optionIds: ["q2.o1", "q2.o2"], text: "and typecheck" },
+        q3: { text: "forms" }
+      },
+      { words }
     );
+    expect((await harness.waitForTerminal(accepted.id)).text).toBe(words);
   });
 
   it("ignores a reply naming a question this task never asked", async () => {
@@ -648,6 +654,10 @@ describe("asking the caller to approve an artifact", () => {
     return token;
   }
 
+  /** The person's words, then what the agent recorded of them. */
+  const recorded = (words: string, as: string) =>
+    `${words}\n\nThe answer to "Approve this?" was recorded as ${as}.`;
+
   it("parks on an approval carrying the artifact's link", async () => {
     const { harness, scope } = harnessFor("approve-park");
     using _ = harness.interceptGate();
@@ -675,11 +685,16 @@ describe("asking the caller to approve an artifact", () => {
 
     const accepted = await harness.send(`approve-artifact:${token}`);
     const [parked] = await asked(harness, accepted.id);
-    await harness.answer(accepted.id, questionOf(parked).requestId, {
-      q1: { optionIds: ["approve"] }
-    });
+    await harness.answer(
+      accepted.id,
+      questionOf(parked).requestId,
+      { q1: { optionIds: ["approve"] } },
+      { words: "Approved" }
+    );
 
-    expect((await harness.waitForTerminal(accepted.id)).text).toBe("Approved.");
+    expect((await harness.waitForTerminal(accepted.id)).text).toBe(
+      recorded("Approved", "an approval")
+    );
     expect(
       await requireArtifactsStub(testEnv).readArtifact(token)
     ).toMatchObject({
@@ -734,10 +749,15 @@ describe("asking the caller to approve an artifact", () => {
 
     const rejected = await harness.send(`approve-artifact:${token}`);
     const [first] = await asked(harness, rejected.id);
-    await harness.answer(rejected.id, questionOf(first).requestId, {
-      q1: { optionIds: ["reject"] }
-    });
-    expect((await harness.waitForTerminal(rejected.id)).text).toBe("Rejected.");
+    await harness.answer(
+      rejected.id,
+      questionOf(first).requestId,
+      { q1: { optionIds: ["reject"] } },
+      { words: "Rejected" }
+    );
+    expect((await harness.waitForTerminal(rejected.id)).text).toBe(
+      recorded("Rejected", "a rejection")
+    );
 
     const commented = await harness.send(`approve-artifact:${token}`);
     const [second] = await asked(harness, commented.id);
@@ -745,7 +765,10 @@ describe("asking the caller to approve an artifact", () => {
       q1: { text: "leave the tests alone" }
     });
     expect((await harness.waitForTerminal(commented.id)).text).toBe(
-      "Comment: leave the tests alone"
+      recorded(
+        "leave the tests alone",
+        "a comment, neither approving nor rejecting"
+      )
     );
 
     expect(
@@ -763,8 +786,8 @@ describe("asking the caller to approve an artifact", () => {
 
   /**
    * Two questions can be parked on one artifact. The first approval locks it,
-   * and the second answer reaches nothing — which the model is told, rather
-   * than read "Approved." for an approval that did not take.
+   * and the second answer reaches nothing, which the model is told after the
+   * person's words rather than left to take them as a verdict that took.
    */
   it("tells the model an answer that another answer overtook", async () => {
     const { harness, scope } = harnessFor("approve-race");
@@ -776,16 +799,24 @@ describe("asking the caller to approve an artifact", () => {
     const second = await harness.send(`approve-artifact:${token}`);
     const [b] = await asked(harness, second.id);
 
-    await harness.answer(first.id, questionOf(a).requestId, {
-      q1: { optionIds: ["approve"] }
-    });
-    expect((await harness.waitForTerminal(first.id)).text).toBe("Approved.");
+    await harness.answer(
+      first.id,
+      questionOf(a).requestId,
+      { q1: { optionIds: ["approve"] } },
+      { words: "Approved" }
+    );
+    expect((await harness.waitForTerminal(first.id)).text).toBe(
+      recorded("Approved", "an approval")
+    );
 
-    await harness.answer(second.id, questionOf(b).requestId, {
-      q1: { optionIds: ["reject"] }
-    });
+    await harness.answer(
+      second.id,
+      questionOf(b).requestId,
+      { q1: { optionIds: ["reject"] } },
+      { words: "Rejected" }
+    );
     expect((await harness.waitForTerminal(second.id)).text).toBe(
-      unrecordedApprovalText("Rejected.")
+      'Rejected\n\nThe answer to "Approve this?" was not recorded, so it changed nothing: the artifact is closed, not yours to write on, or gone.'
     );
     expect(
       (await requireArtifactsStub(testEnv).readArtifact(token))?.entries.map(
@@ -806,13 +837,19 @@ describe("asking the caller to approve an artifact", () => {
       "choice",
       "approval"
     ]);
-    await harness.answer(accepted.id, question.requestId, {
-      q1: { optionIds: ["q1.o2"] },
-      q2: { optionIds: ["approve"], text: "ship it" }
-    });
+    const words = "Which merge?\nRebase\n\nApprove this?\nApproved\nship it";
+    await harness.answer(
+      accepted.id,
+      question.requestId,
+      {
+        q1: { optionIds: ["q1.o2"] },
+        q2: { optionIds: ["approve"], text: "ship it" }
+      },
+      { words }
+    );
 
     expect((await harness.waitForTerminal(accepted.id)).text).toBe(
-      "1. Which merge?\nRebase\n\n2. Approve this?\nApproved.\n\nship it"
+      recorded(words, "an approval")
     );
     expect(
       (await requireArtifactsStub(testEnv).readArtifact(token))?.entries
@@ -919,7 +956,9 @@ describe("asking the caller to approve an artifact", () => {
     });
 
     const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toContain(unrecordedApprovalText("Approved."));
+    expect(done.text).toContain(
+      'The answer to "Approve this?" was not recorded, so it changed nothing'
+    );
     expect(
       await requireArtifactsStub(testEnv).readArtifact(token)
     ).toMatchObject({
@@ -1370,7 +1409,8 @@ describe("a result that lands while the person is being asked", () => {
     await harness.answer(
       accepted.id,
       question.requestId,
-      firstOption(question)
+      firstOption(question),
+      { words: "Yes" }
     );
     const done = await harness.waitForTerminal(accepted.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
@@ -1624,9 +1664,12 @@ describe("recovering what an eviction cut short", () => {
       instance.ledger.ask(job.stepJobId, request);
       // The workflow's step, run again after a cut it cannot see past.
       for (let n = 0; n < 2; n++) {
-        await instance.answerStepJob(job.stepJobId, request.requestId, {
-          q1: { text: "echo:answered" }
-        });
+        await instance.answerStepJob(
+          job.stepJobId,
+          request.requestId,
+          { q1: { text: "echo:answered" } },
+          "echo:answered"
+        );
       }
       return job;
     });

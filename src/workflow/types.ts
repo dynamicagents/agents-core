@@ -70,14 +70,13 @@ export type StepJobReport =
 export type StepInput =
   /**
    * A person's answers to one request, one per question, keyed by its id, and
-   * who gave them. `answeredBy` is optional only for inputs queued before it
-   * was carried.
+   * the same answers in the words the gate sent them in, which are the turn.
    */
   | {
       kind: "answer";
       requestId: string;
       answers: Record<string, HitlAnswer>;
-      answeredBy?: string;
+      words: string;
     }
   /** A message that joined the task while it was open. */
   | { kind: "join"; messageId: string; text: string }

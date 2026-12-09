@@ -264,7 +264,7 @@ export abstract class TaskHost<
     if (reply.kind === "timeout") {
       relayed = { kind: "expiry", requestId: reply.requestId };
     } else {
-      const { answers, answeredBy } = reply.answer;
+      const { answers } = reply.answer;
       const refused = answersMismatch(asked.request, answers);
       if (refused) {
         console.warn("[host] a reply does not answer the questions asked", {
@@ -278,7 +278,7 @@ export abstract class TaskHost<
         kind: "answer",
         requestId: reply.requestId,
         answers,
-        answeredBy
+        words: reply.words
       };
     }
     const owed = this.ctx.storage.transactionSync(() => {

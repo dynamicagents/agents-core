@@ -1,6 +1,6 @@
 {
   "name": "@dynamicagents/agents-core",
-  "version": "0.23.1",
+  "version": "0.24.0",
   "description": "Shared, mandatory foundation for Dynamic Agents on Cloudflare Workers: zero-trust A2A, a durable task host, task workflows, and step agents on @cloudflare/think.",
   "keywords": [
     "a2a",

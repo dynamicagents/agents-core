@@ -486,9 +486,12 @@ describe("G4: a step agent's question", () => {
     expect(question.questions[0]?.prompt).toBe("which one?");
     // Asked on a working update; input-required once all it does is wait.
     await harness.waitForState(task.id, "TASK_STATE_INPUT_REQUIRED");
-    await harness.answer(task.id, question.requestId, {
-      q1: { optionIds: ["q1.o1"] }
-    });
+    await harness.answer(
+      task.id,
+      question.requestId,
+      { q1: { optionIds: ["q1.o1"] } },
+      { words: "Yes" }
+    );
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
     expect(done.text).toBe("Yes");
@@ -512,20 +515,27 @@ describe("G4: a step agent's question", () => {
     const second = await lastQuestion(harness, task.id, 2);
     expect(second.questions[0]?.prompt).toBe("second?");
 
-    await harness.answer(task.id, second.requestId, {
-      q1: { optionIds: ["q1.o2"] }
-    });
-    // The first is still open: its answer's turn names the one it answers.
+    await harness.answer(
+      task.id,
+      second.requestId,
+      { q1: { optionIds: ["q1.o2"] } },
+      { words: "No" }
+    );
+    // The first is still open: its answer's turn names the one it answers,
+    // after the person's words.
     await until(
       "the second answer's turn",
       () => working(harness, task.id),
-      (lines) => lines.some((l) => l.startsWith('Answer to "second?"'))
+      (lines) => lines.includes('No\n\nThis answers "second?".')
     );
     expect(terminals(harness, task.id)).toHaveLength(0);
 
-    await harness.answer(task.id, first.requestId, {
-      q1: { optionIds: ["q1.o1"] }
-    });
+    await harness.answer(
+      task.id,
+      first.requestId,
+      { q1: { optionIds: ["q1.o1"] } },
+      { words: "Yes" }
+    );
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
     expect(done.text).toBe("Yes");
@@ -726,9 +736,12 @@ describe("G10: a message that joins the task", () => {
     );
     expect(terminals(harness, task.id)).toHaveLength(0);
 
-    await harness.answer(task.id, question.requestId, {
-      q1: { optionIds: ["q1.o1"] }
-    });
+    await harness.answer(
+      task.id,
+      question.requestId,
+      { q1: { optionIds: ["q1.o1"] } },
+      { words: "Yes" }
+    );
     const done = await harness.waitForTerminal(task.id);
     expect(done.text).toBe("Yes");
   });
@@ -981,9 +994,12 @@ describe("G11: an event the platform loses", () => {
     await host.dropInput(0);
     const task = await harness.send("ask:which one?");
     const question = await lastQuestion(harness, task.id);
-    await harness.answer(task.id, question.requestId, {
-      q1: { optionIds: ["q1.o1"] }
-    });
+    await harness.answer(
+      task.id,
+      question.requestId,
+      { q1: { optionIds: ["q1.o1"] } },
+      { words: "Yes" }
+    );
     const done = await harness.waitForTerminal(task.id);
     expect(done.text).toBe("Yes");
   });
@@ -1062,7 +1078,7 @@ describe("a pipeline's question under its own ids", () => {
       expect(question.questions[0]?.id).toBe(id);
 
       await expect(
-        harness.answer(task.id, question.requestId, {})
+        harness.answer(task.id, question.requestId, {}, { words: "an answer" })
       ).rejects.toThrow(`question "${id}" has no answer`);
       await pause(300);
       expect(terminals(harness, task.id)).toHaveLength(0);
@@ -1255,7 +1271,8 @@ describe("the host's own bookkeeping", () => {
       instance.runs.addInput(task.id, `${task.id}:main`, "m-cut", {
         kind: "answer",
         requestId: question.requestId,
-        answers: { q1: { optionIds: ["q1.o1"] } }
+        answers: { q1: { optionIds: ["q1.o1"] } },
+        words: "Yes"
       });
       // The gate's retry, under the same message id, finds it taken.
       const taken = await instance.answerTask({
@@ -1267,7 +1284,8 @@ describe("the host's own bookkeeping", () => {
           answer: {
             answeredBy: "spec",
             answers: { q1: { optionIds: ["q1.o1"] } }
-          }
+          },
+          words: "Yes"
         }
       });
       expect(taken).toBe(false);
@@ -1439,9 +1457,12 @@ describe("a pipeline's own guards", () => {
       "completed"
     );
 
-    await harness.answer(task.id, question.requestId, {
-      q1: { optionIds: ["q1.o1"] }
-    });
+    await harness.answer(
+      task.id,
+      question.requestId,
+      { q1: { optionIds: ["q1.o1"] } },
+      { words: "Yes" }
+    );
     const done = await harness.waitForTerminal(task.id);
     expect(done.text).toBe("Yes");
   });

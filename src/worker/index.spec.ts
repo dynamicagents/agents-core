@@ -1295,6 +1295,19 @@ describe("a message on an existing task", () => {
     expect(answered).toEqual([]);
   });
 
+  it("refuses an answer with no words, and leaves the task waiting", async () => {
+    // The words are the turn the model reads, so an answer without them would
+    // reach it as an empty message.
+    const { call, answered, state } = parkedTenant();
+
+    const res = await call(onto([answer[1]]));
+    const body = await res.json<{ error?: { message: string } }>();
+
+    expect(body.error?.message).toMatch(/answer with no text/);
+    expect(answered).toEqual([]);
+    expect(state()).toBe(TaskState.TASK_STATE_INPUT_REQUIRED);
+  });
+
   it("answers a reply it could not record with an internal error, and leaves the task waiting", async () => {
     // Recorded in the executor, this throw would be a failed Task: the Task the
     // person was answering, ended over a fault inside the agent.

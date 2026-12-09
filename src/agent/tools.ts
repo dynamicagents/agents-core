@@ -3,7 +3,7 @@ import {
   HITL_APPROVE_OPTION_ID,
   HITL_REJECT_OPTION_ID,
   type HitlAnswer,
-  type HitlQuestion,
+  type HitlApprovalQuestion,
   type HitlRequestData
 } from "@dynamicagents/g2a-protocol";
 import { z } from "zod";
@@ -127,34 +127,53 @@ export const askUserTool: Tool<AskUserInput> = tool({
  */
 export const ASKED = "Asked. Their answer arrives as a message of its own.";
 
-/**
- * What the model reads when the person answered an approval: which way they
- * went, and anything they typed. A typed answer with neither is a comment on
- * the thing they were shown.
- */
-export function approvalAnswerText(answer: HitlAnswer): string {
+/** An approval's verdict, from its option ids: a typed answer with neither is a comment. */
+function approvalVerdict(
+  answer: HitlAnswer
+): "approved" | "rejected" | "comment" {
   const picked = answer.optionIds?.[0];
-  const verdict =
-    picked === HITL_APPROVE_OPTION_ID
-      ? "Approved."
-      : picked === HITL_REJECT_OPTION_ID
-        ? "Rejected."
-        : undefined;
-  if (!verdict) return `Comment: ${answer.text ?? ""}`.trim();
-  return answer.text ? `${verdict}\n\n${answer.text}` : verdict;
+  if (picked === HITL_APPROVE_OPTION_ID) return "approved";
+  if (picked === HITL_REJECT_OPTION_ID) return "rejected";
+  return "comment";
 }
 
 /**
- * An approval's answer that did not reach its artifact: it had settled or been
- * locked first — by another answer, or by whatever else ends it — it is not
- * this caller's to write on, or it is gone. The person's answer stands, but it
- * changed nothing, and the model is not told otherwise.
- *
- * Which of those it was goes unsaid, for the reason {@link UNAPPROVABLE_ARTIFACT}
- * says nothing either.
+ * What an approval files on its artifact: which way the person went, and
+ * anything they typed.
  */
-export function unrecordedApprovalText(text: string): string {
-  return `${text}\n\nThis answer was not recorded, so it changed nothing: the artifact is closed, not yours to write on, or gone.`;
+export function approvalAnswerText(answer: HitlAnswer): string {
+  const verdict = approvalVerdict(answer);
+  if (verdict === "comment") return `Comment: ${answer.text ?? ""}`.trim();
+  const said = verdict === "approved" ? "Approved." : "Rejected.";
+  return answer.text ? `${said}\n\n${answer.text}` : said;
+}
+
+/**
+ * What the model reads of an approval after the person's words: what this
+ * agent recorded, from the option ids, which is what took effect whatever the
+ * words say.
+ *
+ * One that did not reach its artifact had settled or been locked first (by
+ * another answer, or by whatever else ends it), is not this caller's to write
+ * on, or is gone. The person's answer stands, but it changed nothing, and the
+ * model is not told otherwise. Which of those it was goes unsaid, for the
+ * reason {@link UNAPPROVABLE_ARTIFACT} says nothing either.
+ */
+export function approvalNote(
+  question: HitlApprovalQuestion,
+  answer: HitlAnswer,
+  recorded: boolean
+): string {
+  const which = `The answer to "${question.prompt}"`;
+  if (!recorded) {
+    return `${which} was not recorded, so it changed nothing: the artifact is closed, not yours to write on, or gone.`;
+  }
+  const as = {
+    approved: "an approval",
+    rejected: "a rejection",
+    comment: "a comment, neither approving nor rejecting"
+  }[approvalVerdict(answer)];
+  return `${which} was recorded as ${as}.`;
 }
 
 /**
@@ -167,52 +186,22 @@ export const UNAPPROVABLE_ARTIFACT =
   "Not an artifact you can ask the person to approve: it is unknown here, not one you may ask about, or no longer open. Ask with the id you were given for it, or ask without one.";
 
 /**
- * What the model reads for one question's answer: the labels it picked, and
- * what it typed. An approval reads as {@link approvalAnswerText}.
+ * What the model reads of an answer, with other requests still open: which one
+ * it answers. Beside two open questions, a bare "Yes" is the model's guess.
  */
-export function questionAnswerText(
-  question: HitlQuestion,
-  answer: HitlAnswer
-): string {
-  if (question.kind === "approval") return approvalAnswerText(answer);
-  const labels =
-    question.kind === "choice"
-      ? (answer.optionIds ?? []).map(
-          (id) => question.options.find((o) => o.id === id)?.label ?? id
-        )
-      : [];
-  return [labels.join(", "), answer.text]
-    .filter((part): part is string => Boolean(part))
-    .join("\n\n");
+export function answeredRequestNote(request: HitlRequestData): string {
+  return `This answers "${requestTitle(request)}".`;
 }
 
 /**
- * What the model reads when the person answered: one question's answer as it
- * is, several each under the question they answer. `texts` holds each
- * question's answer text, by question id.
+ * An answer's turn: the person's words as the gate sent them, then what only
+ * this agent knows about them. The words are the gate's because the gate says
+ * who is speaking in every turn it sends, in its own terms, and an answer is a
+ * turn like any other; the notes follow them so whatever the gate puts first
+ * stays first.
  */
-export function formAnswerText(
-  request: HitlRequestData,
-  texts: Record<string, string>
-): string {
-  const [only] = request.questions;
-  if (request.questions.length === 1) return texts[only.id] ?? "";
-  return request.questions
-    .map((q, i) => `${i + 1}. ${q.prompt}\n${texts[q.id] ?? ""}`)
-    .join("\n\n");
-}
-
-/**
- * An answer's turn. With other requests still open it says which one it
- * answers: beside two open questions, a bare "Yes" is the model's guess.
- */
-export function answerTurnText(
-  request: HitlRequestData,
-  texts: Record<string, string>,
-  othersOpen: boolean
-): string {
-  const text = formAnswerText(request, texts);
-  return othersOpen ? `Answer to "${requestTitle(request)}":\n\n${text}` : text;
+export function answerTurnText(words: string, notes: string[]): string {
+  return notes.length ? `${words}\n\n${notes.join("\n")}` : words;
 }
 
 /** What the model reads when nobody answered a request before it expired. */

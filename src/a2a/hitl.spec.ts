@@ -212,8 +212,26 @@ describe("reading a reply", () => {
     expect(reply).toEqual({
       kind: "answer",
       requestId: question.requestId,
-      answer: { answers: { q1: { optionIds: ["q1.o2"] } }, answeredBy: "U123" }
+      answer: { answers: { q1: { optionIds: ["q1.o2"] } }, answeredBy: "U123" },
+      words: "org/web"
     });
+  });
+
+  it("takes an answer's words from its text, as the gate wrote them", () => {
+    const words = '<turn from="Bob" id="U2">org/web</turn>';
+    const reply = readHumanReply(
+      message(
+        text(words),
+        data({
+          type: HITL_RESPONSE_TYPE,
+          requestId: question.requestId,
+          answers: { q1: { optionIds: ["q1.o2"] } },
+          answeredBy: "U2"
+        })
+      )
+    );
+
+    expect(reply).toMatchObject({ kind: "answer", words });
   });
 
   it("reads an answer typed out", () => {
@@ -254,7 +272,8 @@ describe("reading a reply", () => {
     expect(reply).toEqual({
       kind: "answer",
       requestId: form.requestId,
-      answer: { answers, answeredBy: "U123" }
+      answer: { answers, answeredBy: "U123" },
+      words: ""
     });
   });
 

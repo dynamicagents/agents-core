@@ -257,9 +257,12 @@ describe("a second listed gate claiming another's caller key", () => {
 
     // The person's answer is still theirs to give, and it still lands: a refused
     // reply must not have consumed the question it named.
-    await harness.answer(task.id, question.requestId, {
-      q1: { optionIds: ["q1.o1"] }
-    });
+    await harness.answer(
+      task.id,
+      question.requestId,
+      { q1: { optionIds: ["q1.o1"] } },
+      { words: "Yes" }
+    );
     const done = await harness.waitForTerminal(task.id);
     expect(done.state).toBe("TASK_STATE_COMPLETED");
     expect(done.text).toBe("Yes");

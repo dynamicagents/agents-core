@@ -122,17 +122,16 @@ export interface AgentHarness {
    * JSON-RPC error, like {@link send}.
    *
    * `answers` holds one answer per question, keyed by the question's id. The
-   * text part beside them carries each answer's text, or its option ids when
-   * there is none. The gate puts the options' labels there, which the
-   * harness cannot know without the questions. Nothing an agent does turns on
-   * it: core takes the answers from the data part, and shows the model the
-   * labels from the questions it stored.
+   * text part beside them is the answer in words, which is the turn the model
+   * reads: `options.words`, or else each answer's text, or its option ids when
+   * there is none. A gate writes the options' labels there, and says who
+   * answered, which the harness cannot know.
    */
   answer(
     taskId: string,
     requestId: string,
     answers: Record<string, HitlAnswer>,
-    options?: { answeredBy?: string }
+    options?: { answeredBy?: string; words?: string }
   ): Promise<PlainTask>;
   /** Tell a Task its question expired unanswered, as the gate does. */
   timeout(taskId: string, requestId: string): Promise<PlainTask>;
@@ -376,9 +375,11 @@ export function createAgentHarness<TEnv>(
         taskId,
         parts: [
           {
-            text: Object.values(answers)
-              .map((a) => a.text ?? a.optionIds?.join(", "))
-              .join("\n")
+            text:
+              answerOptions.words ??
+              Object.values(answers)
+                .map((a) => a.text ?? a.optionIds?.join(", "))
+                .join("\n")
           },
           {
             data: {
