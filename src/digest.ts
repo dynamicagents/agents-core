@@ -21,6 +21,8 @@
  * A caller that only needs to tell a handful of values apart truncates the
  * result; it is a digest, not a commitment, and nothing here resists a preimage
  * attack on a shortened one.
+ *
+ * @internal Here for agents-plugins, and promising nothing to anyone else.
  */
 export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(

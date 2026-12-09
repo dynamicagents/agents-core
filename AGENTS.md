@@ -74,6 +74,14 @@ The release gate reads the **registry**, not the commit log — it asks whether
 publishes once, and a merge with no bump does nothing. That is what makes batching a
 release safe.
 
+**A minor is for a break a consumer's build cannot see**, and everything else is a patch,
+a break the build names included. The line, and the order the train releases in, are the
+`releases` skill's, installed in the workspace. Core's own minors are a
+`PLUGIN_CONTRACT_VERSION` bump, a renamed env var or binding (`GATE_ORIGINS`,
+`A2A_SIGNING_KEY`), and a change to what is already persisted: the task and step-job
+ledgers, the workflow's event types and payloads, the artifact store's entries, a
+cassette's format.
+
 `prepare` runs `build`, which is what lets a consumer depend on this package by git
 ref while it is still unreleased: `dist/` is not committed, and npm runs `prepare`
 when installing a git dependency. `husky || true` because husky exits non-zero
@@ -122,6 +130,14 @@ Adding an export subpath means adding it to `package.json`'s `exports` **and**
 confirming it emits: a subpath that resolves to a missing file is invisible until
 someone imports it.
 
+**The helpers a plugin's tools reach for are `@internal`.** `withAbort`, `truncateOutput`
+and `sha256Hex` exist for agents-plugins and promise nobody else anything, so breaking one
+is a patch, shipped with the plugins patch that raises its core floor. A type a public
+signature names, or one a Durable Object persists, is public whoever imports it today,
+which is why the artifact entry shapes are not tagged. `stripInternal` stays off in
+`tsconfig.json`: with it on, `tsc` drops the tagged declarations from `dist/`, and plugins
+stops compiling.
+
 **A subpath names a domain a consumer builds with, never a package it is built
 on.** Every agent runs on Think, so a `/think` would distinguish nothing, grow into
 a bucket, and turn an upstream rename into a breaking one here. What a plugin
@@ -149,9 +165,11 @@ headers a caller may not set.
 a plugin built against a different core fails with a readable message instead of
 a structural-type error several frames away.
 
-The contract is **additive-only within a major**: new capabilities arrive as
-optional fields on `AgentPlugin`. Removing or re-typing an existing field needs a
-core major and a version bump. Remember that a contract change is a three-repo
+The contract is **additive-only within a minor**: new capabilities arrive as
+optional fields on `AgentPlugin`, in a patch. Removing or re-typing an existing field
+bumps `PLUGIN_CONTRACT_VERSION`, and that is a minor: a plugin already on the registry was
+compiled against the old contract, so a consumer's build never sees the change, and the
+skew surfaces at DO start. Remember that a contract change is a three-repo
 publish train (agents-core → agents-plugins → the apps on them), so one repo is always briefly behind.
 
 > **A contract version no plugin has been published against can still change

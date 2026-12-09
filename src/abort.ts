@@ -27,6 +27,8 @@
  *
  * A missing `signal` returns `work` unchanged, so a caller with nothing to cancel
  * from pays nothing.
+ *
+ * @internal Here for agents-plugins, and promising nothing to anyone else.
  */
 export function withAbort<T>(
   signal: AbortSignal | undefined,
