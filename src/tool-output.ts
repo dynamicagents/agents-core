@@ -19,8 +19,6 @@
  *
  * Characters, not bytes: the budget is `String.length`, so a caller whose ceiling
  * is really a byte count has to convert.
- *
- * @internal Here for agents-plugins, and promising nothing to anyone else.
  */
 export function truncateOutput(text: string, max: number): string {
   if (text.length <= max) return text;

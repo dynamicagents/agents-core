@@ -130,16 +130,6 @@ Adding an export subpath means adding it to `package.json`'s `exports` **and**
 confirming it emits: a subpath that resolves to a missing file is invisible until
 someone imports it.
 
-**The helpers a plugin's tools reach for are `@internal`.** `withAbort`, `truncateOutput`
-and `sha256Hex` exist for agents-plugins and promise nobody else anything, so removing or
-renaming one is a patch, shipped with the plugins patch that raises its core floor. A
-changed signature or meaning goes under a new name instead: a consumer still on an older
-plugins runs its compiled calls unchecked. A type a public
-signature names, or one a Durable Object persists, is public whoever imports it today,
-which is why the artifact entry shapes are not tagged. `stripInternal` stays off in
-`tsconfig.json`: with it on, `tsc` drops the tagged declarations from `dist/`, and plugins
-stops compiling.
-
 **A subpath names a domain a consumer builds with, never a package it is built
 on.** Every agent runs on Think, so a `/think` would distinguish nothing, grow into
 a bucket, and turn an upstream rename into a breaking one here. What a plugin
