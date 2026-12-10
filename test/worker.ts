@@ -630,20 +630,6 @@ export class TestAgent extends StepAgent<TestEnv> {
     free();
   }
 
-  /**
-   * An answer from a `mark:`-prefixed answerer is told who gave it, so a spec
-   * reads `answeredBy` arriving here in the echoed reply.
-   */
-  protected override formatAnswerTurn(
-    text: string,
-    { answeredBy }: { answeredBy?: string }
-  ): string {
-    const who = answeredBy?.startsWith("mark:")
-      ? answeredBy.slice("mark:".length)
-      : undefined;
-    return who ? `${who}: ${text}` : text;
-  }
-
   /** A retry is told so: the scripted model keys on the `retry:` prefix. */
   protected override formatStepJobInput(job: StepJob): string {
     return job.attempt > 1 ? `retry:${job.input}` : job.input;

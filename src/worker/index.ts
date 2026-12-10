@@ -398,6 +398,13 @@ function readContinuation(rpcBody: {
     messageId: message.messageId
   };
   const reply = readHumanReply(message);
+  if (reply?.kind === "answer" && !reply.words) {
+    // Refused while the question is still open: taken, the model would read an
+    // empty turn for an answer somebody gave.
+    return {
+      refused: `a ${HITL_RESPONSE_TYPE} answer with no text: the answer's words are the turn`
+    };
+  }
   if (reply) return { ...at, kind: "reply", reply };
   if (hasHumanReplyPart(message)) {
     // An answer that does not parse is refused, not joined: as a turn, its

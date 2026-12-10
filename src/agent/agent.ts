@@ -75,16 +75,17 @@ import {
 import {
   ASKED,
   ASK_USER_TOOL_NAME,
+  answeredRequestNote,
   answerTurnText,
+  approvalAnswerText,
+  approvalNote,
   CHECK_BACK_DESCRIPTION,
   CHECK_BACK_TOOL_NAME,
   askedUser,
   askUserToolFor,
   checkBackInputSchema,
   expiredRequestText,
-  questionAnswerText,
   searchHistoryTool,
-  unrecordedApprovalText,
   SEARCH_HISTORY_TOOL_NAME
 } from "./tools.js";
 
@@ -561,75 +562,55 @@ export abstract class StepAgent<
   }
 
   /**
-   * The turn a person's answers become. The answers are written by whoever
-   * answered, who may not be whoever made the request, and arrive as a user
-   * turn; a deployment that marks who is speaking (the gate's `<turn>`
-   * wrapper) marks it here too, from `answeredBy`, so the answer is neither
-   * read as the requester's nor able to carry a speaker mark of its own.
-   * `answeredBy` is absent only on an input queued before it was carried.
-   * `requestId` is the request's own id, for a deployment that keeps the
-   * request's context (where it was asked) under it.
-   */
-  protected formatAnswerTurn(
-    text: string,
-    _answer: { requestId: string; answeredBy?: string }
-  ): string | Promise<string> {
-    return text;
-  }
-
-  /**
    * A person's answers to a request the job asked, relayed by the workflow: a
    * turn of their own, queued behind whatever Think already holds. Submitted
    * before the request is closed and under a fixed key, so a relay run again
    * finds the request closed, or submits the same turn, and nothing twice. An
    * answer to a request that expired meanwhile changes nothing.
+   *
+   * `words` is the person's answer as the gate sent it, and is the turn: see
+   * {@link answerTurnText}. `answers` is what an approval records.
    */
   async answerStepJob(
     stepJobId: string,
     requestId: string,
     answers: Record<string, HitlAnswer>,
-    answeredBy?: string
+    words: string
   ): Promise<void> {
     const found = this.ledger.request(stepJobId, requestId);
     if (!found || found.state === "expired") return;
     const { request } = found;
-    const texts: Record<string, string> = {};
+    const notes: string[] = [];
+    if (this.ledger.openRequests(stepJobId).some((id) => id !== requestId)) {
+      notes.push(answeredRequestNote(request));
+    }
     for (const question of request.questions) {
+      if (question.kind !== "approval") continue;
       const given = Object.hasOwn(answers, question.id)
         ? answers[question.id]
         : undefined;
       if (!given) continue;
-      let text = questionAnswerText(question, given);
-      if (question.kind === "approval") {
-        // Filed before the turn is submitted, so an answer the workflow relays
-        // again finds its note by the key and reads as filed, and a throw here
-        // leaves the answer to be relayed again.
-        //
-        // The owner goes with the write rather than being taken as settled by
-        // the parked question: the artifact id in that question is what the
-        // model named, and {@link mayAskApproval} admitting it once is not
-        // authority for a write landing turns later. See
-        // {@link file://../artifacts/approval.ts fileApproval}.
-        const filed = await fileApproval(this.env, question.artifact.id, {
-          key: `${request.requestId}:${question.id}`,
-          text,
-          approved: given.optionIds?.[0] === HITL_APPROVE_OPTION_ID,
-          owner: this.callerKey()
-        });
-        if (!filed) text = unrecordedApprovalText(text);
-      }
-      texts[question.id] = text;
+      // Filed before the turn is submitted, so an answer the workflow relays
+      // again finds its note by the key and reads as filed, and a throw here
+      // leaves the answer to be relayed again.
+      //
+      // The owner goes with the write rather than being taken as settled by
+      // the parked question: the artifact id in that question is what the
+      // model named, and {@link mayAskApproval} admitting it once is not
+      // authority for a write landing turns later. See
+      // {@link file://../artifacts/approval.ts fileApproval}.
+      const filed = await fileApproval(this.env, question.artifact.id, {
+        key: `${request.requestId}:${question.id}`,
+        text: approvalAnswerText(given),
+        approved: given.optionIds?.[0] === HITL_APPROVE_OPTION_ID,
+        owner: this.callerKey()
+      });
+      notes.push(approvalNote(question, given, filed));
     }
-    const othersOpen = this.ledger
-      .openRequests(stepJobId)
-      .some((id) => id !== requestId);
     await this.#submitInput(
       stepJobId,
       `answer:${requestId}`,
-      await this.formatAnswerTurn(answerTurnText(request, texts, othersOpen), {
-        requestId,
-        answeredBy
-      })
+      answerTurnText(words, notes)
     );
     this.ledger.closeRequest(stepJobId, requestId, "answered");
   }

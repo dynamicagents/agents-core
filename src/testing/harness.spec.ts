@@ -297,7 +297,7 @@ describe("replying to a question through the harness", () => {
       "t1",
       "q1",
       { q1: { optionIds: ["q1.o2"] } },
-      { answeredBy: "U1" }
+      { answeredBy: "U1", words: "No" }
     );
 
     expect(task.id).toBe("t1");
@@ -308,7 +308,8 @@ describe("replying to a question through the harness", () => {
       reply: {
         kind: "answer",
         requestId: "q1",
-        answer: { answers: { q1: { optionIds: ["q1.o2"] } }, answeredBy: "U1" }
+        answer: { answers: { q1: { optionIds: ["q1.o2"] } }, answeredBy: "U1" },
+        words: "No"
       }
     });
   });

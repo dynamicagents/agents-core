@@ -7,7 +7,7 @@ import {
   type HitlResponseData
 } from "@dynamicagents/g2a-protocol";
 import { z } from "zod";
-import { dataPart, textPart } from "./parts.js";
+import { dataPart, textOf, textPart } from "./parts.js";
 
 /**
  * Asking a person something through the gate, on the wire.
@@ -30,7 +30,7 @@ export type HumanAnswer = Omit<HitlResponseData, "type" | "requestId">;
 
 /** What a message onto a parked Task can say. */
 export type HumanReply =
-  | { kind: "answer"; requestId: string; answer: HumanAnswer }
+  | { kind: "answer"; requestId: string; answer: HumanAnswer; words: string }
   /** Nobody answered before the gate gave up on the question. */
   | { kind: "timeout"; requestId: string };
 
@@ -165,11 +165,10 @@ const answerSchema = z
     answeredBy: z.string().min(1),
     answers: z.record(z.string().min(1), questionAnswerSchema)
   })
-  // The same bound a turn's own text is held to, for the same reason: this text
-  // is appended to the session and read by every turn after it. Measured on the
-  // fields rather than on the message, because these are what is kept — the
-  // text part beside them is the gate's rendering of the same answers,
-  // and the Worker holds the message as a whole to the same bound.
+  // The same bound a turn's own text is held to. Both halves of an answer are
+  // kept: these fields for what an approval files, and the text part beside
+  // them as the turn, which the Worker holds to the bound as it holds any
+  // message's.
   .refine(
     (d) =>
       Object.values(d.answers).reduce(
@@ -197,6 +196,11 @@ export function hasHumanReplyPart(message: Message): boolean {
  * The answer or the timeout a message carries, or `null` when it carries neither
  * in a shape that parses: how an ordinary message on a Task reads, which the
  * Worker joins to the Task rather than takes as an answer.
+ *
+ * An answer's `words` are the message's text, which is what the model reads,
+ * as it reads any other message's text. That is where the gate says who
+ * answered, in the same terms it uses for every turn it sends; nothing here
+ * reads `answeredBy`, which the protocol keeps for a record or a decision.
  */
 export function readHumanReply(message: Message): HumanReply | null {
   for (const part of message.parts) {
@@ -206,7 +210,12 @@ export function readHumanReply(message: Message): HumanReply | null {
     const answer = answerSchema.safeParse(value);
     if (answer.success) {
       const { type: _type, requestId, ...rest } = answer.data;
-      return { kind: "answer", requestId, answer: rest };
+      return {
+        kind: "answer",
+        requestId,
+        answer: rest,
+        words: textOf(message)
+      };
     }
 
     const timeout = timeoutSchema.safeParse(value);
