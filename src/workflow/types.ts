@@ -137,6 +137,4 @@ export type ParkOutcome = "parked" | "closed";
 export interface NotedStepJob {
   stepJobId: string;
   binding: string;
-  /** Whether messages that join the task are relayed to this job. */
-  joins?: boolean;
 }

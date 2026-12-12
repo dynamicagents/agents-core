@@ -92,9 +92,9 @@ export class TaskRuns {
   }
 
   /**
-   * Record a job a step started. One that takes joined messages becomes the
-   * task's join target, in place of any before it: a retry's job carries on
-   * the conversation its failed attempt was having.
+   * Record a job a step started. It becomes the task's join target, in place
+   * of any before it: a retry's job carries on the conversation its failed
+   * attempt was having.
    */
   note(taskId: string, job: NotedStepJob): void {
     this.#ensure();
@@ -102,12 +102,10 @@ export class TaskRuns {
       (task_id, step_job_id, binding, created_at)
       VALUES (${taskId}, ${job.stepJobId}, ${job.binding}, ${Date.now()})`;
     this.openBranch(taskId, job.stepJobId);
-    if (job.joins) {
-      this.sql`INSERT INTO da_task_joins (task_id, step_job_id, closed)
-        VALUES (${taskId}, ${job.stepJobId}, 0)
-        ON CONFLICT (task_id) DO UPDATE
-        SET step_job_id = excluded.step_job_id, closed = 0`;
-    }
+    this.sql`INSERT INTO da_task_joins (task_id, step_job_id, closed)
+      VALUES (${taskId}, ${job.stepJobId}, 0)
+      ON CONFLICT (task_id) DO UPDATE
+      SET step_job_id = excluded.step_job_id, closed = 0`;
   }
 
   /** The job a joined message goes to, or `null` when none takes them now. */

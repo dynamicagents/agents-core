@@ -33,10 +33,10 @@ import type {
  *    while the job is still idle with nothing open.
  *  - **A closed job's reports wait for its work to stop,** and so does its
  *    task's settle hook. The workflow retries a failed step as soon as its
- *    report lands, and the retry would otherwise run beside a run or a wake
- *    the stop missed; the hook releases what that work runs in.
- *  - **Open work keeps a job alive across turns.** A detached sub-agent run or
- *    a scheduled wake is a work row, and settlement asks this table, not the
+ *    report lands, and the retry would otherwise run beside a run the stop
+ *    missed; the hook releases what that work runs in.
+ *  - **Open work keeps a job alive across turns.** A detached sub-agent run is
+ *    a work row, and settlement asks this table, not the
  *    model, whether the job is idle.
  *
  * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: a caller's
@@ -48,18 +48,16 @@ import type {
 
 /**
  * What a work row records. Every sub-agent run is one, so a run's progress can
- * be traced to its job; only `detached` and `wait` hold a job open.
+ * be traced to its job; only `detached` holds a job open.
  */
-export type WorkKind = "awaited" | "detached" | "wait";
+export type WorkKind = "awaited" | "detached";
 
 export interface WorkRow {
   workId: string;
   stepJobId: string;
   kind: WorkKind;
-  /** The sub-agent class for a run, or what scheduled a wait. */
+  /** The sub-agent class for a run. */
   name: string;
-  /** The schedule a `wait` is parked on. */
-  scheduleId: string | null;
   /** What the spec's `prepare` returned for a run, for its `settle`. */
   runtime: Record<string, unknown> | undefined;
   open: boolean;
@@ -105,7 +103,6 @@ interface StoredWork {
   step_job_id: string;
   kind: string;
   name: string;
-  schedule_id: string | null;
   runtime_json: string | null;
   follow_up_json: string | null;
   open: number;
@@ -632,7 +629,6 @@ export class StepJobs {
     stepJobId: string;
     kind: WorkKind;
     name: string;
-    scheduleId?: string | null;
     runtime?: Record<string, unknown>;
   }): void {
     this.#ensure();
@@ -640,19 +636,9 @@ export class StepJobs {
       (work_id, step_job_id, kind, name, schedule_id, runtime_json, open,
        created_at)
       VALUES (${input.workId}, ${input.stepJobId}, ${input.kind}, ${input.name},
-              ${input.scheduleId ?? null},
+              ${null},
               ${input.runtime ? JSON.stringify(input.runtime) : null}, 1,
               ${Date.now()})`;
-  }
-
-  /** Attach a wait's schedule, answering whether the wait was still open. */
-  setWorkSchedule(workId: string, scheduleId: string): boolean {
-    this.#ensure();
-    return (
-      this.sql<{ work_id: string }>`
-        UPDATE da_step_work SET schedule_id = ${scheduleId}
-        WHERE work_id = ${workId} AND open = 1 RETURNING work_id`.length > 0
-    );
   }
 
   /**
@@ -748,7 +734,7 @@ export class StepJobs {
     return (
       this.sql<{ n: number }>`
         SELECT COUNT(*) AS n FROM da_step_work
-        WHERE step_job_id = ${stepJobId} AND kind IN ('detached', 'wait')
+        WHERE step_job_id = ${stepJobId} AND kind = 'detached'
           AND (open = 1 OR follow_up_json IS NOT NULL)`[0]?.n ?? 0
     );
   }
@@ -814,7 +800,6 @@ function projectWork(row: StoredWork): WorkRow {
     stepJobId: row.step_job_id,
     kind: row.kind as WorkKind,
     name: row.name,
-    scheduleId: row.schedule_id,
     runtime: row.runtime_json
       ? (JSON.parse(row.runtime_json) as Record<string, unknown>)
       : undefined,

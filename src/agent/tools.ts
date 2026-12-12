@@ -255,35 +255,6 @@ export const askedUser: StopCondition<ToolSet> = ({ steps }) =>
         !("invalid" in call && call.invalid === true)
     ) ?? false;
 
-// --- check_back --------------------------------------------------------------
-
-export const CHECK_BACK_TOOL_NAME = "check_back";
-
-/**
- * The floor stops a loop of one-second turns polling faster than anything it
- * watches could change. The ceiling is the gate's: it cancels a task
- * that has not settled within the hour.
- */
-export const MIN_CHECK_BACK_SECONDS = 10;
-export const MAX_CHECK_BACK_SECONDS = 3600;
-
-export const checkBackInputSchema = z.object({
-  seconds: z
-    .number()
-    .int()
-    .min(MIN_CHECK_BACK_SECONDS)
-    .max(MAX_CHECK_BACK_SECONDS)
-    .describe(
-      `How long to wait, in seconds, between ${MIN_CHECK_BACK_SECONDS} and ${MAX_CHECK_BACK_SECONDS}. Pick it from how fast the thing you are waiting on actually changes.`
-    ),
-  why: nonBlank("why").describe(
-    "What you are waiting for, and what you will check when you wake. You are writing this for yourself: it is what you are handed when the wait ends."
-  )
-});
-
-export const CHECK_BACK_DESCRIPTION =
-  "Wait, then carry on with this request yourself. Ends this turn without telling anyone anything; when the time is up you are woken on this same request, and you check again. Use it when going on means waiting for something outside your control that you can look at again — a review, a build, a deploy. Do not use it to pause between steps you could take now, and never in place of answering.";
-
 // --- search_history ----------------------------------------------------------
 
 export const SEARCH_HISTORY_TOOL_NAME = "search_history";

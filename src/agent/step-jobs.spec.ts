@@ -284,14 +284,8 @@ describe("work", () => {
         kind: "detached",
         name: "C"
       });
-      ledger.addWork({
-        workId: "w",
-        stepJobId: "t1:main",
-        kind: "wait",
-        name: "check_back"
-      });
-      expect(ledger.openWork("t1:main")).toBe(2);
-      expect(ledger.openWorkRows("t1:main")).toHaveLength(3);
+      expect(ledger.openWork("t1:main")).toBe(1);
+      expect(ledger.openWorkRows("t1:main")).toHaveLength(2);
     });
   });
 
@@ -359,21 +353,6 @@ describe("work", () => {
       expect(ledger.followUp("d")).toBeNull();
       expect(ledger.pendingFollowUps()).toEqual([]);
       expect(ledger.openWork("t1:main")).toBe(0);
-    });
-  });
-
-  it("attaches a schedule only to a wait that is still open", async () => {
-    await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "w",
-        stepJobId: "t1:main",
-        kind: "wait",
-        name: "cb"
-      });
-      expect(ledger.setWorkSchedule("w", "s1")).toBe(true);
-      ledger.closeWork("w");
-      expect(ledger.setWorkSchedule("w", "s2")).toBe(false);
-      expect(ledger.work("w")?.scheduleId).toBe("s1");
     });
   });
 

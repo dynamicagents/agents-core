@@ -21,7 +21,6 @@ import {
 } from "agents";
 import type { ContextConfig } from "agents/context";
 import {
-  hasToolCall,
   tool,
   type LanguageModel,
   type Tool,
@@ -79,23 +78,12 @@ import {
   answerTurnText,
   approvalAnswerText,
   approvalNote,
-  CHECK_BACK_DESCRIPTION,
-  CHECK_BACK_TOOL_NAME,
   askedUser,
   askUserToolFor,
-  checkBackInputSchema,
   expiredRequestText,
   searchHistoryTool,
   SEARCH_HISTORY_TOOL_NAME
 } from "./tools.js";
-
-/** What `onCheckBack` is handed by the schedule `check_back` created. */
-export interface CheckBackWake {
-  stepJobId: string;
-  workId: string;
-  seconds: number;
-  why: string;
-}
 
 /** How a queued job that must land is retried. */
 /** A joined message's turn is keyed `join:<stepJobId>:<messageId>`. */
@@ -393,7 +381,6 @@ export abstract class StepAgent<
     return {
       stopWhen: [
         askedUser,
-        hasToolCall(CHECK_BACK_TOOL_NAME),
         ...(stepJobId === undefined
           ? []
           : [() => this.ledger.closed(stepJobId)])
@@ -707,7 +694,7 @@ export abstract class StepAgent<
   }
 
   /**
-   * Stop a job: its turn, its background runs, its wakes. It reports nothing —
+   * Stop a job: its turn and its background runs. It reports nothing —
    * the host that stopped it has settled the task — and it resets nothing: the
    * agent that picks the task up again decides what becomes of the work.
    */
@@ -966,7 +953,7 @@ export abstract class StepAgent<
   }
 
   /**
-   * A turn that errored fails its job. Its background runs and wakes are
+   * A turn that errored fails its job. Its background runs are
    * stopped, keeping their work, and the report is sent once the stop held.
    */
   async #fail(stepJobId: string, error: string): Promise<void> {
@@ -1025,7 +1012,7 @@ export abstract class StepAgent<
   }
 
   /**
-   * Stop a job's background runs and wakes, keeping what they did, then send
+   * Stop a job's background runs, keeping what they did, then send
    * the reports that waited for it (see `StepJobs`). A row is closed only once
    * its stop held: the job has ended, so nothing else would revisit it, and
    * one that failed is retried from the queue.
@@ -1071,8 +1058,6 @@ export abstract class StepAgent<
       try {
         if (work.kind === "detached") {
           await this.cancelAgentTool(work.workId, TASK_ENDED);
-        } else if (work.kind === "wait" && work.scheduleId) {
-          await this.cancelSchedule(work.scheduleId);
         }
         this.ledger.closeWork(work.workId);
       } catch (err) {
@@ -1339,50 +1324,6 @@ export abstract class StepAgent<
   async #turnInFlight(stepJobId: string): Promise<boolean> {
     const live = await this.listSubmissions({ status: ["pending", "running"] });
     return live.some((s) => s.metadata?.stepJobId === stepJobId);
-  }
-
-  /**
-   * `check_back`: put the job down and pick it up later, as a scheduled wake
-   * rather than a wait inside the turn, which the runtime cuts at fifteen
-   * minutes. Opt-in: `check_back: this.checkBackTool()` in `getTools()`.
-   */
-  protected checkBackTool(): Tool {
-    return tool({
-      description: CHECK_BACK_DESCRIPTION,
-      inputSchema: checkBackInputSchema,
-      execute: async ({ seconds, why }, { toolCallId }) => {
-        const stepJobId = this.#requireTurnStepJobId();
-        const workId = `wait:${toolCallId}`;
-        // The wait first, so the job cannot settle before its wake.
-        this.ledger.addWork({
-          workId,
-          stepJobId,
-          kind: "wait",
-          name: CHECK_BACK_TOOL_NAME
-        });
-        const schedule = await this.schedule<CheckBackWake>(
-          seconds,
-          "onCheckBack",
-          { stepJobId, workId, seconds, why }
-        );
-        // A cancel while `schedule` ran closed the wait with no schedule to
-        // cancel: this wake is an orphan, so cancel it here.
-        if (!this.ledger.setWorkSchedule(workId, schedule.id)) {
-          await this.cancelSchedule(schedule.id);
-        }
-        return { waiting: seconds };
-      }
-    });
-  }
-
-  /** The wake `check_back` scheduled: the same follow-up as a finished run. */
-  async onCheckBack(wake: CheckBackWake): Promise<void> {
-    if (this.ledger.closed(wake.stepJobId)) return;
-    this.ledger.beginFollowUp(wake.workId, {
-      id: `wake:${wake.workId}`,
-      text: `Waited ${wake.seconds}s: ${wake.why}`
-    });
-    await this.submitFollowUp({ workId: wake.workId });
   }
 
   // --- the transcript --------------------------------------------------------

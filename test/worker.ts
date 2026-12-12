@@ -120,7 +120,7 @@ function after(text: string, prefix: string): string | undefined {
 /**
  * The parent's script, keyed on the message that started the turn. Anything it
  * does not claim is echoed — which is how a follow-up turn answers: a finished
- * run and a `check_back` wake arrive as ordinary user messages.
+ * run arrives as an ordinary user message.
  */
 function parentRule(view: ModelTurnView): MockStep {
   const raw = view.lastUserText;
@@ -269,16 +269,6 @@ function parentRule(view: ModelTurnView): MockStep {
             }
           ]
         };
-  }
-  const checkback = after(text, "checkback:");
-  if (checkback !== undefined) {
-    return answered
-      ? {}
-      : call(
-          "check_back",
-          { seconds: Number(checkback), why: "the build" },
-          "Checking back shortly."
-        );
   }
   return { text: after(text, "echo:") ?? text };
 }
@@ -551,7 +541,6 @@ export class TestAgent extends StepAgent<TestEnv> {
     return {
       ...super.getTools(),
       test_wait: waitTool,
-      check_back: this.checkBackTool(),
       test_whoami: tool({
         description: "Say which task, job and role this turn is for.",
         inputSchema: z.object({}),
@@ -650,7 +639,6 @@ export class TestAgent extends StepAgent<TestEnv> {
     const row = this.ledger.row(stepJobId);
     const runs: JobDebug["runs"] = [];
     for (const work of this.ledger.workRows(stepJobId)) {
-      if (work.kind === "wait") continue;
       const Cls = work.name === "TestBackground" ? TestBackground : TestChild;
       const child = await this.dynamicAgents.get(Cls, work.workId);
       const inspection = await child.inspectAgentToolRun(work.workId);
@@ -871,7 +859,6 @@ export class TestHost extends TaskHost<TestEnv> {
  *  - `orphan:<text>` — the one step, beside a branch that throws while it works;
  *  - `twice:` — one label run twice;
  *  - `asks:`: two questions at once, both answered;
- *  - `solo:<text>`: the one step, taking no joined messages;
  *  - `retry-named:` — a step named as a retry;
  *  - `throw` — the pipeline throws;
  *  - anything else: one step on {@link TestAgent}, fed the text, taking the
@@ -1060,25 +1047,12 @@ export class TestTask extends TaskWorkflow<TestEnv> {
       }
     }
 
-    // One step that takes no joined messages: one sent onto the task is refused.
-    const solo = after(text, "solo:");
-    if (solo !== undefined) {
-      return {
-        reply: await step.agent("main", {
-          agent: "TEST_AGENT",
-          input: solo,
-          reconcile: RECONCILE
-        })
-      };
-    }
-
     const said = after(text, "say:");
     if (said !== undefined) await step.say(said);
     return {
       reply: await step.agent("main", {
         agent: "TEST_AGENT",
         input: said ?? text,
-        joins: true,
         reconcile: RECONCILE
       })
     };

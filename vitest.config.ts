@@ -81,7 +81,7 @@ export default defineConfig({
           // written when its test releases it, so this is only a safety net.
           globalSetup: ["./src/testing/vcr-global-setup.ts"],
           // A lifecycle spec waits on real alarms: a detached child sleeps for
-          // seconds, and a `check_back` wake is at least ten.
+          // seconds.
           testTimeout: 60_000,
           hookTimeout: 60_000
         }

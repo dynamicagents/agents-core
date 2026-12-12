@@ -16,7 +16,6 @@ import {
   type CapturedCallback
 } from "../testing/harness.js";
 import { TaskState } from "@a2a-js/sdk";
-import { A2A_ERROR_CODE } from "@a2a-js/sdk/errors";
 import { buildFailedTask } from "../a2a/notify.js";
 import { TEST_TENANT } from "../testing/auth.js";
 import worker, {
@@ -944,32 +943,6 @@ describe("G10: a message that joins the task", () => {
     });
     const body = await res.json<{ error?: { message: string } }>();
     expect(body.error?.message).toContain("does not parse");
-  });
-
-  it("is refused by a task whose step takes none, so the caller starts another", async () => {
-    const { harness } = setup("g10-solo");
-    using _ = harness.interceptGate();
-    const task = await harness.send("solo:bgdelegate:sleep:3");
-    await harness.waitForState(task.id, "TASK_STATE_WORKING");
-    const res = await harness.rpc({
-      jsonrpc: "2.0",
-      id: 4,
-      method: "SendMessage",
-      params: {
-        tenant: TEST_TENANT,
-        message: {
-          messageId: crypto.randomUUID(),
-          role: "ROLE_USER",
-          taskId: task.id,
-          parts: [{ text: "and one more thing" }]
-        },
-        configuration: {
-          taskPushNotificationConfig: { url: harness.pushUrl, token: "tok" }
-        }
-      }
-    });
-    const body = await res.json<{ error?: { code: number } }>();
-    expect(body.error?.code).toBe(A2A_ERROR_CODE.UNSUPPORTED_OPERATION);
   });
 });
 

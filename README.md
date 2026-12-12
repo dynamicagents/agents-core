@@ -275,7 +275,6 @@ export class MyAgentTask extends TaskWorkflow<Env> {
       reply: await step.agent("build", {
         agent: "MyAgent",
         input: plan,
-        joins: true,
         reconcile
       })
     };
@@ -300,13 +299,12 @@ export class MyAgent extends StepAgent<Env> {
 }
 ```
 
-**The pipeline's helpers.** `step.agent(name, { agent, input, role?, key?, joins?,
+**The pipeline's helpers.** `step.agent(name, { agent, input, role?, key?,
 reconcile })` runs a job on a step agent (`agent` is its binding name, and the
-instance is always the caller's) and returns its reply. `joins: true` makes the step
-the task's taker of joined messages: a message the gate sends onto the open
-task, rather than as a new one, becomes the job's next turn, in Think's order. With
-no such step running, a joined message is refused, and the gate starts a task
-with it instead. `step.ask(name, request, { reconcile })` asks the caller questions
+instance is always the caller's) and returns its reply. A message the gate sends onto
+the open task, rather than as a new one, becomes more input to the task's latest agent
+step, in Think's order; once that step has finished, a joined message is refused, and
+the gate starts a task with it instead. `step.ask(name, request, { reconcile })` asks the caller questions
 of the pipeline's own, in the g2a form, and returns their answers keyed by question
 id; one nobody answered before the gate gave up on it fails the task. The task
 waits on the person (`input-required`, which stops the gate's clock) only once
@@ -351,12 +349,10 @@ read rather than to write — and it is checked when the model calls `ask_user`,
 refusal is an error the model reads in the same turn. The answer's own write asks
 again, so an agent widening the gate widens what may be asked and not what may be
 filed.
-`check_back` is opt-in: `check_back: this.checkBackTool()` in `getTools()` lets the
-model put a job down and pick it up later, as a scheduled wake rather than a wait
-inside the turn. A turn runs inside the object's alarm, which the runtime stops after
+A turn runs inside the object's alarm, which the runtime stops after
 fifteen minutes. A turn cut there is continued while its job is open, at the cost of
 the step in flight, so a turn holds only steps that finish within it: work that can
-run longer belongs outside it — a detached sub-agent, or a `check_back` wake. A turn
+run longer belongs outside it, in a detached sub-agent. A turn
 for a job that has ended — canceled, failed, completed — is not recovered, and every
 tool it calls is refused.
 
@@ -403,8 +399,7 @@ and is cut after at most fifteen minutes, and an awaited run in flight at the cu
 lost. So a sub-agent that may run longer declares `detached: true`: the call returns at
 once, the job stays `working` while the run is open, and the run's result arrives as a
 follow-up turn that answers the job. Every other sub-agent is awaited and finishes
-inside the turn. A job settles on the turn that ends with no open work — no detached
-run, no pending `check_back`.
+inside the turn. A job settles on the turn that ends with no detached run open.
 
 `prepare` and `settle` bracket each run on the parent: acquire what the run needs and
 no model can supply, and release it once, on every terminal.
@@ -506,7 +501,7 @@ test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), env slices, `withAbort`, `truncateOutput`, `sha256Hex` |
 | `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                  |
 | `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, the job and report types                                                                 |
-| `@dynamicagents/agents-core/agent`        | `StepAgent`, core's tools (`ask_user`, `check_back`, `search_history`)                                                        |
+| `@dynamicagents/agents-core/agent`        | `StepAgent`, core's tools (`ask_user`, `search_history`)                                                                      |
 | `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a `StepAgent` dispatches                                                                                |
 | `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                          |
 | `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                        |

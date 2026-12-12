@@ -10,16 +10,12 @@
  * state.
  */
 
-export { StepAgent, type CheckBackWake } from "./agent.js";
+export { StepAgent } from "./agent.js";
 
 export {
   ASK_USER_TOOL_NAME,
-  CHECK_BACK_TOOL_NAME,
   MAX_ASK_OPTIONS,
-  MAX_CHECK_BACK_SECONDS,
-  MIN_CHECK_BACK_SECONDS,
   SEARCH_HISTORY_TOOL_NAME,
   askUserInputSchema,
-  askUserTool,
-  checkBackInputSchema
+  askUserTool
 } from "./tools.js";

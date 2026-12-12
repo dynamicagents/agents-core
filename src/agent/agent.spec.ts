@@ -1693,14 +1693,13 @@ describe("stopping a job's work", () => {
     const job = await runInDurableObject(agent, async (instance: TestAgent) => {
       const job = seedJob(instance, ended);
       instance.ledger.addWork({
-        workId: "wait:w1",
+        workId: "detached:w1",
         stepJobId: job.stepJobId,
-        kind: "wait",
-        name: "check_back",
-        scheduleId: "s1"
+        kind: "detached",
+        name: "TestBackground"
       });
       const stub = instance as unknown as {
-        cancelSchedule(id: string): Promise<boolean>;
+        cancelAgentTool(runId: string): Promise<void>;
         onSubmissionStatus(submission: unknown): Promise<void>;
         queue(callback: string, ...rest: unknown[]): Promise<string>;
       };
@@ -1710,8 +1709,8 @@ describe("stopping a job's work", () => {
         queued.push(callback);
         return queue(callback, ...rest);
       };
-      stub.cancelSchedule = async () => {
-        throw new Error("the schedule store is away");
+      stub.cancelAgentTool = async () => {
+        throw new Error("the child is away");
       };
 
       // The turn errors, and the stop that follows fails.
@@ -1740,7 +1739,7 @@ describe("stopping a job's work", () => {
         n: 0
       });
 
-      stub.cancelSchedule = async () => true;
+      stub.cancelAgentTool = async () => {};
       await instance.finishStopWork({ stepJobId: job.stepJobId });
       expect(instance.ledger.openWorkRows(job.stepJobId)).toEqual([]);
       expect(queued).toContain("deliverStepJobReport");
@@ -1771,17 +1770,16 @@ describe("stopping a job's work", () => {
     await runInDurableObject(agent, async (instance: TestAgent) => {
       const job = seedJob(instance, ended);
       instance.ledger.addWork({
-        workId: "wait:w1",
+        workId: "detached:w1",
         stepJobId: job.stepJobId,
-        kind: "wait",
-        name: "check_back",
-        scheduleId: "s1"
+        kind: "detached",
+        name: "TestBackground"
       });
       const stub = instance as unknown as {
-        cancelSchedule(id: string): Promise<boolean>;
+        cancelAgentTool(runId: string): Promise<void>;
       };
-      stub.cancelSchedule = async () => {
-        throw new Error("the schedule store is away");
+      stub.cancelAgentTool = async () => {
+        throw new Error("the child is away");
       };
       const hooks = async () =>
         JSON.parse(await instance.debugSettled(job.taskId)) as number[];
@@ -1794,35 +1792,11 @@ describe("stopping a job's work", () => {
       await instance.stepTaskSettled(job.taskId, TaskState.TASK_STATE_FAILED);
       expect(await hooks()).toEqual([]);
 
-      stub.cancelSchedule = async () => true;
+      stub.cancelAgentTool = async () => {};
       await instance.finishStopWork({ stepJobId: job.stepJobId });
       expect(await hooks()).toEqual([TaskState.TASK_STATE_FAILED]);
       expect(instance.ledger.dueTaskHooks()).toEqual([]);
     });
-  });
-});
-
-describe("check_back", () => {
-  it("ends the turn, keeps the job open, and settles after the wake", async () => {
-    const { harness, debug } = harnessFor("checkback");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("checkback:10");
-    const waiting = await until(
-      "the wait to be recorded",
-      () => debug(accepted.id),
-      (d) => d.work.length === 1
-    );
-    expect(waiting.work[0]).toEqual(
-      expect.objectContaining({ kind: "wait", open: true })
-    );
-    expect(terminals(harness, accepted.id)).toHaveLength(0);
-
-    const done = await harness.waitForTerminal(accepted.id, {
-      timeoutMs: 45_000
-    });
-    expect(done.text).toBe("Waited 10s: the build");
-    expect(terminals(harness, accepted.id)).toHaveLength(1);
   });
 });
 
