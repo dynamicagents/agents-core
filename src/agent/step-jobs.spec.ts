@@ -284,6 +284,28 @@ describe("the jobs of a task", () => {
   });
 });
 
+describe("the jobs of a task still in a run", () => {
+  it("are listed open or not, and the closed ones as still to stop", async () => {
+    await withLedger((ledger) => {
+      started(ledger, job("t1:plan"));
+      started(ledger, job("t1:code"));
+      input(ledger, "join:t1:plan:m1", "t1:plan");
+      input(ledger, "join:t1:code:m1", "t1:code");
+      expect(ledger.liveJobsOf("t1").sort()).toEqual(["t1:code", "t1:plan"]);
+      expect(ledger.unstopped()).toEqual([]);
+
+      // Closed, and cut before its run was stopped.
+      ledger.cancel("t1:plan");
+      expect(ledger.liveJobsOf("t1").sort()).toEqual(["t1:code", "t1:plan"]);
+      expect(ledger.unstopped()).toEqual(["t1:plan"]);
+
+      ledger.endOp("join:t1:plan:m1", "run:1");
+      expect(ledger.liveJobsOf("t1")).toEqual(["t1:code"]);
+      expect(ledger.unstopped()).toEqual([]);
+    });
+  });
+});
+
 describe("an input", () => {
   it("is written once, taken into one run, and ended once", async () => {
     await withLedger((ledger) => {

@@ -525,9 +525,9 @@ export class SessionRuns {
 
   /**
    * Record work for a run. Written **before** what it records is started: a
-   * crash between the two leaves an open row the run's end closes, while the
-   * other order leaves a run nothing waits for and a session that goes idle
-   * early.
+   * crash between the two leaves an open row that keeps the run waiting until
+   * it is stopped, while the other order leaves a run nothing waits for and a
+   * session that goes idle early.
    */
   addWork(input: {
     workId: string;

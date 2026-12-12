@@ -52,8 +52,8 @@ export default defineConfig({
                 GATE_ORIGINS: JSON.stringify([GATE_ORIGIN])
               },
               // Test-only bindings for the session and sub-agent facets. A
-              // deployment needs none — facet storage is created beneath the
-              // bound parent — but the pool only marks *bound* classes as
+              // deployment needs none, since facet storage is created beneath
+              // the bound parent, but the pool only marks *bound* classes as
               // Durable Object classes, so without these no facet is created.
               durableObjects: {
                 TEST_SESSION: { className: "TestSession", useSQLite: true },

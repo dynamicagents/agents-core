@@ -1,5 +1,5 @@
 /**
- * `@dynamicagents/agents-core/agent` — the step agent and core's `think`
+ * `@dynamicagents/agents-core/agent`: the step agent and core's `think`
  * harness.
  *
  * {@link StepAgent} is the per-caller agent a project subclasses: it runs the

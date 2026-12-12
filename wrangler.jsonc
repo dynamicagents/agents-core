@@ -29,7 +29,7 @@
       { "name": "CAPPED_AGENT", "class_name": "CappedAgent" },
       { "name": "NOPROGRESS_AGENT", "class_name": "NoProgressAgent" },
       { "name": "ARTIFACTS", "class_name": "Artifacts" },
-      // Two tenants on the default workflow: one on a fake harness whose
+      // Tenants on the default workflow: one on a fake harness whose
       // sessions are objects of their own, one on the `think` harness.
       { "name": "FAKE_HOST", "class_name": "FakeHost" },
       { "name": "FAKE_AGENT", "class_name": "FakeAgent" },
@@ -44,7 +44,7 @@
 
   // `TestTask` is the pipeline the main tenant runs; `NoRunTask` inherits
   // `run()`, which the base class refuses. `OneStepWorkflow` is core's own, one
-  // binding for both tenants on it.
+  // binding for every tenant on it.
   "workflows": [
     { "name": "test-task", "binding": "TEST_TASK", "class_name": "TestTask" },
     {

@@ -480,6 +480,30 @@ export class StepJobs {
     );
   }
 
+  /** A task's jobs with an operation whose run has not ended, open or not. */
+  liveJobsOf(taskId: string): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT DISTINCT j.step_job_id FROM da_step_jobs j
+      JOIN da_step_job_ops o ON o.step_job_id = j.step_job_id
+      WHERE j.task_id = ${taskId} AND o.state != 'ended'`.map(
+      (r) => r.step_job_id
+    );
+  }
+
+  /**
+   * Closed jobs with an operation whose run has not ended: a stop cut between
+   * the job's flip and its run's abort. What a start stops again.
+   */
+  unstopped(): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT DISTINCT j.step_job_id FROM da_step_jobs j
+      JOIN da_step_job_ops o ON o.step_job_id = j.step_job_id
+      WHERE j.state NOT IN ('submitted', 'working', 'idle')
+        AND o.state != 'ended'`.map((r) => r.step_job_id);
+  }
+
   /** The jobs of one A2A task still open. */
   openJobsOf(taskId: string): string[] {
     this.#ensure();

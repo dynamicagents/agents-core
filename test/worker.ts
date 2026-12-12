@@ -570,6 +570,17 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
    */
   lateInput?: { input: HarnessInput; options: SubmitOptions };
 
+  /** The declared scheduled tasks this session armed, by id. */
+  async debugScheduledTasks(): Promise<string[]> {
+    try {
+      return this.sql<{ task_id: string }>`
+        SELECT task_id FROM cf_think_scheduled_tasks
+        WHERE schedule_id IS NOT NULL`.map((r) => r.task_id);
+    } catch {
+      return [];
+    }
+  }
+
   getModel(): ThinkModel {
     return scriptedModel(parentRule);
   }
@@ -927,6 +938,10 @@ export class TestAgent extends StepAgent<TestEnv> {
 
   async debugSubmissions(stepJobId: string): Promise<string[]> {
     return (await this.debugSession(stepJobId)).debugSubmissions();
+  }
+
+  async debugScheduledTasks(stepJobId: string): Promise<string[]> {
+    return (await this.debugSession(stepJobId)).debugScheduledTasks();
   }
 
   async debugAge(stepJobId: string, ms: number): Promise<number> {
@@ -1575,7 +1590,7 @@ export class ThinkHost extends TaskHost<TestEnv> {
   protected readonly reconcile = RECONCILE;
 }
 
-/** The default workflow, bound once for both tenants that run on it. */
+/** The default workflow, bound once for every tenant that runs on it. */
 export { OneStepWorkflow } from "../src/workflow/one-step.js";
 
 /** A pipeline that inherits `run()`: the constructor refuses it. */

@@ -267,6 +267,27 @@ function seedJob(instance: TestAgent, workflowId: string): StepJob {
   return job;
 }
 
+/**
+ * A job started on the agent directly, reporting to `workflowId`: nothing pulls
+ * its reports, so what reaches the agent of its session was pushed.
+ */
+function directJob(scope: string, input: string, workflowId: string): StepJob {
+  const taskId = crypto.randomUUID();
+  return {
+    stepJobId: `${taskId}:main`,
+    taskId,
+    contextId: crypto.randomUUID(),
+    input,
+    attempt: 1,
+    caller: "",
+    identity: { key: scope },
+    jku: "https://agent.test/.well-known/jwks.json",
+    workflow: { name: "TEST_BAD_TASK", id: workflowId },
+    host: { binding: "TEST_HOST", name: scope },
+    agent: { binding: "TEST_AGENT", name: scope }
+  };
+}
+
 function reportsOf(job: JobDebug): string[] {
   return job.reports.map((r) => r.report.kind);
 }
@@ -383,6 +404,33 @@ describe("what the model says before a tool call", () => {
       "First, waiting.",
       "Then marking."
     ]);
+  });
+
+  it("is pushed to the agent while its turn still runs", async () => {
+    const { scope, stub, holding, release, jobDebug } =
+      harnessFor("flush-push");
+    const job = directJob(scope, "narrate:pushed", await endedInstance());
+    await stub().startStepJob(job);
+    await until("the step's tool to park", holding, (keys) =>
+      keys.includes("pushed")
+    );
+    // Past the run's start: the sentence, said inside the turn.
+    await until(
+      "the sentence to arrive",
+      () =>
+        runInDurableObject(stub(), (instance: TestAgent) =>
+          instance.ledger.cursor(job.contextId)
+        ),
+      (seq) => seq >= 2
+    );
+    expect(await holding()).toContain("pushed");
+
+    await release("pushed");
+    await until(
+      "the run to end",
+      () => jobDebug(job.stepJobId),
+      (d) => d.ops.every((o) => o.state === "ended")
+    );
   });
 
   it("is flushed once a step, on the first tool call", async () => {
@@ -1684,6 +1732,46 @@ describe("a job whose input is still in a run", () => {
       expect(await hooks()).toEqual([TaskState.TASK_STATE_FAILED]);
       expect(instance.ledger.dueTaskHooks()).toEqual([]);
     });
+  });
+});
+
+describe("the end of a task", () => {
+  it("stops a run that the notice before it left live", async () => {
+    const { scope, stub, holding, jobDebug, settled } =
+      harnessFor("settle-retry");
+    const job = directJob(scope, "narrate:unstopped", await endedInstance());
+    await stub().startStepJob(job);
+    await until("the hold", holding, (keys) => keys.includes("unstopped"));
+    // The first notice closed the job, and was cut before stopping its run.
+    await runInDurableObject(stub(), (instance: TestAgent) => {
+      instance.ledger.cancel(job.stepJobId);
+    });
+
+    await stub().stepTaskSettled(job.taskId, TaskState.TASK_STATE_FAILED);
+    await until(
+      "the run to stop",
+      () => jobDebug(job.stepJobId),
+      (d) => d.ops.every((o) => o.state === "ended")
+    );
+    expect(await holding()).not.toContain("unstopped");
+    await until(
+      "the hook",
+      () => settled(job.taskId),
+      (states) => states.length > 0
+    );
+  });
+});
+
+describe("a context's session", () => {
+  it("arms its own retention", async () => {
+    const { harness, stub } = harnessFor("retention");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("echo:kept");
+    await harness.waitForTerminal(accepted.id);
+    expect(await stub().debugScheduledTasks(`${accepted.id}:main`)).toContain(
+      "a2aRetention"
+    );
   });
 });
 

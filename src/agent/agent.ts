@@ -155,6 +155,13 @@ export abstract class StepAgent<
     for (const stepJobId of this.ledger.owedCancels()) {
       await this.#queueCancel(stepJobId);
     }
+    for (const stepJobId of this.ledger.unstopped()) {
+      await this.queue(
+        "stopJob",
+        { stepJobId },
+        { id: `stop:${stepJobId}`, retry: DELIVERY_RETRY }
+      );
+    }
     for (const op of this.ledger.owedOps()) {
       await this.queue(
         "submitOp",
@@ -185,10 +192,10 @@ export abstract class StepAgent<
    * Start a job: record it with its first operation, and hand that to the
    * context's session. Idempotent on the job id: a re-run start step finds the
    * job and submits the same operation, which the session accepts once. A job
-   * that already settled sends its reports again — a restarted instance waits
-   * for them from the first, and would otherwise wait for good — save one
-   * still waiting on its operations' run. A job stopped before it started left
-   * a canceled row, and starts nothing.
+   * that already settled sends its reports again, save one still waiting on
+   * its operations' run: a restarted instance waits for them from the first,
+   * and would otherwise wait for good. A job stopped before it started left a
+   * canceled row, and starts nothing.
    */
   async startStepJob(job: StepJob): Promise<void> {
     this.#origin.note(job.jku);
@@ -426,18 +433,30 @@ export abstract class StepAgent<
 
   /**
    * The host's end-of-task notice: the task a job of this agent ran for ended.
-   * A job of it still open has nobody left to report to — a pipeline that threw
-   * while a parallel step still worked leaves one — so it is stopped, and its
+   * A job of it still open has nobody left to report to (a pipeline that threw
+   * while a parallel step still worked leaves one), so it is stopped, and its
    * run with it unless another task's job is live there. The hook is owed, and
    * runs once no job of the task has an operation live.
    */
   async stepTaskSettled(taskId: string, state: TaskState): Promise<void> {
     for (const stepJobId of this.ledger.openJobsOf(taskId)) {
       this.ledger.cancel(stepJobId);
+    }
+    // Every live one, not only those this call flipped: a retry finds the jobs
+    // an earlier attempt flipped and was cut before stopping.
+    for (const stepJobId of this.ledger.liveJobsOf(taskId)) {
       await this.#abort(stepJobId, true);
     }
     this.ledger.oweTaskHook(taskId, state);
     await this.#runDueTaskHooks();
+  }
+
+  /**
+   * Stop the runs a closed job still has live, unless another task's job is
+   * live there. Throws, so the queue retries.
+   */
+  async stopJob(payload: { stepJobId: string }): Promise<void> {
+    await this.#abort(payload.stepJobId, true);
   }
 
   /** Owed settle hooks whose runs have ended, run from the queue. */

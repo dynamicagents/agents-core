@@ -208,11 +208,13 @@ export abstract class ThinkSessionAgent<
 
   /** Learned from the `jku` each input carries; never configured. */
   readonly #origin = new SelfOrigin();
-  /** Each transcript's writes, chained — see {@link ThinkSessionAgent.#note}. */
+  /** Each transcript's writes, chained: see {@link ThinkSessionAgent.#note}. */
   readonly #transcribing = new Map<string, Promise<void>>();
   #plugins?: AssembledPlugins<Env>;
   #buffered = "";
   #flushed = false;
+  /** Pushes made at once, chained so they land in order. */
+  #pushes: Promise<void> = Promise.resolve();
 
   protected get plugins(): AssembledPlugins<Env> {
     return (this.#plugins ??= assemblePlugins(this.getPlugins(), this.env));
@@ -409,8 +411,8 @@ export abstract class ThinkSessionAgent<
 
   /**
    * Refuse every tool call once the turn's run has ended. The guard a turn
-   * already running when its run ended meets — `beforeTurn` has passed for it —
-   * and the one a subclass's `activeTools` cannot undo.
+   * already running when its run ended meets, since `beforeTurn` has passed for
+   * it, and the one a subclass's `activeTools` cannot undo.
    */
   override beforeToolCall(
     _ctx: ToolCallContext
@@ -489,6 +491,11 @@ export abstract class ThinkSessionAgent<
   }): Promise<{ continue: boolean } | void> {
     const runId = latestRunId(ctx.messages);
     if (!runId || !this.runs.isRunning(runId)) return { continue: false };
+  }
+
+  /** A session is a facet, and its retention is its own: armed in each. */
+  override getScheduledTasksScope(): "all" {
+    return "all";
   }
 
   override getScheduledTasks(): ThinkScheduledTasks {
@@ -795,12 +802,25 @@ export abstract class ThinkSessionAgent<
 
   // --- events ------------------------------------------------------------------
 
+  /**
+   * Push now, with the queued push as the retry. A queued job waits behind
+   * the turn on the same job loop, and a turn's words and questions are for
+   * the person while it runs. Keyed by this session: a facet's jobs are rows
+   * of its root's table, where one id is one row whoever queued it.
+   */
   async #queuePush(): Promise<void> {
     await this.queue(
       "pushHarnessEvents",
       {},
-      { id: "harness-events", retry: DELIVERY_RETRY }
+      { id: `harness-events:${this.name}`, retry: DELIVERY_RETRY }
     );
+    this.#pushes = this.#pushes
+      .then(() => this.pushHarnessEvents())
+      .catch((err: unknown) =>
+        console.warn("[session] events not pushed, left to the queue", {
+          err: String(err)
+        })
+      );
   }
 
   /**
