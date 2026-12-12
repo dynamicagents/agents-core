@@ -79,7 +79,7 @@ const NO_VENDOR_KEY = "unused";
  * hands to `classifyChatError`, whose answer here covers context overflow alone.
  * So the turn ends, its step job fails, and the work carries on through the
  * workflow's retry of that step rather than through a continuation that keeps
- * the partial answer. {@link file://../agent/agent.ts StepAgent.classifyChatError}
+ * the partial answer. {@link file://../agent/session.ts ThinkSessionAgent.classifyChatError}
  * is where that is stated and where a consumer widens it.
  *
  * So a bare `"openai/..."` string returned from `getModel()` is not the model

@@ -23,8 +23,8 @@ import { readRunSummary } from "../agent/outcome.js";
 
 /**
  * A sub-agent: its own Durable Object facet with its own messages, recovery and
- * resumable stream, dispatched by a `StepAgent` through `runAgentTool`. Nothing
- * here knows about A2A — the task is the parent's.
+ * resumable stream, dispatched by a session (`ThinkSessionAgent`) through
+ * `runAgentTool`. Nothing here knows about A2A: the task is the parent's.
  */
 
 /** What a dispatch carries to the child. Strings and JSON: it crosses RPC. */
@@ -73,7 +73,7 @@ export abstract class SubAgent<
   static spec: SubAgentSpec<never, never>;
 
   override maxSteps = Infinity;
-  /** Why only the work budget is lifted: see `../agent/agent.ts`. */
+  /** Why only the work budget is lifted: see `../agent/session.ts`. */
   override chatRecovery = { maxRecoveryWork: Infinity };
   override contextOverflow = { reactive: true };
   /** A turn's reasoning is not stored — see `../agent/history.ts`. */
@@ -108,7 +108,7 @@ export abstract class SubAgent<
     await super.onStart();
   }
 
-  /** Context overflow and nothing else: {@link file://../agent/agent.ts StepAgent} says why, and what it costs. */
+  /** Context overflow and nothing else: {@link file://../agent/session.ts ThinkSessionAgent} says why, and what it costs. */
   override classifyChatError(error: unknown) {
     return defaultContextOverflowClassifier(error);
   }
@@ -154,7 +154,7 @@ export abstract class SubAgent<
    * {@link file://../artifacts/store.ts ArtifactStore.open}).
    *
    * A run's own object is keyed by its run id rather than by its caller, so
-   * unlike `StepAgent.callerKey` this is read off the turn and throws outside
+   * unlike a session's `callerKey` this is read off the turn and throws outside
    * one: there is no caller to answer between turns, and answering some other
    * run's would be worse than failing.
    */
