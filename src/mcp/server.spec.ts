@@ -1,0 +1,229 @@
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { env } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import {
+  Client,
+  StreamableHTTPClientTransport
+} from "@modelcontextprotocol/client";
+import type { HitlRequestData } from "@dynamicagents/g2a-protocol";
+import {
+  createAgentHarness,
+  type CapturedCallback
+} from "../testing/harness.js";
+import { ASKED } from "../agent/tools.js";
+import { mcpClient } from "./client.js";
+import { createToolServer, type ToolScope } from "./server.js";
+import worker, {
+  FAKE_TENANT,
+  SUBSCRIPTION_TENANT,
+  TEST_SOUL,
+  THINK_TENANT,
+  fakeSessionName,
+  type TestEnv
+} from "../../test/worker.js";
+
+/**
+ * Core's tools served to a CLI harness, called the way a CLI calls them: an MCP
+ * client whose `fetch` is the server's, with the scope the intercept would
+ * have read from its own routing.
+ */
+
+const testEnv = env as unknown as TestEnv;
+const ENDPOINT = "https://tools.test/mcp";
+const server = createToolServer();
+
+const BINDING: Record<string, string> = {
+  [THINK_TENANT]: "TEST_AGENT",
+  [SUBSCRIPTION_TENANT]: "SUBSCRIPTION_AGENT",
+  [FAKE_TENANT]: "FAKE_AGENT"
+};
+
+function into(scope: ToolScope): typeof fetch {
+  return (input, init) =>
+    server.fetch(new Request(input, init), testEnv, scope);
+}
+
+/** A conversation on `tenant`, with one finished message so it is known. */
+async function conversation(tenant: string, first = "echo:hi") {
+  const harness = createAgentHarness({
+    worker,
+    env: testEnv,
+    tenant,
+    identity: {
+      key: `tools:${crypto.randomUUID()}`,
+      name: "Spec Caller",
+      kind: "custom"
+    }
+  });
+  const contextId = crypto.randomUUID();
+  const scope: ToolScope = {
+    agent: { binding: BINDING[tenant]!, name: harness.callerScope },
+    contextId
+  };
+  return { harness, contextId, scope, first };
+}
+
+async function connected(scope: ToolScope): Promise<Client> {
+  const client = new Client({ name: "spec", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(ENDPOINT), {
+      fetch: into(scope)
+    })
+  );
+  return client;
+}
+
+const initialize = () =>
+  new Request(ENDPOINT, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream"
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "spec", version: "1.0.0" }
+      }
+    })
+  });
+
+async function refusal(scope: unknown): Promise<[number, string]> {
+  const res = await server.fetch(initialize(), testEnv, scope as ToolScope);
+  const body = await res.json<{ error?: { message: string } }>();
+  return [res.status, body.error?.message ?? ""];
+}
+
+function questionIn(callback: CapturedCallback): HitlRequestData | null {
+  const body = callback.body as {
+    task?: { status?: { message?: { parts?: { data?: unknown }[] } } };
+  };
+  for (const part of body.task?.status?.message?.parts ?? []) {
+    const data = part.data as HitlRequestData | undefined;
+    if (data?.requestId) return data;
+  }
+  return null;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the tool server", () => {
+  it("refuses a call whose conversation it cannot name", async () => {
+    expect(await refusal(undefined)).toEqual([
+      403,
+      expect.stringMatching(/names its agent and conversation/)
+    ]);
+    expect(
+      await refusal({
+        agent: { binding: "NOT_BOUND", name: "x" },
+        contextId: "c"
+      })
+    ).toEqual([403, expect.stringMatching(/is not bound/)]);
+    expect(
+      await refusal({
+        agent: { binding: "TEST_AGENT", name: `tools:${crypto.randomUUID()}` },
+        contextId: crypto.randomUUID()
+      })
+    ).toEqual([403, "no such conversation runs on that agent"]);
+  });
+
+  it("offers the subscription tools only to an agent on subscriptions", async () => {
+    const names: Record<string, string[]> = {};
+    for (const tenant of [THINK_TENANT, SUBSCRIPTION_TENANT]) {
+      const { harness, contextId, scope, first } = await conversation(tenant);
+      using _ = harness.interceptGate();
+      const task = await harness.send(first, { contextId });
+      await harness.waitForTerminal(task.id);
+      const client = await connected(scope);
+      names[tenant] = (await client.listTools()).tools.map((t) => t.name);
+      await client.close();
+    }
+    expect(names[THINK_TENANT]).toEqual(
+      expect.arrayContaining(["ask_user", "definition_read"])
+    );
+    expect(names[THINK_TENANT]).not.toContain("auth_list");
+    expect(names[SUBSCRIPTION_TENANT]).toEqual(
+      expect.arrayContaining([
+        "ask_user",
+        "definition_read",
+        "auth_list",
+        "auth_logout"
+      ])
+    );
+  });
+
+  it("reads the Definition through core's own client", async () => {
+    const { harness, contextId, scope, first } =
+      await conversation(THINK_TENANT);
+    using _ = harness.interceptGate();
+    const task = await harness.send(first, { contextId });
+    await harness.waitForTerminal(task.id);
+
+    vi.stubGlobal("fetch", into(scope));
+    const call = mcpClient({ url: ENDPOINT, keyedOn: {}, token: () => "" });
+    expect(await call("definition_read", {})).toEqual({
+      ok: true,
+      data: { soul: TEST_SOUL, skills: [], mcpServers: [] }
+    });
+    expect(await call("definition_set_soul", { soul: " " })).toEqual({
+      ok: false,
+      message: expect.any(String)
+    });
+  });
+
+  it("asks the person from the busy run, and refuses with the reason when none is busy", async () => {
+    const { harness, contextId, scope } = await conversation(FAKE_TENANT);
+    using _ = harness.interceptGate();
+    const ask = { questions: [{ question: "Which colour?" }] };
+
+    const done = await harness.send("plain", { contextId });
+    await harness.waitForTerminal(done.id);
+    const client = await connected(scope);
+    expect(await client.callTool({ name: "ask_user", arguments: ask })).toEqual(
+      {
+        content: [
+          { type: "text", text: expect.stringMatching(/no run is in progress/) }
+        ],
+        isError: true
+      }
+    );
+
+    const held = await harness.send("hold:a", { contextId });
+    let answer: unknown;
+    for (let i = 0; i < 600; i++) {
+      answer = await client.callTool({ name: "ask_user", arguments: ask });
+      if (!(answer as { isError?: boolean }).isError) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(answer).toEqual({ content: [{ type: "text", text: ASKED }] });
+    await client.close();
+
+    let request: HitlRequestData | null = null;
+    for (let i = 0; i < 600 && !request; i++) {
+      const callback = harness.callbacks.find(
+        (c) => c.taskId === held.id && questionIn(c)
+      );
+      request = callback ? questionIn(callback) : null;
+      if (!request) await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(request?.questions?.[0]).toEqual(
+      expect.objectContaining({ prompt: "Which colour?" })
+    );
+    await harness.answer(held.id, request!.requestId, {
+      q1: { text: "blue" }
+    });
+    await (
+      await getAgentByName(
+        testEnv.FAKE_SESSION,
+        fakeSessionName(scope.agent.name, contextId)
+      )
+    ).release("a");
+    expect((await harness.waitForTerminal(held.id)).text).toMatch(/blue/);
+  });
+});
