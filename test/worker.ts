@@ -1327,6 +1327,8 @@ export class FakeSession extends Agent<TestEnv> {
     this.sql`CREATE TABLE IF NOT EXISTS fake_meta (
       k TEXT PRIMARY KEY, v TEXT NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS fake_drops (seq INTEGER PRIMARY KEY)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_refused (
+      operation_id TEXT PRIMARY KEY)`;
   }
 
   async submit(input: HarnessInput, options: SubmitOptions): Promise<Receipt> {
@@ -1334,7 +1336,8 @@ export class FakeSession extends Agent<TestEnv> {
     const { operationId } = options;
     const receipt = { operationId, session: this.name };
     const seen = this.sql`
-      SELECT 1 FROM fake_ops WHERE operation_id = ${operationId}`;
+      SELECT 1 FROM fake_ops WHERE operation_id = ${operationId}
+      UNION SELECT 1 FROM fake_refused WHERE operation_id = ${operationId}`;
     if (seen.length > 0) return { ...receipt, accepted: false };
     const text = input.parts.map((p) => p.text).join("");
     this.ctx.storage.transactionSync(() => {
@@ -1379,6 +1382,9 @@ export class FakeSession extends Agent<TestEnv> {
             SELECT run_id FROM fake_ops
             WHERE operation_id = ${operationId}`[0]?.run_id ?? null)
         : this.#running();
+      if (operationId && runId === null) {
+        this.sql`INSERT OR IGNORE INTO fake_refused VALUES (${operationId})`;
+      }
       if (runId === null || runId !== this.#running()) return;
       this.#end(runId, { status: "unanswered", reason: RUN_ABORTED });
     });

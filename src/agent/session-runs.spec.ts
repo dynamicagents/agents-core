@@ -50,59 +50,58 @@ function bodies(runs: SessionRuns) {
 describe("an input", () => {
   it("is accepted once: an idle session starts a run with it, a busy one takes it into the inbox", async () => {
     await withRuns((runs) => {
-      const runId = accept(runs, "a");
-      expect(runId).toBe("run:1");
+      const run1 = accept(runs, "a")!;
+      expect(run1).toMatch(/^run:/);
       expect(accept(runs, "a")).toBeNull();
-      expect(runs.isRunning("run:1")).toBe(true);
-      expect(accept(runs, "b")).toBe("run:1");
-      expect(runs.hasQueued("run:1")).toBe(true);
+      expect(runs.isRunning(run1)).toBe(true);
+      expect(accept(runs, "b")).toBe(run1);
+      expect(runs.hasQueued(run1)).toBe(true);
     });
   });
 
   it("is taken in by the next turn in arrival order, and by no other turn", async () => {
     await withRuns((runs) => {
-      accept(runs, "a");
-      expect(runs.takeTurn("run:1")?.ops.map((o) => o.operationId)).toEqual([
-        "a"
-      ]);
+      const run1 = accept(runs, "a")!;
+      expect(runs.takeTurn(run1)?.ops.map((o) => o.operationId)).toEqual(["a"]);
       // One turn at a time.
       accept(runs, "b");
       accept(runs, "c");
-      expect(runs.takeTurn("run:1")).toBeNull();
-      expect(runs.endTurn("run:1", 1, "first")).toBe("next");
-      const second = runs.takeTurn("run:1");
+      expect(runs.takeTurn(run1)).toBeNull();
+      expect(runs.endTurn(run1, 1, "first")).toBe("next");
+      const second = runs.takeTurn(run1);
       expect(second?.turn).toBe(2);
       expect(second?.ops.map((o) => o.operationId)).toEqual(["b", "c"]);
       // A turn submitted again is the same turn.
-      expect(runs.turnOps("run:1", 2).map((o) => o.operationId)).toEqual([
+      expect(runs.turnOps(run1, 2).map((o) => o.operationId)).toEqual([
         "b",
         "c"
       ]);
-      expect(runs.hasQueued("run:1")).toBe(false);
+      expect(runs.hasQueued(run1)).toBe(false);
       expect(bodies(runs)).toEqual([
-        { type: "run-start", runId: "run:1", operations: ["a"] },
-        { type: "fold", runId: "run:1", operationId: "b" },
-        { type: "fold", runId: "run:1", operationId: "c" }
+        { type: "run-start", runId: run1, operations: ["a"] },
+        { type: "fold", runId: run1, operationId: "b" },
+        { type: "fold", runId: run1, operationId: "c" }
       ]);
     });
   });
 
   it("waits for the next run while this one is ending, and is withdrawn if that run is stopped", async () => {
     await withRuns((runs) => {
-      accept(runs, "a");
-      runs.takeTurn("run:1");
-      runs.beginEnd("run:1", { status: "unanswered", reason: RUN_ABORTED });
-      expect(accept(runs, "b")).toBe("run:2");
-      expect(accept(runs, "c")).toBe("run:2");
-      expect(runs.run("run:2")?.state).toBe("queued");
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.beginEnd(run1, { status: "unanswered", reason: RUN_ABORTED });
+      const run2 = accept(runs, "b")!;
+      expect(run2).not.toBe(run1);
+      expect(accept(runs, "c")).toBe(run2);
+      expect(runs.run(run2)?.state).toBe("queued");
       // Nothing starts beside a run still stopping.
       expect(runs.startQueued()).toBeNull();
 
-      runs.beginEnd("run:2", { status: "unanswered", reason: RUN_ABORTED });
-      expect(runs.run("run:2")?.state).toBe("ended");
+      runs.beginEnd(run2, { status: "unanswered", reason: RUN_ABORTED });
+      expect(runs.run(run2)?.state).toBe("ended");
       expect(bodies(runs).at(-1)).toEqual({
         type: "run-end",
-        runId: "run:2",
+        runId: run2,
         operations: [],
         withdrawn: ["b", "c"],
         outcome: { status: "unanswered", reason: RUN_ABORTED }
@@ -111,22 +110,65 @@ describe("an input", () => {
   });
 });
 
+describe("an operation aborted before it arrives", () => {
+  it("is refused when it does, and one already received is the abort's to stop", async () => {
+    await withRuns((runs) => {
+      runs.refuse("late");
+      expect(accept(runs, "late")).toBeNull();
+      expect(runs.busy()).toBeNull();
+      expect(runs.events(0, 100)).toEqual([]);
+
+      const run1 = accept(runs, "a")!;
+      runs.refuse("a");
+      expect(runs.op("a")?.runId).toBe(run1);
+      expect(runs.isRunning(run1)).toBe(true);
+    });
+  });
+});
+
 describe("a run", () => {
+  it("is stalled while input waits and no turn is open, until a turn takes it", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      expect(runs.stalled()).toEqual([run1]);
+      runs.takeTurn(run1);
+      accept(runs, "b");
+      expect(runs.stalled()).toEqual([]);
+      expect(runs.endTurn(run1, 1, "first")).toBe("next");
+      // Cut here, the next turn is owed and nothing else would take it.
+      expect(runs.stalled()).toEqual([run1]);
+      runs.takeTurn(run1);
+      expect(runs.stalled()).toEqual([]);
+    });
+  });
+
+  it("is named afresh after the sweep, never by a swept run's id", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      expect(runs.endTurn(run1, 1, "done")).toBe("done");
+      runs.markSent(runs.unsent(100).map((o) => o.event.seq));
+      runs.sweep(Date.now() + TASK_RETENTION_MS);
+      expect(runs.run(run1)).toBeNull();
+      expect(accept(runs, "b")).not.toBe(run1);
+    });
+  });
+
   it("ends done only on a turn that leaves no input and no detached run", async () => {
     await withRuns((runs) => {
-      accept(runs, "a");
-      runs.takeTurn("run:1");
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
       runs.addWork({
         workId: "detached:w1",
-        runId: "run:1",
+        runId: run1,
         taskId: "a",
         kind: "detached",
         name: "C"
       });
-      expect(runs.endTurn("run:1", 1, "started it")).toBe("wait");
+      expect(runs.endTurn(run1, 1, "started it")).toBe("wait");
       // A status heard twice changes nothing.
-      expect(runs.endTurn("run:1", 1, "started it")).toBeNull();
-      expect(runs.isRunning("run:1")).toBe(true);
+      expect(runs.endTurn(run1, 1, "started it")).toBeNull();
+      expect(runs.isRunning(run1)).toBe(true);
 
       expect(
         runs.landResult("detached:w1", { id: "finish:w1", text: "result" })
@@ -135,16 +177,16 @@ describe("a run", () => {
         runs.landResult("detached:w1", { id: "finish:w1", text: "result" })
       ).toBe(false);
       expect(runs.op("finish:w1")?.metadata).toEqual({ taskId: "a" });
-      const turn = runs.takeTurn("run:1");
+      const turn = runs.takeTurn(run1);
       expect(turn?.ops.map((o) => o.internal)).toEqual([true]);
-      expect(runs.endTurn("run:1", 2, "all done")).toBe("done");
-      expect(runs.run("run:1")?.state).toBe("ended");
+      expect(runs.endTurn(run1, 2, "all done")).toBe("done");
+      expect(runs.run(run1)?.state).toBe("ended");
       // A detached result is the run's own: never reported as an input.
       expect(bodies(runs)).toEqual([
-        { type: "run-start", runId: "run:1", operations: ["a"] },
+        { type: "run-start", runId: run1, operations: ["a"] },
         {
           type: "run-end",
-          runId: "run:1",
+          runId: run1,
           operations: ["a"],
           withdrawn: [],
           outcome: { status: "done", text: "all done" }
@@ -156,20 +198,20 @@ describe("a run", () => {
 
   it("stops once, and ends only when its work has stopped", async () => {
     await withRuns((runs) => {
-      accept(runs, "a");
-      runs.takeTurn("run:1");
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
       expect(
-        runs.beginEnd("run:1", { status: "unanswered", reason: RUN_ABORTED })
+        runs.beginEnd(run1, { status: "unanswered", reason: RUN_ABORTED })
       ).toBe(true);
       expect(
-        runs.beginEnd("run:1", { status: "unanswered", reason: "later" })
+        runs.beginEnd(run1, { status: "unanswered", reason: "later" })
       ).toBe(false);
-      expect(runs.ending()).toEqual(["run:1"]);
-      expect(runs.isRunning("run:1")).toBe(false);
+      expect(runs.ending()).toEqual([run1]);
+      expect(runs.isRunning(run1)).toBe(false);
       // A result landing on a run that is stopping is not taken in.
       runs.addWork({
         workId: "detached:w1",
-        runId: "run:1",
+        runId: run1,
         taskId: "a",
         kind: "detached",
         name: "C"
@@ -179,11 +221,11 @@ describe("a run", () => {
       ).toBe(false);
       expect(bodies(runs).map((e) => e.type)).toEqual(["run-start"]);
 
-      expect(runs.finishEnd("run:1")).toBe(true);
-      expect(runs.finishEnd("run:1")).toBe(false);
+      expect(runs.finishEnd(run1)).toBe(true);
+      expect(runs.finishEnd(run1)).toBe(false);
       expect(bodies(runs).at(-1)).toEqual({
         type: "run-end",
-        runId: "run:1",
+        runId: run1,
         operations: ["a"],
         withdrawn: [],
         outcome: { status: "unanswered", reason: RUN_ABORTED }
@@ -195,36 +237,38 @@ describe("a run", () => {
 describe("events", () => {
   it("are numbered from 1 without gaps, an ask recorded once, and each sent once", async () => {
     await withRuns((runs) => {
-      accept(runs, "a");
-      runs.takeTurn("run:1");
-      runs.text("run:1", "working on it");
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.text(run1, "working on it");
       const ask = { questions: [{ question: "Which one?" }] };
-      expect(runs.ask("run:1", "call-1", ask)).toBe(true);
-      expect(runs.ask("run:1", "call-1", ask)).toBe(false);
+      expect(runs.ask(run1, "call-1", ask)).toBe(true);
+      expect(runs.ask(run1, "call-1", ask)).toBe(false);
       expect(runs.asked("call-1")).toBe(true);
       expect(runs.asked("call-2")).toBe(false);
+      // The ask replayed spends no number.
+      runs.text(run1, "still on it");
 
       const events: HarnessEvent[] = runs.events(0, 100);
-      expect(events.map((e) => e.seq)).toEqual([1, 2, 3]);
+      expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
       expect(runs.events(1, 1).map((e) => e.seq)).toEqual([2]);
-      expect(runs.unsent(100).map((o) => o.event.seq)).toEqual([1, 2, 3]);
+      expect(runs.unsent(100).map((o) => o.event.seq)).toEqual([1, 2, 3, 4]);
       expect(runs.unsent(100)[0]?.reportTo).toEqual(REPORT_TO);
       runs.markSent([1, 2]);
-      expect(runs.unsent(100).map((o) => o.event.seq)).toEqual([3]);
+      expect(runs.unsent(100).map((o) => o.event.seq)).toEqual([3, 4]);
     });
   });
 
   it("are swept once sent and past the window, with ended runs", async () => {
     await withRuns((runs) => {
-      accept(runs, "a");
-      runs.takeTurn("run:1");
-      runs.endTurn("run:1", 1, "done");
-      accept(runs, "b");
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.endTurn(run1, 1, "done");
+      const run2 = accept(runs, "b")!;
       runs.markSent([1]);
       runs.sweep(Date.now() + TASK_RETENTION_MS);
-      expect(runs.run("run:1")).toBeNull();
+      expect(runs.run(run1)).toBeNull();
       expect(runs.op("a")).toBeNull();
-      expect(runs.run("run:2")?.state).toBe("running");
+      expect(runs.run(run2)?.state).toBe("running");
       // The run's end is not sent yet, so it stays.
       expect(runs.events(0, 100).map((e) => e.type)).toEqual(["run-end"]);
     });

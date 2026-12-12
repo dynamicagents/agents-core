@@ -133,7 +133,6 @@ export class SessionRuns {
     if (this.#ensured) return;
     this.sql`CREATE TABLE IF NOT EXISTS da_harness_runs (
       run_id TEXT PRIMARY KEY,
-      n INTEGER NOT NULL UNIQUE,
       state TEXT NOT NULL,
       turns INTEGER NOT NULL DEFAULT 0,
       turn_open INTEGER NOT NULL DEFAULT 0,
@@ -177,6 +176,11 @@ export class SessionRuns {
     )`;
     this.sql`CREATE INDEX IF NOT EXISTS da_harness_work_run
       ON da_harness_work (run_id, open)`;
+    // Aborted before they arrived: an abort can overtake its submit.
+    this.sql`CREATE TABLE IF NOT EXISTS da_harness_refused (
+      operation_id TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL
+    )`;
     this.#ensured = true;
   }
 
@@ -213,6 +217,21 @@ export class SessionRuns {
     }));
   }
 
+  /**
+   * Running runs with no turn open and input waiting: a turn ended, or a
+   * result landed, and the next turn was never taken. What a start advances.
+   */
+  stalled(): string[] {
+    this.#ensure();
+    return this.sql<{ run_id: string }>`
+      SELECT r.run_id FROM da_harness_runs r
+      WHERE r.state = 'running' AND r.turn_open = 0
+        AND EXISTS (SELECT 1 FROM da_harness_ops o
+                    WHERE o.run_id = r.run_id AND o.state = 'queued')`.map(
+      (r) => r.run_id
+    );
+  }
+
   /** Runs whose work is still being stopped. */
   ending(): string[] {
     this.#ensure();
@@ -235,7 +254,9 @@ export class SessionRuns {
   }): string | null {
     this.#ensure();
     return this.transaction(() => {
-      if (this.op(input.operationId)) return null;
+      if (this.op(input.operationId) || this.#refused(input.operationId)) {
+        return null;
+      }
       const busy = this.busy();
       let runId: string;
       if (!busy) {
@@ -253,15 +274,36 @@ export class SessionRuns {
     });
   }
 
+  /**
+   * Refuse an operation not received yet, so the submit an abort overtook is
+   * not accepted when it lands. One already received is the abort's to stop.
+   */
+  refuse(operationId: string): void {
+    this.#ensure();
+    this.transaction(() => {
+      if (this.op(operationId)) return;
+      this.sql`INSERT OR IGNORE INTO da_harness_refused
+        VALUES (${operationId}, ${Date.now()})`;
+    });
+  }
+
+  #refused(operationId: string): boolean {
+    return (
+      this.sql`SELECT 1 FROM da_harness_refused
+        WHERE operation_id = ${operationId}`.length > 0
+    );
+  }
+
+  /**
+   * A new run. Its id is random, not its order: the sweep deletes ended runs,
+   * and a reused id would name an old run's events and its turns' submission
+   * keys.
+   */
   #newRun(state: RunState, reportTo: HarnessAddress): string {
-    const n =
-      (this.sql<{ n: number | null }>`
-        SELECT MAX(n) AS n FROM da_harness_runs`[0]?.n ?? 0) + 1;
-    const runId = `run:${n}`;
+    const runId = `run:${crypto.randomUUID()}`;
     this.sql`INSERT INTO da_harness_runs
-      (run_id, n, state, report_to_json, created_at)
-      VALUES (${runId}, ${n}, ${state}, ${JSON.stringify(reportTo)},
-              ${Date.now()})`;
+      (run_id, state, report_to_json, created_at)
+      VALUES (${runId}, ${state}, ${JSON.stringify(reportTo)}, ${Date.now()})`;
     return runId;
   }
 
@@ -588,9 +630,19 @@ export class SessionRuns {
 
   // --- events ----------------------------------------------------------------
 
+  /**
+   * Record an event, once per `key`. The key is looked up first: an ignored
+   * insert would still spend an AUTOINCREMENT number, a gap in the sequence.
+   */
   #event(run: SessionRun, body: EventBody, key?: string): number | null {
+    if (
+      key !== undefined &&
+      this.sql`SELECT 1 FROM da_harness_events WHERE key = ${key}`.length > 0
+    ) {
+      return null;
+    }
     const rows = this.sql<{ seq: number }>`
-      INSERT OR IGNORE INTO da_harness_events
+      INSERT INTO da_harness_events
         (run_id, key, event_json, report_to_json, created_at)
       VALUES (${run.runId}, ${key ?? null}, ${JSON.stringify(body)},
               ${JSON.stringify(run.reportTo)}, ${Date.now()})
@@ -693,6 +745,7 @@ export class SessionRuns {
         AND run_id NOT IN (SELECT run_id FROM da_harness_runs)`;
     this.sql`DELETE FROM da_harness_events
       WHERE sent = 1 AND created_at < ${before}`;
+    this.sql`DELETE FROM da_harness_refused WHERE created_at < ${before}`;
   }
 }
 

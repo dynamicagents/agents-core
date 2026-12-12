@@ -209,18 +209,19 @@ describe("a run's work", () => {
 const text = (t: string) => ({ parts: [{ type: "text" as const, text: t }] });
 
 /**
- * Read the session's events until one ends a run, then send them, so no push
- * is still queued when the pool closes.
+ * Read the session's events until `runs` runs have ended, then send them, so
+ * no push is still queued when the pool closes.
  */
 async function ranToEnd(
-  stub: DurableObjectStub<TestSession>
+  stub: DurableObjectStub<TestSession>,
+  runs = 1
 ): Promise<HarnessEvent[]> {
   const deadline = Date.now() + 30_000;
   for (;;) {
     const events = await runInDurableObject(stub, (instance: TestSession) =>
       instance.events({ after: 0 })
     );
-    if (events.some((e) => e.type === "run-end")) {
+    if (events.filter((e) => e.type === "run-end").length >= runs) {
       await runInDurableObject(stub, (instance: TestSession) =>
         instance.pushHarnessEvents()
       );
@@ -282,6 +283,89 @@ describe("an input", () => {
       expect.objectContaining({
         type: "run-end",
         operations: ["op-1", "op-2"],
+        outcome: { status: "done", text: "two" }
+      })
+    );
+  });
+});
+
+describe("an operation aborted before its submit lands", () => {
+  it("is refused, and starts nothing", async () => {
+    await runInDurableObject(session(), async (instance: TestSession) => {
+      await instance.abort("op-1");
+      const receipt = await instance.submit(text("echo:late"), {
+        operationId: "op-1",
+        reportTo: REPORT_TO
+      });
+      expect(receipt.accepted).toBe(false);
+      expect(instance.runs.busy()).toBeNull();
+      expect(await instance.events({ after: 0 })).toEqual([]);
+    });
+  });
+});
+
+describe("a session cut before a run's next turn", () => {
+  /**
+   * Evict the object, and answer a fresh stub: an abort breaks the one it was
+   * made through. The RPC that wakes it again runs its sweep.
+   */
+  async function evict(
+    stub: DurableObjectStub<TestSession>
+  ): Promise<DurableObjectStub<TestSession>> {
+    await runInDurableObject(stub, (_instance, state) => {
+      state.abort("cut");
+    }).catch(() => {});
+    const ns = testEnv.TEST_SESSION;
+    const fresh = ns.get(stub.id);
+    await fresh.events({ after: 0 });
+    return fresh;
+  }
+
+  it("takes the turn a running run's waiting input is owed", async () => {
+    const stub = session();
+    // Accepted, and cut before its turn was taken.
+    await runInDurableObject(stub, (instance: TestSession) => {
+      instance.runs.accept({
+        operationId: "op-1",
+        text: "echo:one",
+        metadata: {},
+        reportTo: REPORT_TO
+      });
+    });
+    const woken = await evict(stub);
+
+    expect((await ranToEnd(woken)).at(-1)).toEqual(
+      expect.objectContaining({
+        type: "run-end",
+        operations: ["op-1"],
+        outcome: { status: "done", text: "one" }
+      })
+    );
+  });
+
+  it("starts the run queued behind one that has since ended", async () => {
+    const stub = session();
+    await runInDurableObject(stub, (instance: TestSession) => {
+      const first = started(instance);
+      instance.runs.beginEnd(first, {
+        status: "unanswered",
+        reason: RUN_ABORTED
+      });
+      instance.runs.accept({
+        operationId: "op-2",
+        text: "echo:two",
+        metadata: {},
+        reportTo: REPORT_TO
+      });
+      // Its end written, and cut before the queued run was started.
+      instance.runs.finishEnd(first);
+    });
+    const woken = await evict(stub);
+
+    expect((await ranToEnd(woken, 2)).at(-1)).toEqual(
+      expect.objectContaining({
+        type: "run-end",
+        operations: ["op-2"],
         outcome: { status: "done", text: "two" }
       })
     );

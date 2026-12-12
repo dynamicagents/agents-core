@@ -46,7 +46,7 @@ export interface Receipt {
   operationId: string;
   /** The session's own name. */
   session: string;
-  /** `false` for an operation id already accepted. */
+  /** `false` for an operation id already accepted, or aborted before it came. */
   accepted: boolean;
 }
 
@@ -114,7 +114,8 @@ export interface HarnessSession {
   /**
    * Stop the run holding `operationId`, or the running one when none is named.
    * Ends it `unanswered` with {@link RUN_ABORTED}, keeping the session and what
-   * it did. An operation whose run already ended stops nothing.
+   * it did. An operation whose run already ended stops nothing, and one not
+   * received yet is refused when it arrives: an abort can overtake its submit.
    */
   abort(operationId?: string): Promise<void>;
   /** The events after `after`, oldest first. */

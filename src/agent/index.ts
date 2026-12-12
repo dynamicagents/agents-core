@@ -1,16 +1,19 @@
 /**
- * `@dynamicagents/agents-core/agent` — the step agent.
+ * `@dynamicagents/agents-core/agent` — the step agent and core's `think`
+ * harness.
  *
- * {@link StepAgent} is the per-caller agent a project subclasses: a Think agent
- * that runs the jobs a task workflow (`/workflow`) starts, and reports each to
- * it. Everything a turn does is Think's; what is here is the part Think does
- * not have — the job, its guarded ledger, its reports, and a job that outlives
- * its turn. It speaks no A2A: the task is its host's (`/task`). The ledger and
- * the turn reader are internal: a subclass answers hooks, it does not write job
+ * {@link StepAgent} is the per-caller agent a project subclasses: it runs the
+ * jobs a task workflow (`/workflow`) starts, hands each job's input to the
+ * harness session of the job's A2A context, and reports what that session's
+ * runs did. {@link ThinkSessionAgent} is the session core ships: a Think agent,
+ * a facet of the step agent, that a project subclasses with its model, tools
+ * and context. Neither speaks A2A: the task is its host's (`/task`). The
+ * ledgers are internal: a subclass answers hooks, it does not write their
  * state.
  */
 
-export { StepAgent } from "./agent.js";
+export { StepAgent, type SessionClass } from "./agent.js";
+export { ThinkSessionAgent, type SessionTurnMetadata } from "./session.js";
 
 export {
   ASK_USER_TOOL_NAME,

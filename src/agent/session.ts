@@ -241,7 +241,25 @@ export abstract class ThinkSessionAgent<
       );
     }
     for (const runId of this.runs.ending()) await this.#queueStop(runId);
+    // A run left with input and no turn, and one queued behind a run that
+    // has since ended: each was owed its next turn when the object was cut.
+    for (const runId of this.runs.stalled()) await this.#queueAdvance(runId);
+    const queued = this.runs.startQueued();
+    if (queued) await this.#queueAdvance(queued);
     if (this.runs.unsent(1).length > 0) await this.#queuePush();
+  }
+
+  async #queueAdvance(runId: string): Promise<void> {
+    await this.queue(
+      "advanceRun",
+      { runId },
+      { id: `advance:${runId}`, retry: DELIVERY_RETRY }
+    );
+  }
+
+  /** Take a running run's next turn, if it owes one. Safe to repeat. */
+  async advanceRun(payload: { runId: string }): Promise<void> {
+    await this.#advance(payload.runId);
   }
 
   /**
@@ -532,9 +550,11 @@ export abstract class ThinkSessionAgent<
   /**
    * Stop the run holding `operationId`, or the busy one. The run's turn is
    * canceled and its detached runs are stopped, keeping what they did; the
-   * transcript and the session stay. Safe to repeat.
+   * transcript and the session stay. An operation not received yet is refused
+   * when it lands. Safe to repeat.
    */
   async abort(operationId?: string): Promise<void> {
+    if (operationId !== undefined) this.runs.refuse(operationId);
     const runId =
       operationId === undefined
         ? this.runs.busy()?.runId
