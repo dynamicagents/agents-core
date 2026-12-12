@@ -131,10 +131,11 @@ confirming it emits: a subpath that resolves to a missing file is invisible unti
 someone imports it.
 
 **A subpath names a domain a consumer builds with, never a package it is built
-on.** Every agent runs on Think, so a `/think` would distinguish nothing, grow into
-a bucket, and turn an upstream rename into a breaking one here. What a plugin
-exports as data — `SubAgentSpec` — is contract, at the root, so a plugin never
-imports the runtime that hosts it. `/mcp` passes that test the way `/a2a` does:
+on.** Core's `think` harness lives in `/agent`, beside the step agent that drives
+it, so a `/think` would name a package rather than a domain, grow into a bucket, and
+turn an upstream rename into a breaking one here. What a plugin exports as data,
+`SubAgentSpec`, and what it implements, the `Harness` contract, are contract, at the
+root, so a plugin never imports the runtime that hosts it. `/mcp` passes that test the way `/a2a` does:
 a wire protocol, not a library.
 
 **`/mcp` wraps `@modelcontextprotocol/client` and re-exports none of it.** The
@@ -173,17 +174,21 @@ publish train (agents-core → agents-plugins → the apps on them), so one repo
 
 ## The line core does not cross
 
-**Core owns the task around Think. The words a tenant speaks in and the numbers it
-runs to are the tenant's, and core ships no default for either.**
+**Core owns the task around a harness. The words a tenant speaks in and the numbers
+it runs to are the tenant's, and core ships no default for either.**
 
-Think runs the turn — the loop, recovery, compaction, agent tools, actions. Core
-wraps it in a task, split across these roles, each the only owner of its state:
+A harness runs one A2A context's work, against the contract in
+`src/contract/harness.ts`. Core ships Think's: Think runs the turn (the loop,
+recovery, compaction, agent tools, actions), and a plugin may ship a harness of its
+own. Core wraps it in a task, split across these roles, each the only owner of its
+state:
 
-| role                           | where           | owns                                                                                                                                                             |
-| ------------------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| task host (`TaskHost`)         | `src/task/`     | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice            |
-| task workflow (`TaskWorkflow`) | `src/workflow/` | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                |
-| step agent (`StepAgent`)       | `src/agent/`    | a step job: its guarded ledger (`src/agent/step-jobs.ts`), the mapping from a turn's outcome to the job's report, a job that outlives its turn through open work |
+| role                                  | where                  | owns                                                                                                                                                                                                                           |
+| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| task host (`TaskHost`)                | `src/task/`            | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                          |
+| task workflow (`TaskWorkflow`)        | `src/workflow/`        | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                              |
+| step agent (`StepAgent`)              | `src/agent/`           | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now, the host's cancel of a stopped run's tasks |
+| harness session (`ThinkSessionAgent`) | `src/agent/session.ts` | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/agent/session-runs.ts`), work that outlives a turn                                                                                      |
 
 Every one of those is an ordering an agent cannot vary and still be correct: a cancel
 decided by a probe instead of the guarded write's verdict is a canceled task that
@@ -194,7 +199,10 @@ still calls back `completed`.
 - Anything the gate hears, or how a task is accepted, canceled, answered or
   settled → the host.
 - How a pipeline's steps start, wait, ask, retry and report → the workflow.
-- How a job's turns run, settle, delegate and stop → the step agent.
+- How a job's input reaches a session, and a run's events become reports → the
+  step agent.
+- How a session takes input, steers a run, delegates, stops and reports → the
+  harness session.
 - A tenant's steps — which agents, in what order, with what roles → the consumer's
   pipeline, never core.
 
@@ -220,7 +228,7 @@ So when adding to `/task`, `/workflow`, `/agent` or `/subagent`, the test is not
 cancellation ordering cannot. A sentence the model reads always can.
 
 **Build on Think's primitives in a shape Think could absorb.** Where core is ahead of
-Think — a job spanning turns, the A2A edge — it is written on Think's own hooks
+Think (a run spanning turns, a steer, the A2A edge) it is written on Think's own hooks
 (`onSubmissionStatus`, `beforeToolCall`, `runAgentTool`'s `onFinish`, `schedule`,
 `queue`) and on agents' `AgentWorkflow`, rather than around them, and named the way
 Think names things, so the day Think grows the same feature the port is a deletion.
@@ -248,7 +256,7 @@ trade, and of why no provider credential leaves the Worker on either path.
 
 Nothing here classifies a disconnect into Think's bounded recovery, and that is the
 line below rather than an omission: `classifyChatError` covers context overflow, and
-`src/agent/agent.ts` says what every other error costs and how a consumer widens it.
+`src/agent/session.ts` says what every other error costs and how a consumer widens it.
 
 Everything deployment-specific stays out: which AI Gateway, which credential, how to
 classify an error beyond the context-overflow classifier. Those are the agent's.

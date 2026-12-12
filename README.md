@@ -198,32 +198,31 @@ authorization of its own; nothing here reads one.
 > to hold over state already written, moves the affected objects to a Durable Object class
 > the old names were never written to: a new class name and a migration of its own.
 
-### 3. Write your host, your pipeline and your agent
+### 3. Write your host, your agent and its session
 
 A task is a pipeline of steps, and these roles run it, each the only owner of its
 state:
 
-| role              | core's class                 | owns                                                                                                                         |
-| ----------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| **task host**     | `TaskHost` (`/task`)         | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                |
-| **task workflow** | `TaskWorkflow` (`/workflow`) | the sequence of steps and the state between them — one Workflow instance per task, id = task id                              |
-| **step agent**    | `StepAgent` (`/agent`)       | a step job and its conversation: a Think agent that runs the job over as many turns as it needs, and reports to the workflow |
+| role                | core's class                   | owns                                                                                                                                |
+| ------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **task host**       | `TaskHost` (`/task`)           | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                       |
+| **task workflow**   | `TaskWorkflow` (`/workflow`)   | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                      |
+| **step agent**      | `StepAgent` (`/agent`)         | one caller's step jobs: it hands each job's input to the session of the job's A2A context, and reports what that session's runs did |
+| **harness session** | `ThinkSessionAgent` (`/agent`) | one A2A context's conversation: a Think agent, a facet of the step agent, that runs the input it is given and reports each run      |
 
 `SendMessage` reaches the host, which records the task and starts its workflow. Every
-word the gate hears comes from the host; a step agent speaks no A2A. A tenant
-with one agent is a one-step pipeline.
+word the gate hears comes from the host; a step agent speaks no A2A. A tenant with one
+agent binds core's `OneStepWorkflow` and writes no pipeline:
 
 ```ts
 import { TaskHost } from "@dynamicagents/agents-core/task";
-import {
-  TaskWorkflow,
-  type TaskStep
-} from "@dynamicagents/agents-core/workflow";
-import { StepAgent } from "@dynamicagents/agents-core/agent";
+import { StepAgent, ThinkSessionAgent } from "@dynamicagents/agents-core/agent";
 import {
   gatewayLogFields,
   workersAIModel
 } from "@dynamicagents/agents-core/model";
+
+export { OneStepWorkflow } from "@dynamicagents/agents-core/workflow";
 
 export class MyAgentTasks extends TaskHost<Env> {
   protected readonly copy = {
@@ -232,9 +231,90 @@ export class MyAgentTasks extends TaskHost<Env> {
   };
   protected readonly workflowBinding = "MY_AGENT_TASK";
   protected readonly hostBinding = "MyAgentTasks";
+  // The step agent `OneStepWorkflow` runs the task on, and how long a wait for
+  // its job's next event lasts before it pulls: your numbers.
+  protected readonly stepAgentBinding = "MyAgent";
+  protected readonly reconcile = {
+    afterMs: 5 * 60_000,
+    maxMs: 4 * 60 * 60_000
+  };
 }
 
-// How long a wait for a job's next event lasts before it pulls: your numbers.
+export class MyAgent extends StepAgent<Env> {
+  protected harness() {
+    return this.thinkHarness(MySession);
+  }
+}
+
+export class MySession extends ThinkSessionAgent<Env> {
+  protected readonly compactAfterTokens = 100_000;
+  protected readonly keepRecentTokens = 20_000;
+
+  getModel() {
+    return workersAIModel(this.env, {
+      modelId: "@cf/zai-org/glm-5.2",
+      sessionAffinity: this.name,
+      ...gatewayLogFields({ agent: "my-agent", taskId: this.turnTaskId() })
+    });
+  }
+
+  configureContext() {
+    return [soulBlock, ...super.configureContext()];
+  }
+}
+```
+
+**A context is a session.** The step agent runs each A2A `contextId` in a session of
+its own, so a thread's messages share one conversation. A caller's sessions take
+turns: each is a facet of the caller's step agent, and their turns run one at a time
+on its job loop, so while one thread's turn runs, the caller's other threads wait for
+it. Two callers never wait on each other. A gate that sends no `contextId` gets a new
+one per message, and a new session with it.
+
+**A message to a busy session steers it.** A session is busy for a run: from the input
+that woke it until nothing it was given is left unread and no detached sub-agent it
+started is still out. An input that arrives meanwhile is read by the model at its next
+step boundary, and every task whose input the run took ends with the run, on the same
+reply. A message the gate sends onto an open task, rather than as a new one, is an
+input to that task's job in the same way. Stopping one of a run's tasks stops the run,
+and cancels every task in it: the gate is told of each cancel it did not ask for. The
+session and what it said stay, and the next message starts a new run in it.
+
+**A run asks, and goes on.** Core gives the model `ask_user`: every question it needs
+answered in one call, which the host asks the caller. The call returns at once, the
+run goes on, and each answer is an input of its own, steered into the run like any
+other. A job holds as many requests open as it asks. Core also gives it
+`search_history` over the conversation's own full-text index. A choice always takes a
+typed answer too, and an answer that does not fit the questions is refused to the gate
+with why. A question naming an `artifact` is an approval of it: it carries the
+artifact's id and link, the caller answers Approve, Reject or with a typed comment, the
+answer is filed on the artifact, and approving it locks it. Which artifacts a model may
+ask about is `mayAskApproval`'s to say (by default, one this caller opened that is
+still open, since a link is shared by design and holding one is authority to read
+rather than to write), and it is checked when the model calls `ask_user`, so a refusal
+is an error the model reads in the same turn. The answer's own write asks again, so an
+agent widening the gate widens what may be asked and not what may be filed.
+
+A turn runs inside the object's alarm, which the runtime stops after fifteen minutes.
+A turn cut there is continued while its run is open, at the cost of the step in
+flight, so a turn holds only steps that finish within it: work that can run longer
+belongs outside it, in a detached sub-agent. A turn of a run that has ended is not
+recovered, and every tool it calls is refused.
+
+What a job's `role` means, and what a retry should look at, are the agent's to say:
+`formatStepJobInput(job)` on the step agent briefs the model ahead of the input, and
+the session's `turnMetadata()` gives `beforeTurn` the job (`stepJobId`, `role`,
+`attempt`), to shape the tools a role may call.
+
+**A pipeline of more steps** subclasses `TaskWorkflow` and names its own binding in
+`workflowBinding`:
+
+```ts
+import {
+  TaskWorkflow,
+  type TaskStep
+} from "@dynamicagents/agents-core/workflow";
+
 const reconcile = { afterMs: 5 * 60_000, maxMs: 4 * 60 * 60_000 };
 
 export class MyAgentTask extends TaskWorkflow<Env> {
@@ -275,50 +355,28 @@ export class MyAgentTask extends TaskWorkflow<Env> {
       reply: await step.agent("build", {
         agent: "MyAgent",
         input: plan,
-        joins: true,
         reconcile
       })
     };
   }
 }
-
-export class MyAgent extends StepAgent<Env> {
-  protected readonly compactAfterTokens = 100_000;
-  protected readonly keepRecentTokens = 20_000;
-
-  getModel() {
-    return workersAIModel(this.env, {
-      modelId: "@cf/zai-org/glm-5.2",
-      sessionAffinity: this.name,
-      ...gatewayLogFields({ agent: "my-agent", taskId: this.turnTaskId() })
-    });
-  }
-
-  configureContext() {
-    return [soulBlock, ...super.configureContext()];
-  }
-}
 ```
 
-**The pipeline's helpers.** `step.agent(name, { agent, input, role?, key?, joins?,
+**The pipeline's helpers.** `step.agent(name, { agent, input, role?, key?,
 reconcile })` runs a job on a step agent (`agent` is its binding name, and the
-instance is always the caller's) and returns its reply. `joins: true` makes the step
-the task's taker of joined messages: a message the gate sends onto the open
-task, rather than as a new one, becomes the job's next turn, in Think's order. With
-no such step running, a joined message is refused, and the gate starts a task
-with it instead. `step.ask(name, request, { reconcile })` asks the caller questions
-of the pipeline's own, in the g2a form, and returns their answers keyed by question
-id; one nobody answered before the gate gave up on it fails the task. The task
-waits on the person (`input-required`, which stops the gate's clock) only once
-every job and question of the pipeline's running waits on one; a step the pipeline
-runs itself counts as working. `step.say(text)` pushes one progress line. `step.do`
-is Workflows' own. A step whose job reports `failed` runs once more, as
-`<name>:retry` with `attempt: 2`, and takes over the messages that joined the first
-attempt and never ran; the first attempt's questions close, and the retry asks again
-if it needs to. A second failure fails the task, and a step named with that suffix
-is refused. A name used
-twice in one run, as a loop without a `key` uses one, fails the task by name, because
-Workflows would otherwise hand the second the first one's result.
+instance is always the caller's) and returns its reply. `step.ask(name, request, {
+reconcile })` asks the caller questions of the pipeline's own, in the g2a form, and
+returns their answers keyed by question id; one nobody answered before the gate gave
+up on it fails the task. The task waits on the person (`input-required`, which stops
+the gate's clock) only once every job and question of the pipeline's running waits on
+one; a step the pipeline runs itself counts as working. `step.say(text)` pushes one
+progress line. `step.do` is Workflows' own. A step whose job reports `failed` runs
+once more, as `<name>:retry` with `attempt: 2`, and takes over the messages that joined
+the first attempt and never ran; the first attempt's questions close, and the retry
+asks again if it needs to. A second failure fails the task, and a step named with that
+suffix is refused. A name used twice in one run, as a loop without a `key` uses one,
+fails the task by name, because Workflows would otherwise hand the second the first
+one's result.
 
 **Every input travels through the workflow.** A job's reports and the host's inputs
 (answers, joined messages, expiries) arrive as events under the job's one type, each
@@ -331,43 +389,15 @@ ships no numbers for it.
 **Every pipeline declares `run()`,** as the one line above. The agents SDK gives a
 workflow its host and its helpers only on a class that defines `run` itself, and an
 inherited one would get neither, silently. The base constructor refuses a pipeline
-that does not.
+that does not. `OneStepWorkflow` declares its own.
 
-**A job spans turns.** It goes idle the way every Think turn ends, when the model stops
-calling tools; once nothing runs for it and nothing is open, its workflow finishes it,
-and its last words are its reply. On top of that, core gives the model `ask_user`:
-every question the model needs answered in one call, the host asks the caller, and the
-answers are a turn of their own. A job holds as many requests open as it asks, and
-nothing waits behind them: a result, a joined message and each answer get their turn
-in Think's order. Core also gives it `search_history` over the conversation's own
-full-text index. A choice always takes
-a typed answer too, and an answer that does not fit the questions is refused to the
-gate with why. A question naming an `artifact` is an approval of it: it carries
-the artifact's id and link, the caller answers Approve, Reject or with a typed
-comment, the answer is filed on the artifact, and approving it locks it. Which artifacts a
-model may ask about is `mayAskApproval`'s to say — by default, one this caller opened
-that is still open, since a link is shared by design and holding one is authority to
-read rather than to write — and it is checked when the model calls `ask_user`, so a
-refusal is an error the model reads in the same turn. The answer's own write asks
-again, so an agent widening the gate widens what may be asked and not what may be
-filed.
-`check_back` is opt-in: `check_back: this.checkBackTool()` in `getTools()` lets the
-model put a job down and pick it up later, as a scheduled wake rather than a wait
-inside the turn. A turn runs inside the object's alarm, which the runtime stops after
-fifteen minutes. A turn cut there is continued while its job is open, at the cost of
-the step in flight, so a turn holds only steps that finish within it: work that can
-run longer belongs outside it — a detached sub-agent, or a `check_back` wake. A turn
-for a job that has ended — canceled, failed, completed — is not recovered, and every
-tool it calls is refused.
-
-What a job's `role` means, and what a retry should look at, are the agent's to say:
-`formatStepJobInput(job)` briefs the model ahead of the input, and `turnStepJob()` gives
-`beforeTurn` the job, to shape the tools a role may call.
-
-**Wrangler.** Each tenant binds its host, its workflow and its step agents. The host
+**Wrangler.** Each tenant binds its host, its workflow and its step agent. The host
 names its own binding in `hostBinding`, and a workflow's callbacks and steps reach it
 through that key; left unnamed, the SDK would look for a binding matching the class
-name.
+name. Tenants on `OneStepWorkflow` can share one binding of it, since each host's
+params name its own step agent. The session class takes no binding and no migration
+tag, because a facet lives in its step agent's storage, but the Worker exports it
+under its own class name: that name is how the step agent finds it.
 
 `Env` here is your generated one, and every class constrains it to `CoreEnv` — `AI`,
 the two A2A secrets, and the `ARTIFACTS` namespace from step 5.
@@ -376,7 +406,7 @@ the two A2A secrets, and the `ARTIFACTS` namespace from step 5.
 
 A sub-agent is a Think agent of its own — a `SubAgent` — dispatched through Think's
 agent tools. Describe it as a `SubAgentSpec`, bind the spec to a class, and list the
-class in `getSubAgents()`; core offers the model one tool per sub-agent.
+class in the session's `getSubAgents()`; core offers the model one tool per sub-agent.
 
 ```ts
 import type { SubAgentSpec } from "@dynamicagents/agents-core";
@@ -401,10 +431,9 @@ export class Researcher extends SubAgent<Env> {
 **Awaited or detached, nothing in between.** A Think turn lives inside one invocation
 and is cut after at most fifteen minutes, and an awaited run in flight at the cut is
 lost. So a sub-agent that may run longer declares `detached: true`: the call returns at
-once, the job stays `working` while the run is open, and the run's result arrives as a
-follow-up turn that answers the job. Every other sub-agent is awaited and finishes
-inside the turn. A job settles on the turn that ends with no open work — no detached
-run, no pending `check_back`.
+once, the session's run stays open while the sub-agent's is, and its result arrives
+as an input of the run that started it. Every other sub-agent is awaited and finishes
+inside the turn. A run ends on the turn that leaves no detached run open.
 
 `prepare` and `settle` bracket each run on the parent: acquire what the run needs and
 no model can supply, and release it once, on every terminal.
@@ -501,22 +530,22 @@ of a Task's state, swept lazily on the next write rather than by an alarm apiece
 Each area is its own subpath, so importing the contract does not drag in Think, and the
 test harness cannot reach a production bundle.
 
-| Subpath                                   | What's in it                                                                                                                  |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), env slices, `withAbort`, `truncateOutput`, `sha256Hex` |
-| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                  |
-| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, the job and report types                                                                 |
-| `@dynamicagents/agents-core/agent`        | `StepAgent`, core's tools (`ask_user`, `check_back`, `search_history`)                                                        |
-| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a `StepAgent` dispatches                                                                                |
-| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                          |
-| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                        |
-| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                              |
-| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                     |
-| `@dynamicagents/agents-core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                        |
-| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                    |
-| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                 |
-| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                    |
-| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                    |
+| Subpath                                   | What's in it                                                                                                                                          |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), the `Harness` contract, env slices, `withAbort`, `truncateOutput`, `sha256Hex` |
+| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                                          |
+| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, `OneStepWorkflow`, the job and report types                                                                      |
+| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ThinkSessionAgent`, core's tools (`ask_user`, `search_history`)                                                                         |
+| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a session dispatches                                                                                                            |
+| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                                                  |
+| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                |
+| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                      |
+| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                             |
+| `@dynamicagents/agents-core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                                                |
+| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                            |
+| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                         |
+| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                            |
+| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                            |
 
 `/testing*` and `/eslint` are structurally incapable of entering a runtime graph, and
 `npm run verify:exports` asserts exactly that before every publish.
@@ -558,7 +587,7 @@ short-lived token for that: `iss` is
 this deployment's origin, `jku` is derived from it, and the audience is normalized to a
 bare origin because the far side compares it byte-for-byte.
 
-Its `iss` is **not** something to configure. Inside a `StepAgent` it is:
+Its `iss` is **not** something to configure. Inside a session it is:
 
 ```ts
 getModel() {
@@ -569,7 +598,7 @@ getModel() {
 `requireSelfOrigin()` (and `selfOrigin()`, which returns `undefined` instead of
 throwing) answer with the origin core already delivers: the executor computes the
 callback `jku` from `new URL(request.url).origin`, and it rides every accepted task
-into its workflow, and every job into its step agent. A `SELF_ORIGIN` secret only restates that, and has to
+into its workflow, every job into its step agent, and every input into its session. A `SELF_ORIGIN` secret only restates that, and has to
 be kept byte-identical with the verifier's allowlist by hand in every environment.
 
 The first job an instance serves **pins** it, and nothing is persisted. Pinning is
@@ -686,8 +715,8 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 - **Prompt copy of any kind.** Not a soul, not a user-facing failure message: the
   host's `copy` is abstract, because a run must never execute under an identity
   nobody chose.
-- **A loop.** Think runs the turn. Core adds the task host, the workflow and the step
-  job around it.
+- **A loop.** Think runs the turn. Core adds the task host, the workflow, the step
+  job and the session's runs around it.
 - **Numbers.** Model ids, compaction thresholds, output ceilings are the agent's.
   There are no budgets: the gate cancels a task that has not settled within the
   hour.

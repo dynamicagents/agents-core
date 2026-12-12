@@ -46,8 +46,27 @@ function job(stepJobId = "t1:main", taskId = "t1"): StepJob {
     identity: { key: "k" },
     jku: "https://agent.test/.well-known/jwks.json",
     workflow: { name: "TEST_TASK", id: taskId },
-    host: { binding: "TEST_HOST", name: "k" }
+    host: { binding: "TEST_HOST", name: "k" },
+    agent: { binding: "TEST_AGENT", name: "k" }
   };
+}
+
+/** A job whose start already ran its course: nothing of it is live. */
+function started(ledger: StepJobs, started: StepJob = job()): StepJob {
+  ledger.accept(started, started.input);
+  ledger.endOp(`stepjob:${started.stepJobId}`, "run:0");
+  return started;
+}
+
+/** An input of a job, written. */
+function input(ledger: StepJobs, operationId: string, stepJobId = "t1:main") {
+  ledger.addOp({
+    operationId,
+    stepJobId,
+    contextId: "c1",
+    kind: "join",
+    text: operationId
+  });
 }
 
 const request: HitlRequestData = {
@@ -64,30 +83,39 @@ function reports(ledger: StepJobs, stepJobId = "t1:main") {
 }
 
 describe("a job", () => {
-  it("is recorded once, whatever starts it again", async () => {
+  it("is recorded once, with its first input, whatever starts it again", async () => {
     await withLedger((ledger) => {
-      const first = ledger.accept(job());
-      const again = ledger.accept({ ...job(), input: "other" });
+      const first = ledger.accept(job(), "go");
+      const again = ledger.accept({ ...job(), input: "other" }, "other");
       expect(again.job?.input).toBe(first.job?.input);
       expect(first).toEqual(
         expect.objectContaining({ state: "submitted", taskId: "t1" })
       );
+      expect(ledger.owedOps()).toEqual([
+        expect.objectContaining({
+          operationId: "stepjob:t1:main",
+          kind: "start",
+          text: "go",
+          state: "owed"
+        })
+      ]);
     });
   });
 
   it("stays canceled when a cancel reached it before its start", async () => {
     await withLedger((ledger) => {
       ledger.tombstone("t1:main");
-      ledger.accept(job());
+      ledger.accept(job(), "go");
       expect(ledger.row("t1:main")?.state).toBe("canceled");
       expect(ledger.row("t1:main")?.job).toBeNull();
       expect(ledger.closed("t1:main")).toBe(true);
+      expect(ledger.op("stepjob:t1:main")).toBeNull();
     });
   });
 
-  it("tells a turn for a job that has ended to stop", async () => {
+  it("says when a run took in an input of a job that has ended", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       expect(ledger.markWorking("t1:main")).toEqual({
         closed: false,
         report: null
@@ -103,7 +131,7 @@ describe("a job", () => {
 describe("reports", () => {
   it("fails once, owing its report in the same write", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       ledger.markWorking("t1:main");
       expect(ledger.fail("t1:main", "cut")).toBe(0);
       expect(ledger.fail("t1:main", "late")).toBeNull();
@@ -116,7 +144,7 @@ describe("reports", () => {
 
   it("goes idle with what it would end on, and finishes only on its workflow's word", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       ledger.markWorking("t1:main");
       expect(ledger.idle("t1:main", "done")).toBe(0);
       // Only a working job goes idle.
@@ -144,10 +172,10 @@ describe("reports", () => {
 
   it("asks as often as it needs, and holds the job open until each request closes", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       ledger.markWorking("t1:main");
       expect(ledger.ask("t1:main", request)).toBe(0);
-      // A settlement run again finds the request recorded and owes nothing twice.
+      // An event read again finds the request recorded and owes nothing twice.
       expect(ledger.ask("t1:main", request)).toBeNull();
       expect(ledger.ask("t1:main", second)).toBe(1);
       expect(ledger.idle("t1:main", "")).toBe(2);
@@ -183,31 +211,27 @@ describe("reports", () => {
     });
   });
 
-  it("finishes no job with work still open", async () => {
+  it("finishes no job with an input still live", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       ledger.markWorking("t1:main");
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
+      input(ledger, "join:t1:main:m1");
       ledger.idle("t1:main", "started it");
       expect(ledger.complete("t1:main")).toEqual({ done: false });
+      ledger.endOp("join:t1:main:m1", "run:1");
+      expect(ledger.complete("t1:main")).toEqual({
+        done: true,
+        reply: "started it"
+      });
     });
   });
 
-  it("holds a closed job's reports back while its work is open", async () => {
+  it("holds a closed job's reports back while an input of it is live", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       ledger.markWorking("t1:main");
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
+      input(ledger, "join:t1:main:m1");
+      ledger.foldOp("join:t1:main:m1", "run:1");
       // An open job's question goes out whatever runs beside it.
       ledger.ask("t1:main", request);
       expect(ledger.unsent()).toEqual([{ stepJobId: "t1:main", n: 0 }]);
@@ -215,12 +239,12 @@ describe("reports", () => {
 
       ledger.fail("t1:main", "cut");
       expect(ledger.unsent()).toEqual([]);
-      expect(ledger.unstopped()).toEqual(["t1:main"]);
+      expect(ledger.held("t1:main")).toBe(true);
       expect(ledger.unsentOf("t1:main")).toEqual([1]);
       expect(ledger.resendable("t1:main")).toEqual([0]);
 
-      ledger.closeWork("d");
-      expect(ledger.unstopped()).toEqual([]);
+      ledger.endOp("join:t1:main:m1", "run:1");
+      expect(ledger.held("t1:main")).toBe(false);
       expect(ledger.unsent()).toEqual([{ stepJobId: "t1:main", n: 1 }]);
       expect(ledger.resendable("t1:main")).toEqual([0, 1]);
     });
@@ -228,7 +252,7 @@ describe("reports", () => {
 
   it("owes nothing once canceled, and drops what was not yet sent", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
+      started(ledger);
       ledger.markWorking("t1:main");
       ledger.ask("t1:main", request);
       expect(ledger.cancel("t1:main")).toBe(true);
@@ -243,9 +267,9 @@ describe("reports", () => {
 describe("the jobs of a task", () => {
   it("lists those still open", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job("t1:plan"));
-      ledger.accept(job("t1:code"));
-      ledger.accept(job("t2:main", "t2"));
+      started(ledger, job("t1:plan"));
+      started(ledger, job("t1:code"));
+      started(ledger, job("t2:main", "t2"));
       ledger.markWorking("t1:plan");
       ledger.idle("t1:plan", "plan");
       ledger.complete("t1:plan");
@@ -258,158 +282,140 @@ describe("the jobs of a task", () => {
       ).toEqual(["t1:code", "t2:main"]);
     });
   });
+});
 
-  it("keys two posts of one job apart", async () => {
+describe("the jobs of a task still in a run", () => {
+  it("are listed open or not, and the closed ones as still to stop", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job());
-      expect(ledger.nextPushKey("t1:main", "step")).toBe("step:1");
-      expect(ledger.nextPushKey("t1:main", "turn")).toBe("turn:2");
+      started(ledger, job("t1:plan"));
+      started(ledger, job("t1:code"));
+      input(ledger, "join:t1:plan:m1", "t1:plan");
+      input(ledger, "join:t1:code:m1", "t1:code");
+      expect(ledger.liveJobsOf("t1").sort()).toEqual(["t1:code", "t1:plan"]);
+      expect(ledger.unstopped()).toEqual([]);
+
+      // Closed, and cut before its run was stopped.
+      ledger.cancel("t1:plan");
+      expect(ledger.liveJobsOf("t1").sort()).toEqual(["t1:code", "t1:plan"]);
+      expect(ledger.unstopped()).toEqual(["t1:plan"]);
+
+      ledger.endOp("join:t1:plan:m1", "run:1");
+      expect(ledger.liveJobsOf("t1")).toEqual(["t1:code"]);
+      expect(ledger.unstopped()).toEqual([]);
     });
   });
 });
 
-describe("work", () => {
-  it("holds a job open only for detached runs and waits", async () => {
+describe("an input", () => {
+  it("is written once, taken into one run, and ended once", async () => {
     await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "a",
-        stepJobId: "t1:main",
-        kind: "awaited",
-        name: "C"
-      });
-      expect(ledger.openWork("t1:main")).toBe(0);
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
-      ledger.addWork({
-        workId: "w",
-        stepJobId: "t1:main",
-        kind: "wait",
-        name: "check_back"
-      });
-      expect(ledger.openWork("t1:main")).toBe(2);
-      expect(ledger.openWorkRows("t1:main")).toHaveLength(3);
+      started(ledger);
+      expect(
+        ledger.addOp({
+          operationId: "join:t1:main:m1",
+          stepJobId: "t1:main",
+          contextId: "c1",
+          kind: "join",
+          text: "more"
+        })
+      ).toBe(true);
+      expect(
+        ledger.addOp({
+          operationId: "join:t1:main:m1",
+          stepJobId: "t1:main",
+          contextId: "c1",
+          kind: "join",
+          text: "again"
+        })
+      ).toBe(false);
+      expect(ledger.owedOps().map((o) => o.operationId)).toEqual([
+        "join:t1:main:m1"
+      ]);
+      ledger.acceptedOp("join:t1:main:m1");
+      expect(ledger.owedOps()).toEqual([]);
+      expect(ledger.liveContexts()).toEqual(["c1"]);
+
+      expect(ledger.foldOp("join:t1:main:m1", "run:1")).toEqual(
+        expect.objectContaining({ state: "folded", runId: "run:1" })
+      );
+      expect(ledger.foldOp("join:t1:main:m1", "run:2")).toBeNull();
+      expect(ledger.endOp("join:t1:main:m1", "run:1")?.text).toBe("more");
+      expect(ledger.endOp("join:t1:main:m1", "run:1")).toBeNull();
+      expect(ledger.liveOps("t1:main")).toEqual([]);
+      expect(ledger.liveContexts()).toEqual([]);
     });
   });
 
-  it("closes a row once, so a redelivered finish follows up once", async () => {
+  it("names a run's current task: the open job it took in last", async () => {
     await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
-      expect(ledger.closeWork("d")).toBe(true);
-      expect(ledger.closeWork("d")).toBe(false);
-      expect(ledger.openWork("t1:main")).toBe(0);
+      started(ledger, job("t1:main"));
+      started(ledger, job("t2:main", "t2"));
+      input(ledger, "join:t1:main:m1", "t1:main");
+      input(ledger, "join:t2:main:m1", "t2:main");
+      ledger.foldOp("join:t1:main:m1", "run:1");
+      ledger.foldOp("join:t2:main:m1", "run:1");
+      expect(ledger.currentOp("c1", "run:1")?.stepJobId).toBe("t2:main");
+      ledger.cancel("t2:main");
+      expect(ledger.currentOp("c1", "run:1")?.stepJobId).toBe("t1:main");
+      expect(ledger.currentOp("c1", "run:2")).toBeNull();
     });
   });
 
-  it("records a work row once, whatever writes it again", async () => {
+  it("says whether its run serves another open job", async () => {
     await withLedger((ledger) => {
-      const row = {
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached" as const,
-        name: "C"
-      };
-      ledger.addWork(row);
-      ledger.closeWork("d");
-      ledger.addWork(row);
-      expect(ledger.work("d")?.open).toBe(false);
+      started(ledger, job("t1:main"));
+      started(ledger, job("t2:main", "t2"));
+      input(ledger, "join:t1:main:m1", "t1:main");
+      expect(ledger.sharesContext("c1", "t1:main")).toBe(false);
+      input(ledger, "join:t2:main:m1", "t2:main");
+      expect(ledger.sharesContext("c1", "t1:main")).toBe(true);
+      ledger.cancel("t2:main");
+      expect(ledger.sharesContext("c1", "t1:main")).toBe(false);
     });
   });
+});
 
-  it("claims a run's settle once, and keeps what prepare returned for it", async () => {
+describe("a context", () => {
+  it("is bound to its session once, and reads its events forward only", async () => {
     await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C",
-        runtime: { lease: "x" }
-      });
-      expect(ledger.work("d")?.runtime).toEqual({ lease: "x" });
-      expect(ledger.claimSettle("d")).toBe(true);
-      expect(ledger.claimSettle("d")).toBe(false);
+      ledger.bindContext("c1", "s1");
+      ledger.bindContext("c1", "s2");
+      expect(ledger.contextOf("s1")).toEqual({ contextId: "c1", cursor: 0 });
+      expect(ledger.contextOf("s2")).toBeNull();
+      ledger.advance("c1", 3);
+      ledger.advance("c1", 2);
+      expect(ledger.cursor("c1")).toBe(3);
+      expect(ledger.cursor("unknown")).toBe(0);
     });
   });
+});
 
-  it("closes a row and owes its follow-up in one write, holding the job until that turn has run", async () => {
+describe("a cancel owed to the host", () => {
+  it("is owed once until it held", async () => {
     await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
-      const followUp = { id: "finish:d", text: "done" };
-      expect(ledger.beginFollowUp("d", followUp)).toBe(true);
-      expect(ledger.openWork("t1:main")).toBe(1);
-      // A redelivery neither reopens nor re-records it.
-      expect(ledger.beginFollowUp("d", { id: "x", text: "y" })).toBe(false);
-      expect(ledger.followUp("d")).toEqual(followUp);
-      expect(ledger.pendingFollowUps()).toEqual(["d"]);
-
-      ledger.endFollowUp("d");
-      expect(ledger.followUp("d")).toBeNull();
-      expect(ledger.pendingFollowUps()).toEqual([]);
-      expect(ledger.openWork("t1:main")).toBe(0);
-    });
-  });
-
-  it("attaches a schedule only to a wait that is still open", async () => {
-    await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "w",
-        stepJobId: "t1:main",
-        kind: "wait",
-        name: "cb"
-      });
-      expect(ledger.setWorkSchedule("w", "s1")).toBe(true);
-      ledger.closeWork("w");
-      expect(ledger.setWorkSchedule("w", "s2")).toBe(false);
-      expect(ledger.work("w")?.scheduleId).toBe("s1");
-    });
-  });
-
-  it("maps a run back to its job", async () => {
-    await withLedger((ledger) => {
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t9:main",
-        kind: "detached",
-        name: "C"
-      });
-      expect(ledger.work("d")?.stepJobId).toBe("t9:main");
-      expect(ledger.work("nope")).toBeNull();
+      ledger.oweCancel("t1:main");
+      ledger.oweCancel("t1:main");
+      expect(ledger.owedCancels()).toEqual(["t1:main"]);
+      ledger.cancelHeld("t1:main");
+      expect(ledger.owedCancels()).toEqual([]);
     });
   });
 });
 
 describe("the end of a task", () => {
-  it("owes its settle hook until none of its jobs has work open", async () => {
+  it("owes its settle hook until none of its jobs has an input live", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job("t1:main"));
-      ledger.accept(job("t2:main", "t2"));
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
+      started(ledger, job("t1:main"));
+      started(ledger, job("t2:main", "t2"));
+      input(ledger, "join:t1:main:m1", "t1:main");
       ledger.cancel("t1:main");
       ledger.oweTaskHook("t1", 4);
       ledger.oweTaskHook("t1", 5);
       ledger.oweTaskHook("t2", 4);
-      // Another task's open work holds nothing of this one's.
+      // Another task's live input holds nothing of this one's.
       expect(ledger.dueTaskHooks()).toEqual([{ taskId: "t2", state: 4 }]);
 
-      ledger.closeWork("d");
+      ledger.endOp("join:t1:main:m1", null);
       expect(ledger.dueTaskHooks()).toEqual([
         { taskId: "t1", state: 4 },
         { taskId: "t2", state: 4 }
@@ -423,22 +429,19 @@ describe("the end of a task", () => {
 describe("retention", () => {
   it("sweeps settled jobs past the window, with what they owned, and never an open one", async () => {
     await withLedger((ledger) => {
-      ledger.accept(job("t1:main"));
+      started(ledger, job("t1:main"));
       ledger.ask("t1:main", request);
       ledger.fail("t1:main", "cut");
-      ledger.addWork({
-        workId: "d",
-        stepJobId: "t1:main",
-        kind: "detached",
-        name: "C"
-      });
-      ledger.accept(job("t2:main", "t2"));
+      ledger.oweCancel("t1:main");
+      started(ledger, job("t2:main", "t2"));
       ledger.sweep(Date.now() + TASK_RETENTION_MS);
       expect(ledger.row("t1:main")).toBeNull();
       expect(ledger.numbers("t1:main")).toEqual([]);
       expect(ledger.request("t1:main", request.requestId)).toBeNull();
-      expect(ledger.work("d")).toBeNull();
+      expect(ledger.op("stepjob:t1:main")).toBeNull();
+      expect(ledger.owedCancels()).toEqual([]);
       expect(ledger.row("t2:main")).not.toBeNull();
+      expect(ledger.op("stepjob:t2:main")).not.toBeNull();
     });
   });
 });

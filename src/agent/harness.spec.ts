@@ -1,0 +1,248 @@
+import { describe, it, expect } from "vitest";
+import { env } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import type { HitlRequestData } from "@dynamicagents/g2a-protocol";
+import {
+  createAgentHarness,
+  type AgentHarness,
+  type CapturedCallback
+} from "../testing/harness.js";
+import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
+import worker, {
+  FAKE_TENANT,
+  THINK_TENANT,
+  fakeSessionName,
+  type TestEnv
+} from "../../test/worker.js";
+
+/**
+ * What a step agent does with a run, whatever loop runs it: through the A2A
+ * edge, on the default workflow and a fake harness scripted by each input's
+ * text (`FakeSession` in `test/worker.ts`). What the `think` session does
+ * inside a run is `./session.spec.ts`'s.
+ */
+
+const testEnv = env as unknown as TestEnv;
+
+function tenant(name = FAKE_TENANT) {
+  const harness = createAgentHarness({
+    worker,
+    env: testEnv,
+    tenant: name,
+    identity: {
+      key: `harness:${crypto.randomUUID()}`,
+      name: "Spec Caller",
+      kind: "custom"
+    }
+  });
+  const scope = harness.callerScope;
+  const session = (contextId: string) =>
+    getAgentByName(testEnv.FAKE_SESSION, fakeSessionName(scope, contextId));
+  const events = async (contextId: string) =>
+    JSON.parse(
+      await (await session(contextId)).debugEvents()
+    ) as (HarnessEvent & {
+      sent: number;
+    })[];
+  return { harness, scope, session, events };
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function until<T>(
+  what: string,
+  read: () => Promise<T> | T,
+  ok: (value: T) => boolean,
+  timeoutMs = 30_000
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `timed out waiting for ${what}: ${JSON.stringify(value)}`
+      );
+    }
+    await pause(50);
+  }
+}
+
+/** A gate's cancel: the task as it answers, with no callback after it. */
+async function cancel(harness: AgentHarness, taskId: string): Promise<string> {
+  const res = await harness.rpc({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "CancelTask",
+    params: { tenant: FAKE_TENANT, id: taskId }
+  });
+  const body = await res.json<{
+    result?: { status?: { state?: string } };
+    error?: { message: string };
+  }>();
+  if (body.error) throw new Error(body.error.message);
+  return body.result?.status?.state ?? "";
+}
+
+function questionIn(callback: CapturedCallback): HitlRequestData | null {
+  const body = callback.body as {
+    task?: { status?: { message?: { parts?: { data?: unknown }[] } } };
+  };
+  for (const part of body.task?.status?.message?.parts ?? []) {
+    const data = part.data as HitlRequestData | undefined;
+    if (data?.requestId) return data;
+  }
+  return null;
+}
+
+const types = (events: HarnessEvent[]) => events.map((e) => e.type);
+
+describe("a step agent's contexts", () => {
+  it("runs two contexts apart, each in a session of its own", async () => {
+    const { harness, session, events } = tenant();
+    using _ = harness.interceptGate();
+    const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
+
+    // The step agent holds neither for the other. The fake's sessions are
+    // objects of their own; `think` sessions take turns (`thinkHarness`).
+    const held = await harness.send("hold:a", { contextId: one });
+    const plain = await harness.send("plain", { contextId: two });
+    expect((await harness.waitForTerminal(plain.id)).text).toBe("plain");
+    expect(types(await events(one))).toEqual(["run-start"]);
+
+    await (await session(one)).release("a");
+    expect((await harness.waitForTerminal(held.id)).text).toBe("hold:a");
+    expect(types(await events(two))).toEqual(["run-start", "run-end"]);
+  });
+
+  it("steers a message into its context's running run, and both tasks take its reply", async () => {
+    const { harness, session, events } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+
+    const first = await harness.send("hold:a", { contextId });
+    await until(
+      "the run",
+      () => events(contextId),
+      (e) => types(e).includes("run-start")
+    );
+    const second = await harness.send("second", { contextId });
+    await until(
+      "the fold",
+      () => events(contextId),
+      (e) => types(e).includes("fold")
+    );
+
+    await (await session(contextId)).release("a");
+    const reply = "hold:a\nsecond";
+    expect((await harness.waitForTerminal(first.id)).text).toBe(reply);
+    expect((await harness.waitForTerminal(second.id)).text).toBe(reply);
+    const log = await events(contextId);
+    expect(types(log)).toEqual(["run-start", "fold", "run-end"]);
+    expect(log.at(-1)).toEqual(
+      expect.objectContaining({
+        operations: [`stepjob:${first.id}:main`, `stepjob:${second.id}:main`]
+      })
+    );
+  });
+
+  it("cancels every task of a run stopped on one of them, and takes the next message in the same session", async () => {
+    const { harness, events } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+
+    const first = await harness.send("hold:a", { contextId });
+    await until(
+      "the run",
+      () => events(contextId),
+      (e) => types(e).includes("run-start")
+    );
+    const second = await harness.send("second", { contextId });
+    await until(
+      "the fold",
+      () => events(contextId),
+      (e) => types(e).includes("fold")
+    );
+
+    expect(await cancel(harness, first.id)).toBe("TASK_STATE_CANCELED");
+    // The gate asked for one cancel, and is told of the other.
+    expect((await harness.waitForTerminal(second.id)).state).toBe(
+      "TASK_STATE_CANCELED"
+    );
+    expect((await events(contextId)).at(-1)).toEqual(
+      expect.objectContaining({
+        type: "run-end",
+        outcome: { status: "unanswered", reason: RUN_ABORTED }
+      })
+    );
+
+    const next = await harness.send("after", { contextId });
+    expect((await harness.waitForTerminal(next.id)).text).toBe("after");
+    expect(
+      harness.callbacks.filter(
+        (c) => c.taskId === first.id && c.state === "TASK_STATE_CANCELED"
+      )
+    ).toEqual([]);
+    expect(types(await events(contextId)).slice(-2)).toEqual([
+      "run-start",
+      "run-end"
+    ]);
+  });
+
+  it("steers an answer into the run that asked", async () => {
+    const { harness, events } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+
+    const task = await harness.send("ask:which colour?", { contextId });
+    const parked = await until(
+      "the question",
+      () =>
+        harness.callbacks.find((c) => c.taskId === task.id && questionIn(c)),
+      (c) => c !== undefined
+    );
+    const request = questionIn(parked!)!;
+    await harness.answer(task.id, request.requestId, { q1: { text: "blue" } });
+
+    const done = await harness.waitForTerminal(task.id);
+    expect(done.state).toBe("TASK_STATE_COMPLETED");
+    expect(done.text).toMatch(/^ask:which colour\?\n.*blue/s);
+    const log = await events(contextId);
+    expect(types(log)).toEqual(["run-start", "ask", "fold", "run-end"]);
+    expect(new Set(log.map((e) => (e as { runId: string }).runId)).size).toBe(
+      1
+    );
+  });
+
+  it("takes a run's end it was never sent from the session, once its job is read", async () => {
+    const { harness, session, events } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+    // The run's events are its start, then its end.
+    await (await session(contextId)).drop(2);
+
+    const task = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(task.id)).text).toBe("plain");
+    expect(types(await events(contextId))).toEqual(["run-start", "run-end"]);
+  });
+});
+
+describe("the default workflow", () => {
+  it("runs two tenants' tasks on one binding, each on its own step agent", async () => {
+    const ran: string[] = [];
+    for (const [name, text, reply] of [
+      [FAKE_TENANT, "plain", "plain"],
+      [THINK_TENANT, "echo:thought", "thought"]
+    ] as const) {
+      const { harness } = tenant(name);
+      using _ = harness.interceptGate();
+      const task = await harness.send(text);
+      expect((await harness.waitForTerminal(task.id)).text).toBe(reply);
+      ran.push(task.id);
+    }
+    for (const id of ran) {
+      const instance = await testEnv.ONE_STEP_TASK.get(id);
+      expect((await instance.status()).status).toBe("complete");
+    }
+  });
+});

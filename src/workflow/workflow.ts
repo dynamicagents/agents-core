@@ -35,12 +35,6 @@ export interface AgentStepOptions {
   role?: string;
   /** Distinguishes repeats of one step name, as a loop makes. */
   key?: string;
-  /**
-   * Whether messages that join the task while this step runs are its input. A
-   * task takes them for one step at a time; with no such step running, a
-   * joining message starts a task of its own.
-   */
-  joins?: boolean;
   /** How long a wait for the job's next event lasts before it pulls. */
   reconcile: Reconcile;
 }
@@ -395,7 +389,8 @@ export abstract class TaskWorkflow<
       identity: params.identity,
       jku: params.jku,
       workflow: { name: this.workflowName, id: this.workflowId },
-      host: { binding: params.hostBinding, name: params.callerKey }
+      host: { binding: params.hostBinding, name: params.callerKey },
+      agent: { binding: options.agent, name: params.callerKey }
     };
 
     await step.do(`agent:${label}:start`, START, async () => {
@@ -404,8 +399,7 @@ export abstract class TaskWorkflow<
         await this.#host(params)
       ).noteStepJob(params.taskId, {
         stepJobId,
-        binding: options.agent,
-        ...(options.joins ? { joins: true } : {})
+        binding: options.agent
       });
       if (!noted) throw new NonRetryableError("the task is closed");
       await (await this.#stepAgent(options.agent, params)).startStepJob(job);

@@ -8,9 +8,9 @@ import type {
 } from "../workflow/types.js";
 
 /**
- * A step agent's job ledger, on the object's own SQLite: the jobs task
- * workflows started here, the reports each owes its workflow, and the work
- * that keeps a job open across turns.
+ * A step agent's job ledger, on the identity's own SQLite: the jobs task
+ * workflows started here, the reports each owes its workflow, and the
+ * operations each handed a harness session.
  *
  * These rules hold it together:
  *
@@ -24,20 +24,19 @@ import type {
  *    reads them in that order beside the host's inputs, under one event type,
  *    and pulls a number it has not seen.
  *  - **A job asks as often as it needs.** Each request is a row of its own,
- *    open until answered or expired, and none holds anything else back: a
- *    result, an answer and a joined message each get their turn in Think's
- *    order, whatever else is open.
- *  - **A job finishes when its workflow says so.** It reports `idle` once
- *    nothing runs for it; only the workflow knows whether an input is already
- *    on its way, so it asks for {@link StepJobs.complete}, which holds only
- *    while the job is still idle with nothing open.
- *  - **A closed job's reports wait for its work to stop,** and so does its
+ *    open until answered or expired, and none holds anything else back.
+ *  - **A job finishes when its workflow says so.** It reports `idle` once none
+ *    of its operations is live; only the workflow knows whether an input is
+ *    already on its way, so it asks for {@link StepJobs.complete}, which holds
+ *    only while the job is still idle with nothing open.
+ *  - **An input is an operation, live until its run ends.** Written before it
+ *    is submitted, so one an eviction cut is submitted again, and ended by the
+ *    session's `run-end`, which a session writes only once the run's work has
+ *    stopped.
+ *  - **A closed job's reports wait for its operations to end,** and so does its
  *    task's settle hook. The workflow retries a failed step as soon as its
- *    report lands, and the retry would otherwise run beside a run or a wake
- *    the stop missed; the hook releases what that work runs in.
- *  - **Open work keeps a job alive across turns.** A detached sub-agent run or
- *    a scheduled wake is a work row, and settlement asks this table, not the
- *    model, whether the job is idle.
+ *    report lands, and the retry would otherwise run beside the run it failed
+ *    in; the hook releases what that run's work runs in.
  *
  * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: a caller's
  * object keeps these rows across every version of this code. So the schema may
@@ -46,32 +45,26 @@ import type {
  * (`CURRENT_SCHEMA_VERSION` in `src/artifacts/store.ts`).
  */
 
+/** What an operation carries to its session. */
+export type OpKind = "start" | "join" | "answer" | "expiry";
+
 /**
- * What a work row records. Every sub-agent run is one, so a run's progress can
- * be traced to its job; only `detached` and `wait` hold a job open.
+ * Where an operation stands: written and not yet taken (`owed`), taken by its
+ * session (`accepted`), in a run the model reads (`folded`), or `ended` with
+ * its run.
  */
-export type WorkKind = "awaited" | "detached" | "wait";
+export type OpState = "owed" | "accepted" | "folded" | "ended";
 
-export interface WorkRow {
-  workId: string;
+export interface OpRow {
+  operationId: string;
   stepJobId: string;
-  kind: WorkKind;
-  /** The sub-agent class for a run, or what scheduled a wait. */
-  name: string;
-  /** The schedule a `wait` is parked on. */
-  scheduleId: string | null;
-  /** What the spec's `prepare` returned for a run, for its `settle`. */
-  runtime: Record<string, unknown> | undefined;
-  open: boolean;
-  /** Whether the run's `settle` has been claimed. */
-  settled: boolean;
-}
-
-/** A follow-up turn a job owes until it is submitted. */
-export interface FollowUp {
-  /** The user message's id, and the submission's idempotency key. */
-  id: string;
+  contextId: string;
+  kind: OpKind;
+  /** The input, as the model reads it. */
   text: string;
+  state: OpState;
+  /** The run that took it in. */
+  runId: string | null;
 }
 
 /** One job's row. */
@@ -83,7 +76,6 @@ export interface JobRow {
   state: string;
   /** What the workflow started it with, or `null` for a job stopped unstarted. */
   job: StepJob | null;
-  submissionId: string | null;
 }
 
 /** Where a request stands: waiting, or closed by its answer or its expiry. */
@@ -95,21 +87,18 @@ interface StoredJob {
   context_id: string;
   state: string;
   job_json: string | null;
-  submission_id: string | null;
   request_json: string | null;
   answer_json: string | null;
 }
 
-interface StoredWork {
-  work_id: string;
+interface StoredOp {
+  operation_id: string;
   step_job_id: string;
+  context_id: string;
   kind: string;
-  name: string;
-  schedule_id: string | null;
-  runtime_json: string | null;
-  follow_up_json: string | null;
-  open: number;
-  settled: number;
+  text: string;
+  state: string;
+  run_id: string | null;
 }
 
 export class StepJobs {
@@ -148,20 +137,30 @@ export class StepJobs {
       sent INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (step_job_id, n)
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_work (
-      work_id TEXT PRIMARY KEY,
+    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_ops (
+      operation_id TEXT PRIMARY KEY,
       step_job_id TEXT NOT NULL,
+      context_id TEXT NOT NULL,
       kind TEXT NOT NULL,
-      name TEXT NOT NULL,
-      schedule_id TEXT,
-      runtime_json TEXT,
-      follow_up_json TEXT,
-      open INTEGER NOT NULL DEFAULT 1,
-      settled INTEGER NOT NULL DEFAULT 0,
+      text TEXT NOT NULL,
+      state TEXT NOT NULL,
+      run_id TEXT,
+      fold_order INTEGER,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_step_work_job
-      ON da_step_work (step_job_id, open)`;
+    this.sql`CREATE INDEX IF NOT EXISTS da_step_job_ops_job
+      ON da_step_job_ops (step_job_id, state)`;
+    this.sql`CREATE INDEX IF NOT EXISTS da_step_job_ops_run
+      ON da_step_job_ops (context_id, run_id)`;
+    this.sql`CREATE TABLE IF NOT EXISTS da_step_contexts (
+      context_id TEXT PRIMARY KEY,
+      session TEXT NOT NULL UNIQUE,
+      cursor INTEGER NOT NULL DEFAULT 0
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_cancels (
+      step_job_id TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL
+    )`;
     this.sql`CREATE TABLE IF NOT EXISTS da_step_job_requests (
       request_id TEXT PRIMARY KEY,
       step_job_id TEXT NOT NULL,
@@ -211,16 +210,33 @@ export class StepJobs {
     return !row || isTerminalState(row.state);
   }
 
-  /** Record a job the workflow started. Idempotent on its id. */
-  accept(job: StepJob): JobRow {
+  /**
+   * Record a job the workflow started and the operation that starts it, in one
+   * write, so no job is open without one. Idempotent on the job's id.
+   */
+  accept(job: StepJob, text: string): JobRow {
     this.#ensure();
-    const now = Date.now();
-    this.sql`INSERT OR IGNORE INTO da_step_jobs
-      (step_job_id, task_id, context_id, state, job_json, created_at,
-       updated_at)
-      VALUES (${job.stepJobId}, ${job.taskId}, ${job.contextId}, 'submitted',
-              ${JSON.stringify(job)}, ${now}, ${now})`;
-    return projectJob(this.#stored(job.stepJobId)!);
+    return this.transaction(() => {
+      const now = Date.now();
+      const rows = this.sql<{
+        step_job_id: string;
+      }>`INSERT OR IGNORE INTO da_step_jobs
+        (step_job_id, task_id, context_id, state, job_json, created_at,
+         updated_at)
+        VALUES (${job.stepJobId}, ${job.taskId}, ${job.contextId}, 'submitted',
+                ${JSON.stringify(job)}, ${now}, ${now})
+        RETURNING step_job_id`;
+      if (rows.length > 0) {
+        this.addOp({
+          operationId: `stepjob:${job.stepJobId}`,
+          stepJobId: job.stepJobId,
+          contextId: job.contextId,
+          kind: "start",
+          text
+        });
+      }
+      return projectJob(this.#stored(job.stepJobId)!);
+    });
   }
 
   /**
@@ -235,18 +251,11 @@ export class StepJobs {
       VALUES (${stepJobId}, 'canceled', ${now}, ${now})`;
   }
 
-  bindSubmission(stepJobId: string, submissionId: string): void {
-    this.#ensure();
-    this.sql`UPDATE da_step_jobs SET submission_id = ${submissionId}
-      WHERE step_job_id = ${stepJobId} AND submission_id IS NULL`;
-  }
-
   /**
-   * A turn of the job is running. `closed` is the caller's signal to stop it:
-   * the job has ended, so nothing its turn does can count. A job that was idle
-   * goes back to work and owes a `working` report in the same write, whose
-   * number is `report`; a recovered submission reports `running` again, and
-   * finds the job working already.
+   * A run took in one of the job's operations. `closed` says the job has
+   * ended, so nothing the run does counts for it. A job that was idle goes back
+   * to work and owes a `working` report in the same write, whose number is
+   * `report`.
    */
   markWorking(stepJobId: string): { closed: boolean; report: number | null } {
     this.#ensure();
@@ -290,9 +299,9 @@ export class StepJobs {
   }
 
   /**
-   * Record a request a turn asked, and owe its `asked` report in the same
+   * Record a request a run asked, and owe its `asked` report in the same
    * write, answering the report's number. A request already recorded owes
-   * nothing twice: a turn's settlement runs again after an eviction.
+   * nothing twice: an event is read again after an eviction.
    */
   ask(stepJobId: string, request: HitlRequestData): number | null {
     this.#ensure();
@@ -332,7 +341,8 @@ export class StepJobs {
 
   /**
    * Finish an idle job, on its workflow's word that no input is on its way.
-   * Holds only while the job is still idle with no request and no work open:
+   * Holds only while the job is still idle with no request open and no
+   * operation live:
    * anything that woke it since keeps it going, and the workflow reads the
    * report that says so. The reply is the one its last `idle` report carried.
    */
@@ -340,7 +350,7 @@ export class StepJobs {
     this.#ensure();
     return this.transaction(() => {
       if (this.openRequests(stepJobId).length > 0) return { done: false };
-      if (this.openWork(stepJobId) > 0) return { done: false };
+      if (this.liveOps(stepJobId).length > 0) return { done: false };
       const rows = this.sql<{ step_job_id: string }>`
         UPDATE da_step_jobs SET state = 'completed', updated_at = ${Date.now()}
         WHERE step_job_id = ${stepJobId} AND state = 'idle'
@@ -400,7 +410,7 @@ export class StepJobs {
       VALUES (${stepJobId}, ${messageId})`;
   }
 
-  /** A joined message's turn ran: its message is in the session. */
+  /** A joined message reached the model: a run took it in. */
   ranJoin(stepJobId: string, messageId: string): void {
     this.#ensure();
     this.sql`UPDATE da_step_job_joins SET ran = 1
@@ -408,8 +418,8 @@ export class StepJobs {
   }
 
   /**
-   * The joined messages handed to a job whose turns never ran: dropped on a
-   * job already ended, or still queued behind the turn that ended it.
+   * The joined messages handed to a job that never reached the model: dropped
+   * on a job already ended, or withdrawn with the run that ended it.
    */
   unrunJoins(stepJobId: string): string[] {
     this.#ensure();
@@ -444,21 +454,6 @@ export class StepJobs {
     });
   }
 
-  /**
-   * The next progress key for a job.
-   *
-   * A durable counter rather than a clock or the content: the gate
-   * dedupes on `${taskId}:${key}`, so a key must be distinct between two posts
-   * and never reused by a later one.
-   */
-  nextPushKey(stepJobId: string, prefix: string): string {
-    this.#ensure();
-    const rows = this.sql<{ push_seq: number }>`
-      UPDATE da_step_jobs SET push_seq = push_seq + 1
-      WHERE step_job_id = ${stepJobId} RETURNING push_seq`;
-    return `${prefix}:${rows[0]?.push_seq ?? 0}`;
-  }
-
   /** Every job still open, each as the workflow started it. */
   openJobs(): StepJob[] {
     this.#ensure();
@@ -468,6 +463,45 @@ export class StepJobs {
         AND job_json IS NOT NULL`
       .map(projectJob)
       .flatMap((row) => (row.job ? [row.job] : []));
+  }
+
+  /**
+   * Open jobs that were never handed an operation, so no run will ever settle
+   * them: what a start fails.
+   */
+  orphans(): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT step_job_id FROM da_step_jobs j
+      WHERE state IN ('submitted', 'working')
+        AND NOT EXISTS (SELECT 1 FROM da_step_job_ops o
+                        WHERE o.step_job_id = j.step_job_id)`.map(
+      (r) => r.step_job_id
+    );
+  }
+
+  /** A task's jobs with an operation whose run has not ended, open or not. */
+  liveJobsOf(taskId: string): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT DISTINCT j.step_job_id FROM da_step_jobs j
+      JOIN da_step_job_ops o ON o.step_job_id = j.step_job_id
+      WHERE j.task_id = ${taskId} AND o.state != 'ended'`.map(
+      (r) => r.step_job_id
+    );
+  }
+
+  /**
+   * Closed jobs with an operation whose run has not ended: a stop cut between
+   * the job's flip and its run's abort. What a start stops again.
+   */
+  unstopped(): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT DISTINCT j.step_job_id FROM da_step_jobs j
+      JOIN da_step_job_ops o ON o.step_job_id = j.step_job_id
+      WHERE j.state NOT IN ('submitted', 'working', 'idle')
+        AND o.state != 'ended'`.map((r) => r.step_job_id);
   }
 
   /** The jobs of one A2A task still open. */
@@ -542,28 +576,37 @@ export class StepJobs {
 
   /**
    * The reports a restarted instance waits for that may go now: every one,
-   * save those still waiting on the job's stop ({@link unsent}).
+   * save those of a closed job whose operations are still live.
    */
   resendable(stepJobId: string): number[] {
     this.#ensure();
-    return this.sql<{ n: number }>`SELECT n FROM da_step_job_reports r
-      WHERE step_job_id = ${stepJobId} AND (sent = 1 OR NOT EXISTS (
-        SELECT 1 FROM da_step_work w
-        JOIN da_step_jobs j ON j.step_job_id = w.step_job_id
-        WHERE w.step_job_id = r.step_job_id AND w.open = 1
-          AND j.state NOT IN ('submitted', 'working', 'idle')))
-      ORDER BY n`.map((r) => r.n);
+    if (this.held(stepJobId)) {
+      return this.sql<{ n: number }>`SELECT n FROM da_step_job_reports
+        WHERE step_job_id = ${stepJobId} AND sent = 1 ORDER BY n`.map(
+        (r) => r.n
+      );
+    }
+    return this.numbers(stepJobId);
   }
 
-  /** Reports not yet sent, save those waiting on a stop ({@link unstopped}). */
+  /** Whether a closed job's reports wait: one of its operations is live. */
+  held(stepJobId: string): boolean {
+    return (
+      this.closed(stepJobId) &&
+      this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM da_step_job_ops
+        WHERE step_job_id = ${stepJobId} AND state != 'ended'`[0]!.n > 0
+    );
+  }
+
+  /** Reports not yet sent, save those of a closed job still live. */
   unsent(): { stepJobId: string; n: number }[] {
     this.#ensure();
     return this.sql<{ step_job_id: string; n: number }>`
       SELECT step_job_id, n FROM da_step_job_reports
       WHERE sent = 0 AND step_job_id NOT IN (
-        SELECT w.step_job_id FROM da_step_work w
-        JOIN da_step_jobs j ON j.step_job_id = w.step_job_id
-        WHERE w.open = 1
+        SELECT o.step_job_id FROM da_step_job_ops o
+        JOIN da_step_jobs j ON j.step_job_id = o.step_job_id
+        WHERE o.state != 'ended'
           AND j.state NOT IN ('submitted', 'working', 'idle'))
       ORDER BY step_job_id, n`.map((r) => ({
       stepJobId: r.step_job_id,
@@ -578,18 +621,6 @@ export class StepJobs {
       WHERE step_job_id = ${stepJobId} AND sent = 0 ORDER BY n`.map((r) => r.n);
   }
 
-  /** Closed jobs with work still open: a stop that has not held yet. */
-  unstopped(): string[] {
-    this.#ensure();
-    return this.sql<{ step_job_id: string }>`
-      SELECT DISTINCT w.step_job_id FROM da_step_work w
-      JOIN da_step_jobs j ON j.step_job_id = w.step_job_id
-      WHERE w.open = 1
-        AND j.state NOT IN ('submitted', 'working', 'idle')`.map(
-      (r) => r.step_job_id
-    );
-  }
-
   // --- the end of a task -----------------------------------------------------
 
   /** A task ended: its settle hook is owed. Recorded once, whatever repeats. */
@@ -600,15 +631,15 @@ export class StepJobs {
       VALUES (${taskId}, ${state}, ${Date.now()})`;
   }
 
-  /** Owed settle hooks whose task has no job with work still open. */
+  /** Owed settle hooks whose task has no job with an operation live. */
   dueTaskHooks(): { taskId: string; state: number }[] {
     this.#ensure();
     return this.sql<{ task_id: string; state: number }>`
       SELECT task_id, state FROM da_step_task_hooks h
       WHERE NOT EXISTS (
-        SELECT 1 FROM da_step_work w
-        JOIN da_step_jobs j ON j.step_job_id = w.step_job_id
-        WHERE j.task_id = h.task_id AND w.open = 1)`.map((r) => ({
+        SELECT 1 FROM da_step_job_ops o
+        JOIN da_step_jobs j ON j.step_job_id = o.step_job_id
+        WHERE j.task_id = h.task_id AND o.state != 'ended')`.map((r) => ({
       taskId: r.task_id,
       state: r.state
     }));
@@ -619,161 +650,191 @@ export class StepJobs {
     this.sql`DELETE FROM da_step_task_hooks WHERE task_id = ${taskId}`;
   }
 
-  // --- work ----------------------------------------------------------------
+  // --- operations ----------------------------------------------------------
 
   /**
-   * Record work for a job. Written **before** what it records is started: a
-   * crash between the two leaves an open row the task's own bounds close,
-   * while the other order leaves a run nothing waits for and a job that
-   * settles early.
+   * Record an operation before it is submitted, answering whether this call
+   * wrote it. Submitted again, one already written is the same input, which
+   * its session accepts once.
    */
-  addWork(input: {
-    workId: string;
+  addOp(input: {
+    operationId: string;
     stepJobId: string;
-    kind: WorkKind;
-    name: string;
-    scheduleId?: string | null;
-    runtime?: Record<string, unknown>;
-  }): void {
-    this.#ensure();
-    this.sql`INSERT OR IGNORE INTO da_step_work
-      (work_id, step_job_id, kind, name, schedule_id, runtime_json, open,
-       created_at)
-      VALUES (${input.workId}, ${input.stepJobId}, ${input.kind}, ${input.name},
-              ${input.scheduleId ?? null},
-              ${input.runtime ? JSON.stringify(input.runtime) : null}, 1,
-              ${Date.now()})`;
-  }
-
-  /** Attach a wait's schedule, answering whether the wait was still open. */
-  setWorkSchedule(workId: string, scheduleId: string): boolean {
+    contextId: string;
+    kind: OpKind;
+    text: string;
+  }): boolean {
     this.#ensure();
     return (
-      this.sql<{ work_id: string }>`
-        UPDATE da_step_work SET schedule_id = ${scheduleId}
-        WHERE work_id = ${workId} AND open = 1 RETURNING work_id`.length > 0
+      this.sql<{ operation_id: string }>`
+        INSERT OR IGNORE INTO da_step_job_ops
+          (operation_id, step_job_id, context_id, kind, text, state, created_at)
+        VALUES (${input.operationId}, ${input.stepJobId}, ${input.contextId},
+                ${input.kind}, ${input.text}, 'owed', ${Date.now()})
+        RETURNING operation_id`.length > 0
     );
   }
 
-  /**
-   * Close one work row, answering whether **this** call closed it. Detached
-   * delivery is at-least-once, so the answer is what makes a follow-up turn
-   * fire once per run rather than once per delivery.
-   */
-  closeWork(workId: string): boolean {
+  op(operationId: string): OpRow | null {
     this.#ensure();
-    return (
-      this.sql<{ work_id: string }>`
-        UPDATE da_step_work SET open = 0
-        WHERE work_id = ${workId} AND open = 1 RETURNING work_id`.length > 0
-    );
+    const row = this.sql<StoredOp>`
+      SELECT * FROM da_step_job_ops WHERE operation_id = ${operationId}`[0];
+    return row ? projectOp(row) : null;
+  }
+
+  /** Its session took it. */
+  acceptedOp(operationId: string): void {
+    this.#ensure();
+    this.sql`UPDATE da_step_job_ops SET state = 'accepted'
+      WHERE operation_id = ${operationId} AND state = 'owed'`;
+  }
+
+  /** Operations written and never taken: what a start submits again. */
+  owedOps(): OpRow[] {
+    this.#ensure();
+    return this.sql<StoredOp>`
+      SELECT * FROM da_step_job_ops WHERE state = 'owed'
+      ORDER BY created_at`.map(projectOp);
+  }
+
+  /** A job's operations whose run has not ended. */
+  liveOps(stepJobId: string): OpRow[] {
+    this.#ensure();
+    return this.sql<StoredOp>`
+      SELECT * FROM da_step_job_ops
+      WHERE step_job_id = ${stepJobId} AND state != 'ended'
+      ORDER BY created_at`.map(projectOp);
   }
 
   /**
-   * Claim a run's `settle`, answering whether **this** call claimed it. The
-   * finish hook fires again for a soft interruption followed by the real
-   * result, and again on a redelivery; a resource is released once.
+   * A run took the operation in, answering it, or `null` for one unknown here
+   * or already taken. Numbered in the order runs took them, which is what
+   * names a run's current task.
    */
-  claimSettle(workId: string): boolean {
+  foldOp(operationId: string, runId: string): OpRow | null {
     this.#ensure();
-    return (
-      this.sql<{ work_id: string }>`
-        UPDATE da_step_work SET settled = 1
-        WHERE work_id = ${workId} AND settled = 0 RETURNING work_id`.length > 0
-    );
+    const order =
+      (this.sql<{ n: number | null }>`
+        SELECT MAX(fold_order) AS n FROM da_step_job_ops`[0]?.n ?? 0) + 1;
+    const row = this.sql<StoredOp>`
+      UPDATE da_step_job_ops
+      SET state = 'folded', run_id = ${runId}, fold_order = ${order}
+      WHERE operation_id = ${operationId} AND state IN ('owed', 'accepted')
+      RETURNING *`[0];
+    return row ? projectOp(row) : null;
   }
 
   /**
-   * Close a work row and owe its job the follow-up turn, in one statement,
-   * answering whether **this** call closed it. Owed in the same write, so a
-   * crash before the submit leaves the follow-up to be sent rather than a job
-   * `working` with nothing left to answer it.
-   *
-   * The row still holds its job open until {@link endFollowUp}: two results
-   * that land before the first follow-up turn has run must not let that turn
-   * settle the job, or the second arrives to a closed one.
+   * Its run ended, or it never reached one. Answers the operation, or `null`
+   * if it had already ended.
    */
-  beginFollowUp(workId: string, followUp: FollowUp): boolean {
+  endOp(operationId: string, runId: string | null): OpRow | null {
     this.#ensure();
-    return (
-      this.sql<{ work_id: string }>`
-        UPDATE da_step_work SET open = 0, follow_up_json = ${JSON.stringify(followUp)}
-        WHERE work_id = ${workId} AND open = 1 RETURNING work_id`.length > 0
-    );
-  }
-
-  /** The follow-up a work row still owes, or `null`. */
-  followUp(workId: string): FollowUp | null {
-    this.#ensure();
-    const json = this.sql<{ follow_up_json: string | null }>`
-      SELECT follow_up_json FROM da_step_work WHERE work_id = ${workId}`[0]
-      ?.follow_up_json;
-    return json ? (JSON.parse(json) as FollowUp) : null;
-  }
-
-  /** The follow-up's turn has run, or its job closed without it. */
-  endFollowUp(workId: string): void {
-    this.#ensure();
-    this.sql`UPDATE da_step_work SET follow_up_json = NULL
-      WHERE work_id = ${workId}`;
+    const row = this.sql<StoredOp>`
+      UPDATE da_step_job_ops
+      SET state = 'ended', run_id = COALESCE(${runId}, run_id)
+      WHERE operation_id = ${operationId} AND state != 'ended'
+      RETURNING *`[0];
+    return row ? projectOp(row) : null;
   }
 
   /**
-   * Work rows whose follow-up turn has not run. Submitting one again is safe:
-   * the submission is idempotent on the follow-up's id.
+   * The operation a run took in last, of a job still open where there is one:
+   * the task the run works for now, whose its questions and its words are.
    */
-  pendingFollowUps(): string[] {
+  currentOp(contextId: string, runId: string): OpRow | null {
     this.#ensure();
-    return this.sql<{ work_id: string }>`
-      SELECT work_id FROM da_step_work WHERE follow_up_json IS NOT NULL`.map(
-      (r) => r.work_id
-    );
-  }
-
-  /** One job's work rows whose follow-up turn has not run, oldest first. */
-  owedFollowUps(stepJobId: string): string[] {
-    this.#ensure();
-    return this.sql<{ work_id: string }>`
-      SELECT work_id FROM da_step_work
-      WHERE step_job_id = ${stepJobId} AND follow_up_json IS NOT NULL
-      ORDER BY created_at ASC`.map((r) => r.work_id);
+    const row = this.sql<StoredOp>`
+      SELECT o.* FROM da_step_job_ops o
+      JOIN da_step_jobs j ON j.step_job_id = o.step_job_id
+      WHERE o.context_id = ${contextId} AND o.run_id = ${runId}
+        AND o.fold_order IS NOT NULL
+      ORDER BY j.state IN ('submitted', 'working', 'idle') DESC,
+               o.fold_order DESC
+      LIMIT 1`[0];
+    return row ? projectOp(row) : null;
   }
 
   /**
-   * How much work holds a job `working`: a run or wait still going, or one
-   * whose follow-up turn has not run. The settlement check.
+   * Whether an open job other than `stepJobId` has an operation live in the
+   * context: a run serving it is not this job's alone to stop.
    */
-  openWork(stepJobId: string): number {
+  sharesContext(contextId: string, stepJobId: string): boolean {
     this.#ensure();
     return (
       this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM da_step_work
-        WHERE step_job_id = ${stepJobId} AND kind IN ('detached', 'wait')
-          AND (open = 1 OR follow_up_json IS NOT NULL)`[0]?.n ?? 0
+        SELECT COUNT(*) AS n FROM da_step_job_ops o
+        JOIN da_step_jobs j ON j.step_job_id = o.step_job_id
+        WHERE o.context_id = ${contextId} AND o.step_job_id != ${stepJobId}
+          AND o.state != 'ended'
+          AND j.state IN ('submitted', 'working', 'idle')`[0]!.n > 0
     );
   }
 
-  /** Every open row of a job, awaited runs included — what a cancel stops. */
-  openWorkRows(stepJobId: string): WorkRow[] {
+  // --- contexts --------------------------------------------------------------
+
+  /** Record the session a context runs in. Idempotent. */
+  bindContext(contextId: string, session: string): void {
     this.#ensure();
-    return this.sql<StoredWork>`
-      SELECT * FROM da_step_work
-      WHERE step_job_id = ${stepJobId} AND open = 1`.map(projectWork);
+    this.sql`INSERT OR IGNORE INTO da_step_contexts (context_id, session)
+      VALUES (${contextId}, ${session})`;
   }
 
-  work(workId: string): WorkRow | null {
+  /** The context a session runs, and the last event read from it. */
+  contextOf(session: string): { contextId: string; cursor: number } | null {
     this.#ensure();
-    const row = this.sql<StoredWork>`
-      SELECT * FROM da_step_work WHERE work_id = ${workId}`[0];
-    return row ? projectWork(row) : null;
+    const row = this.sql<{ context_id: string; cursor: number }>`
+      SELECT context_id, cursor FROM da_step_contexts
+      WHERE session = ${session}`[0];
+    return row ? { contextId: row.context_id, cursor: row.cursor } : null;
   }
 
-  /** Every row of a job, closed ones included, oldest first. */
-  workRows(stepJobId: string): WorkRow[] {
+  /** The last event read from a context's session. */
+  cursor(contextId: string): number {
     this.#ensure();
-    return this.sql<StoredWork>`
-      SELECT * FROM da_step_work WHERE step_job_id = ${stepJobId}
-      ORDER BY created_at ASC`.map(projectWork);
+    return (
+      this.sql<{ cursor: number }>`
+        SELECT cursor FROM da_step_contexts
+        WHERE context_id = ${contextId}`[0]?.cursor ?? 0
+    );
+  }
+
+  /** Move a context's cursor to `seq`, never back. */
+  advance(contextId: string, seq: number): void {
+    this.#ensure();
+    this.sql`UPDATE da_step_contexts SET cursor = ${seq}
+      WHERE context_id = ${contextId} AND cursor < ${seq}`;
+  }
+
+  /** Contexts with an operation taken and not ended: what a start reads. */
+  liveContexts(): string[] {
+    this.#ensure();
+    return this.sql<{ context_id: string }>`
+      SELECT DISTINCT context_id FROM da_step_job_ops
+      WHERE state IN ('accepted', 'folded')`.map((r) => r.context_id);
+  }
+
+  // --- cancels owed to the host ----------------------------------------------
+
+  /**
+   * A job whose run was stopped for another task: its own task is canceled
+   * too, through the host, and this owes that until it held.
+   */
+  oweCancel(stepJobId: string): void {
+    this.#ensure();
+    this.sql`INSERT OR IGNORE INTO da_step_job_cancels (step_job_id, created_at)
+      VALUES (${stepJobId}, ${Date.now()})`;
+  }
+
+  owedCancels(): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT step_job_id FROM da_step_job_cancels`.map((r) => r.step_job_id);
+  }
+
+  cancelHeld(stepJobId: string): void {
+    this.#ensure();
+    this.sql`DELETE FROM da_step_job_cancels WHERE step_job_id = ${stepJobId}`;
   }
 
   // --- retention -----------------------------------------------------------
@@ -790,9 +851,10 @@ export class StepJobs {
       WHERE step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
     this.sql`DELETE FROM da_step_job_joins
       WHERE step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
-    this.sql`DELETE FROM da_step_work
-      WHERE created_at < ${before}
-        AND step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
+    this.sql`DELETE FROM da_step_job_ops
+      WHERE step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
+    this.sql`DELETE FROM da_step_job_cancels
+      WHERE step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
     this.sql`DELETE FROM da_step_task_hooks WHERE created_at < ${before}`;
   }
 }
@@ -803,22 +865,18 @@ function projectJob(row: StoredJob): JobRow {
     taskId: row.task_id,
     contextId: row.context_id,
     state: row.state,
-    job: row.job_json ? (JSON.parse(row.job_json) as StepJob) : null,
-    submissionId: row.submission_id
+    job: row.job_json ? (JSON.parse(row.job_json) as StepJob) : null
   };
 }
 
-function projectWork(row: StoredWork): WorkRow {
+function projectOp(row: StoredOp): OpRow {
   return {
-    workId: row.work_id,
+    operationId: row.operation_id,
     stepJobId: row.step_job_id,
-    kind: row.kind as WorkKind,
-    name: row.name,
-    scheduleId: row.schedule_id,
-    runtime: row.runtime_json
-      ? (JSON.parse(row.runtime_json) as Record<string, unknown>)
-      : undefined,
-    open: row.open === 1,
-    settled: row.settled === 1
+    contextId: row.context_id,
+    kind: row.kind as OpKind,
+    text: row.text,
+    state: row.state as OpState,
+    runId: row.run_id
   };
 }

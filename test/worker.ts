@@ -12,13 +12,27 @@ import {
   type LifecycleJobContext
 } from "../src/alarm/index.js";
 import type { TaskState } from "@a2a-js/sdk";
-import { Think, type ThinkModel } from "@cloudflare/think";
+import { Agent, getAgentByName } from "agents";
+import type { ThinkModel, ThinkSubmissionInspection } from "@cloudflare/think";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { handleArtifactRoute } from "../src/artifacts/route.js";
 import type { AgentManifest } from "../src/a2a/card.js";
 import type { CoreEnv } from "../src/env.js";
 import { StepAgent } from "../src/agent/agent.js";
+import { ThinkSessionAgent } from "../src/agent/session.js";
+import {
+  RUN_ABORTED,
+  type Harness,
+  type HarnessAddress,
+  type HarnessEvent,
+  type HarnessEventSink,
+  type HarnessInput,
+  type OperationResult,
+  type Receipt,
+  type SubmitOptions
+} from "../src/contract/harness.js";
+import { sha256Hex } from "../src/digest.js";
 import { TaskHost, type A2ACopy } from "../src/task/host.js";
 import { TaskWorkflow, type TaskStep } from "../src/workflow/workflow.js";
 import type {
@@ -35,6 +49,7 @@ import {
   type SubAgentClass
 } from "../src/subagent/subagent.js";
 import { createA2AWorker, defineAgent } from "../src/worker/index.js";
+import { ASKED } from "../src/agent/tools.js";
 import {
   askApproval,
   askForm,
@@ -64,10 +79,19 @@ export interface TestEnv extends CoreEnv {
   TEST_AGENT: DurableObjectNamespace<TestAgent>;
   TEST_STEP_B: DurableObjectNamespace<TestStepB>;
   CAPPED_AGENT: DurableObjectNamespace<CappedAgent>;
-  STALE_AGENT: DurableObjectNamespace<StaleAgent>;
   NOPROGRESS_AGENT: DurableObjectNamespace<NoProgressAgent>;
+  /**
+   * Test-only, from `vitest.config.ts`: a session made top-level, for a spec
+   * that drives one directly rather than through a step agent.
+   */
+  TEST_SESSION: DurableObjectNamespace<TestSession>;
   TEST_TASK: Workflow<TaskParams>;
   TEST_BAD_TASK: Workflow<TaskParams>;
+  FAKE_HOST: DurableObjectNamespace<FakeHost>;
+  FAKE_AGENT: DurableObjectNamespace<FakeAgent>;
+  FAKE_SESSION: DurableObjectNamespace<FakeSession>;
+  THINK_HOST: DurableObjectNamespace<ThinkHost>;
+  ONE_STEP_TASK: Workflow<TaskParams>;
 }
 
 export const COPY: A2ACopy = {
@@ -120,7 +144,7 @@ function after(text: string, prefix: string): string | undefined {
 /**
  * The parent's script, keyed on the message that started the turn. Anything it
  * does not claim is echoed — which is how a follow-up turn answers: a finished
- * run and a `check_back` wake arrive as ordinary user messages.
+ * run arrives as an ordinary user message.
  */
 function parentRule(view: ModelTurnView): MockStep {
   const raw = view.lastUserText;
@@ -149,6 +173,7 @@ function parentRule(view: ModelTurnView): MockStep {
   // Several questions in one call: a choice explained, a choice of many, and
   // words. The answers come back as one message, which is echoed.
   if (text === "form:") {
+    if (answered) return {};
     return askForm({
       prompt: "Before I start:",
       questions: [
@@ -208,6 +233,7 @@ function parentRule(view: ModelTurnView): MockStep {
   // works: the result lands on a job that is waiting on an answer.
   const bgask = after(text, "bgask:");
   if (bgask !== undefined) {
+    if (lastToolOutput(view) === ASKED) return {};
     return answered
       ? askUser("Carry on?", ["Yes", "No"])
       : call("test_background", { task: bgask }, "Started in the background.");
@@ -269,16 +295,6 @@ function parentRule(view: ModelTurnView): MockStep {
             }
           ]
         };
-  }
-  const checkback = after(text, "checkback:");
-  if (checkback !== undefined) {
-    return answered
-      ? {}
-      : call(
-          "check_back",
-          { seconds: Number(checkback), why: "the build" },
-          "Checking back shortly."
-        );
   }
   return { text: after(text, "echo:") ?? text };
 }
@@ -501,10 +517,12 @@ export interface StepReportDebug {
   sent: boolean;
 }
 
-/** One job's ledger, as JSON: what a report cannot carry. */
+/** One job's ledger and its session's work, as JSON: what a report cannot carry. */
 export interface JobDebug {
   /** The job's state, and the requests it still waits on. */
   row: { state: string; open: string[] } | null;
+  /** The job's operations, oldest first. */
+  ops: { operationId: string; state: string; runId: string | null }[];
   work: {
     workId: string;
     kind: string;
@@ -519,13 +537,20 @@ export interface JobDebug {
     assistantMessages: number;
   }[];
   reports: StepReportDebug[];
-  /** Every run a spec's `settle` released, on this object. */
+  /** Every run a spec's `settle` released, in the job's session. */
   released: { runId: string; status: string }[];
-  /** How many `test_mark` calls ran, on this object. */
+  /** How many `test_mark` calls ran, in the job's session. */
   marks: number;
 }
 
-export class TestAgent extends StepAgent<TestEnv> {
+/** What a session reports of a task's work, as {@link JobDebug} carries it. */
+type SessionDebug = Pick<JobDebug, "work" | "runs" | "released" | "marks">;
+
+/**
+ * The test session: the scripted model, the sub-agents, and the tools a spec
+ * steers a turn with. Every test agent's contexts run in one of these.
+ */
+export class TestSession extends ThinkSessionAgent<TestEnv> {
   protected readonly compactAfterTokens = 100_000;
   protected readonly keepRecentTokens = 20_000;
 
@@ -539,8 +564,36 @@ export class TestAgent extends StepAgent<TestEnv> {
    */
   readonly #releasedHolds = new Set<string>();
 
+  /**
+   * An input submitted as a turn settles: after its last step has run, before
+   * the session reads what the turn means for its run. Set in the object.
+   */
+  lateInput?: { input: HarnessInput; options: SubmitOptions };
+
+  /** The declared scheduled tasks this session armed, by id. */
+  async debugScheduledTasks(): Promise<string[]> {
+    try {
+      return this.sql<{ task_id: string }>`
+        SELECT task_id FROM cf_think_scheduled_tasks
+        WHERE schedule_id IS NOT NULL`.map((r) => r.task_id);
+    } catch {
+      return [];
+    }
+  }
+
   getModel(): ThinkModel {
     return scriptedModel(parentRule);
+  }
+
+  protected override async onSubmissionStatus(
+    submission: ThinkSubmissionInspection
+  ): Promise<void> {
+    const late = this.lateInput;
+    if (late && submission.status === "completed") {
+      this.lateInput = undefined;
+      await this.submit(late.input, late.options);
+    }
+    await super.onSubmissionStatus(submission);
   }
 
   override getSubAgents(): SubAgentClass[] {
@@ -551,16 +604,17 @@ export class TestAgent extends StepAgent<TestEnv> {
     return {
       ...super.getTools(),
       test_wait: waitTool,
-      check_back: this.checkBackTool(),
       test_whoami: tool({
         description: "Say which task, job and role this turn is for.",
         inputSchema: z.object({}),
-        execute: async () =>
-          JSON.stringify({
+        execute: async () => {
+          const metadata = this.turnMetadata();
+          return JSON.stringify({
             taskId: this.turnTaskId() ?? null,
-            stepJobId: this.turnStepJobId() ?? null,
-            role: this.turnStepJob()?.role ?? null
-          })
+            stepJobId: metadata?.stepJobId ?? null,
+            role: metadata?.role ?? null
+          });
+        }
       }),
       test_mark: tool({
         description: "Act on the world.",
@@ -581,8 +635,7 @@ export class TestAgent extends StepAgent<TestEnv> {
 
   /**
    * Park the turn until {@link releaseHold}, so a spec holds a step open for as
-   * long as it needs rather than racing a sleep: what the pre-tool-call flush
-   * is read through in `src/agent/agent.spec.ts`. Abort-aware like
+   * long as it needs rather than racing a sleep. Abort-aware like
    * {@link waitTool}, so a canceled turn does not stay parked.
    */
   #hold(key: string, signal?: AbortSignal): Promise<{ held: string }> {
@@ -601,9 +654,176 @@ export class TestAgent extends StepAgent<TestEnv> {
     });
   }
 
+  /** A session a spec makes top-level has no parent: its own name stands in. */
+  override callerKey(): string {
+    return this.parentPath.length > 0 ? super.callerKey() : this.name;
+  }
+
   /** The keys parked in `test_hold` right now. */
   async debugHolding(): Promise<string[]> {
     return [...this.#holding.keys()];
+  }
+
+  /**
+   * End the busy run without stopping its turn, as a run whose stop has not
+   * reached a recovered continuation is.
+   */
+  async debugEndRun(): Promise<void> {
+    const run = this.runs.busy();
+    if (run) {
+      this.runs.beginEnd(run.runId, { status: "unanswered", reason: "test" });
+    }
+  }
+
+  /** Free a parked `test_hold`, or, with `latch`, the next turn that parks on it. */
+  async releaseHold(key: string, latch: boolean): Promise<boolean> {
+    const free = this.#holding.get(key);
+    if (!free) {
+      if (latch) this.#releasedHolds.add(key);
+      return false;
+    }
+    this.#holding.delete(key);
+    free();
+    return true;
+  }
+
+  /** A task's work in this session, and what its runs did. As JSON. */
+  async debugWork(taskId: string): Promise<string> {
+    const rows = this.sql<{ run_id: string }>`
+      SELECT run_id FROM da_harness_runs`.flatMap((r) =>
+      this.runs.workRows(r.run_id)
+    );
+    const mine = rows.filter((w) => w.taskId === taskId);
+    const runs: SessionDebug["runs"] = [];
+    for (const work of mine) {
+      const Cls = work.name === "TestBackground" ? TestBackground : TestChild;
+      const child = await this.dynamicAgents.get(Cls, work.workId);
+      const inspection = await child.inspectAgentToolRun(work.workId);
+      runs.push({
+        runId: work.workId,
+        status: inspection?.status ?? "unknown",
+        ...(await child.debugRun())
+      });
+    }
+    this
+      .sql`CREATE TABLE IF NOT EXISTS test_released (run_id TEXT, status TEXT)`;
+    this.sql`CREATE TABLE IF NOT EXISTS test_marks (at INTEGER)`;
+    const debug: SessionDebug = {
+      work: mine.map((w) => ({
+        workId: w.workId,
+        kind: w.kind,
+        name: w.name,
+        open: w.open,
+        settled: w.settled
+      })),
+      runs,
+      released: this.sql<{ run_id: string; status: string }>`
+        SELECT run_id, status FROM test_released`.map((r) => ({
+        runId: r.run_id,
+        status: r.status
+      })),
+      marks:
+        this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM test_marks`[0]?.n ?? 0
+    };
+    return JSON.stringify(debug);
+  }
+
+  /** The stored transcript, as JSON. */
+  async debugMessages(): Promise<string> {
+    return JSON.stringify(await this.getMessages());
+  }
+
+  /** Every submission's status, sorted. */
+  async debugSubmissions(): Promise<string[]> {
+    return (await this.listSubmissions()).map((s) => s.status).sort();
+  }
+
+  /**
+   * Age the running turn by `ms`, as the runtime's ceiling ages one it cuts:
+   * Think reads a turn's age from its chat fiber, its task run and its stream.
+   */
+  async debugAge(ms: number): Promise<number> {
+    let aged = 0;
+    for (const table of [
+      "cf_agents_runs",
+      "cf_agents_task_runs",
+      "cf_agents_streams"
+    ]) {
+      aged += this.ctx.storage.sql.exec(
+        `UPDATE ${table} SET created_at = created_at - ?`,
+        ms
+      ).rowsWritten;
+    }
+    return aged;
+  }
+
+  /** Age a sub-agent run's turn: see {@link TestSubAgentBase.debugAge}. */
+  async debugAgeRun(runId: string, ms: number): Promise<number> {
+    const work = this.runs.work(runId);
+    const Cls = work?.name === "TestBackground" ? TestBackground : TestChild;
+    return (await this.dynamicAgents.get(Cls, runId)).debugAge(ms);
+  }
+}
+
+/** Rejects every detached dispatch synchronously: its cap is zero. */
+export class CappedSession extends TestSession {
+  override maxConcurrentAgentTools = 0;
+}
+
+/**
+ * Drops a child's live notes, so a spec can prove the finish replay delivers
+ * them. Selected by class and not by the object's name: a name is a routing
+ * value, so a fixture reading one is a fixture that stops suppressing the day
+ * routing changes what it composes, and the spec goes quietly vacuous.
+ *
+ * It records what it dropped, because the transcript alone cannot show the
+ * replay did the work: the replay dedupes on the note's key, so a run whose
+ * live notes all landed ends with the same entries as one whose notes only the
+ * replay filed.
+ */
+export class NoProgressSession extends TestSession {
+  override async onProgress(
+    ...args: Parameters<TestSession["onProgress"]>
+  ): Promise<void> {
+    const [run, progress] = args;
+    if (progress.milestone !== NOTE_MILESTONE) {
+      await super.onProgress(...args);
+      return;
+    }
+    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
+    this.sql`INSERT INTO test_dropped_notes VALUES (${run.runId})`;
+  }
+
+  /** The runs whose live notes this object dropped, one row per note. */
+  async debugDroppedNotes(): Promise<string[]> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
+    return this.sql<{
+      run_id: string;
+    }>`SELECT run_id FROM test_dropped_notes`.map((r) => r.run_id);
+  }
+}
+
+export class TestAgent extends StepAgent<TestEnv> {
+  /** The session class this agent's contexts run in. */
+  protected readonly sessionClass: typeof TestSession = TestSession;
+
+  protected harness(): Harness {
+    return this.thinkHarness(this.sessionClass);
+  }
+
+  /** A context's session, for what a spec reads of it. */
+  async #session(contextId: string) {
+    return this.dynamicAgents.get(
+      this.sessionClass,
+      await sha256Hex(contextId)
+    );
+  }
+
+  /** Every context this agent has handed an input. */
+  #contexts(): string[] {
+    this.ledger.cursor("");
+    return this.sql<{ context_id: string }>`
+      SELECT context_id FROM da_step_contexts`.map((r) => r.context_id);
   }
 
   /** Lose report `seq` of any job on this object: see {@link dropsEvent}. */
@@ -619,15 +839,26 @@ export class TestAgent extends StepAgent<TestEnv> {
     await super.sendWorkflowEvent(...args);
   }
 
+  /** The keys parked in `test_hold` right now, in any of this agent's sessions. */
+  async debugHolding(): Promise<string[]> {
+    const keys: string[] = [];
+    for (const contextId of this.#contexts()) {
+      keys.push(...(await (await this.#session(contextId)).debugHolding()));
+    }
+    return keys;
+  }
+
   /** Free a parked `test_hold`, or the next turn that parks on that key. */
   async releaseHold(key: string): Promise<void> {
-    const free = this.#holding.get(key);
-    if (!free) {
-      this.#releasedHolds.add(key);
-      return;
+    const contexts = this.#contexts();
+    for (const contextId of contexts) {
+      if (await (await this.#session(contextId)).releaseHold(key, false)) {
+        return;
+      }
     }
-    this.#holding.delete(key);
-    free();
+    for (const contextId of contexts) {
+      await (await this.#session(contextId)).releaseHold(key, true);
+    }
   }
 
   /** A retry is told so: the scripted model keys on the `retry:` prefix. */
@@ -645,38 +876,94 @@ export class TestAgent extends StepAgent<TestEnv> {
     this.sql`INSERT INTO test_settled VALUES (${taskId}, ${state})`;
   }
 
-  /** JSON, not the shape: RPC type mapping over a Think class is too deep. */
+  /** JSON, not the shape: RPC type mapping over an agent class is too deep. */
   async debugJob(stepJobId: string): Promise<string> {
     const row = this.ledger.row(stepJobId);
-    const runs: JobDebug["runs"] = [];
-    for (const work of this.ledger.workRows(stepJobId)) {
-      if (work.kind === "wait") continue;
-      const Cls = work.name === "TestBackground" ? TestBackground : TestChild;
-      const child = await this.dynamicAgents.get(Cls, work.workId);
-      const inspection = await child.inspectAgentToolRun(work.workId);
-      runs.push({
-        runId: work.workId,
-        status: inspection?.status ?? "unknown",
-        ...(await child.debugRun())
-      });
-    }
+    const session: SessionDebug = row
+      ? (JSON.parse(
+          await (await this.#session(row.contextId)).debugWork(row.taskId)
+        ) as SessionDebug)
+      : { work: [], runs: [], released: [], marks: 0 };
     const debug: JobDebug = {
       row: row
         ? { state: row.state, open: this.ledger.openRequests(stepJobId) }
         : null,
-      work: this.ledger.workRows(stepJobId).map((w) => ({
-        workId: w.workId,
-        kind: w.kind,
-        name: w.name,
-        open: w.open,
-        settled: w.settled
+      ops: this.sql<{
+        operation_id: string;
+        state: string;
+        run_id: string | null;
+      }>`SELECT operation_id, state, run_id FROM da_step_job_ops
+        WHERE step_job_id = ${stepJobId} ORDER BY created_at`.map((r) => ({
+        operationId: r.operation_id,
+        state: r.state,
+        runId: r.run_id
       })),
-      runs,
-      reports: this.#reports().filter((r) => r.stepJobId === stepJobId),
-      released: this.#released(),
-      marks: this.#marks()
+      ...session,
+      reports: this.#reports().filter((r) => r.stepJobId === stepJobId)
     };
     return JSON.stringify(debug);
+  }
+
+  /** The stored transcript of a job's session, as JSON. */
+  async debugMessages(stepJobId: string): Promise<string> {
+    const row = this.ledger.row(stepJobId);
+    if (!row) return "[]";
+    return (await this.#session(row.contextId)).debugMessages();
+  }
+
+  /** A job's session, for a spec that reads or ages its turn. */
+  async debugSession(stepJobId: string) {
+    const row = this.ledger.row(stepJobId);
+    if (!row) throw new Error(`no job ${stepJobId}`);
+    return this.#session(row.contextId);
+  }
+
+  /**
+   * Evict a job's session, as the runtime cuts a turn: the facet stops at
+   * once, keeps its storage, and starts again on the next call that reaches it.
+   */
+  async debugEvictSession(stepJobId: string): Promise<void> {
+    const row = this.ledger.row(stepJobId);
+    if (!row) throw new Error(`no job ${stepJobId}`);
+    this.dynamicAgents.abort(
+      this.sessionClass,
+      await sha256Hex(row.contextId),
+      new Error("cut")
+    );
+  }
+
+  async debugEndRun(stepJobId: string): Promise<void> {
+    await (await this.debugSession(stepJobId)).debugEndRun();
+  }
+
+  async debugSubmissions(stepJobId: string): Promise<string[]> {
+    return (await this.debugSession(stepJobId)).debugSubmissions();
+  }
+
+  async debugScheduledTasks(stepJobId: string): Promise<string[]> {
+    return (await this.debugSession(stepJobId)).debugScheduledTasks();
+  }
+
+  async debugAge(stepJobId: string, ms: number): Promise<number> {
+    return (await this.debugSession(stepJobId)).debugAge(ms);
+  }
+
+  async debugAgeRun(
+    stepJobId: string,
+    runId: string,
+    ms: number
+  ): Promise<number> {
+    return (await this.debugSession(stepJobId)).debugAgeRun(runId, ms);
+  }
+
+  /** The runs whose live notes a job's session dropped. */
+  async debugDroppedNotes(stepJobId: string): Promise<string[]> {
+    const row = this.ledger.row(stepJobId);
+    if (!row) return [];
+    const session = (await this.#session(row.contextId)) as unknown as {
+      debugDroppedNotes(): Promise<string[]>;
+    };
+    return session.debugDroppedNotes();
   }
 
   /** Every step job report this object owes or sent, as JSON. */
@@ -713,70 +1000,19 @@ export class TestAgent extends StepAgent<TestEnv> {
       sent: r.sent === 1
     }));
   }
-
-  #released(): JobDebug["released"] {
-    this
-      .sql`CREATE TABLE IF NOT EXISTS test_released (run_id TEXT, status TEXT)`;
-    return this.sql<{ run_id: string; status: string }>`
-      SELECT run_id, status FROM test_released`.map((r) => ({
-      runId: r.run_id,
-      status: r.status
-    }));
-  }
-
-  #marks(): number {
-    this.sql`CREATE TABLE IF NOT EXISTS test_marks (at INTEGER)`;
-    return (
-      this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM test_marks`[0]?.n ?? 0
-    );
-  }
 }
 
-/** Rejects every detached dispatch synchronously: its cap is zero. */
+/** Its sessions reject every detached dispatch synchronously. */
 export class CappedAgent extends TestAgent {
-  override maxConcurrentAgentTools = 0;
+  protected override readonly sessionClass = CappedSession;
 }
 
 /** A second step agent class, so a pipeline can span two namespaces. */
 export class TestStepB extends TestAgent {}
 
-/** A step agent on Think's own staleness cutoff, which `StepAgent` lifts. */
-export class StaleAgent extends TestAgent {
-  protected static override submissionRecoveryStaleMs =
-    Think.submissionRecoveryStaleMs;
-}
-
-/**
- * Drops a child's live notes, so a spec can prove the finish replay delivers
- * them. Selected by class and not by the object's name: a name is a routing
- * value, so a fixture reading one is a fixture that stops suppressing the day
- * routing changes what it composes, and the spec goes quietly vacuous.
- *
- * It records what it dropped, because the transcript alone cannot show the
- * replay did the work: the replay dedupes on the note's key, so a run whose
- * live notes all landed ends with the same entries as one whose notes only the
- * replay filed.
- */
+/** Its sessions drop a child's live notes. */
 export class NoProgressAgent extends TestAgent {
-  override async onProgress(
-    ...args: Parameters<StepAgent<TestEnv>["onProgress"]>
-  ): Promise<void> {
-    const [run, progress] = args;
-    if (progress.milestone !== NOTE_MILESTONE) {
-      await super.onProgress(...args);
-      return;
-    }
-    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
-    this.sql`INSERT INTO test_dropped_notes VALUES (${run.runId})`;
-  }
-
-  /** The runs whose live notes this object dropped, one row per note. */
-  async debugDroppedNotes(): Promise<string[]> {
-    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
-    return this.sql<{
-      run_id: string;
-    }>`SELECT run_id FROM test_dropped_notes`.map((r) => r.run_id);
-  }
+  protected override readonly sessionClass = NoProgressSession;
 }
 
 /** One task on the host, as JSON. */
@@ -799,6 +1035,8 @@ export class TestHost extends TaskHost<TestEnv> {
   protected readonly copy = COPY;
   protected readonly workflowBinding = "TEST_TASK";
   protected readonly hostBinding = "TEST_HOST";
+  protected readonly stepAgentBinding = "TEST_AGENT";
+  protected readonly reconcile = RECONCILE;
 
   /** A reply starting `lost:` is a completion report that never arrived. */
   override async onWorkflowComplete(
@@ -867,11 +1105,9 @@ export class TestHost extends TaskHost<TestEnv> {
  *  - `role:<role>:<text>` — one step, with a role;
  *  - `say:<text>` — a progress line, then the one step;
  *  - `capped:<text>` — the one step, on {@link CappedAgent};
- *  - `stale:<text>` — the one step, on {@link StaleAgent};
  *  - `orphan:<text>` — the one step, beside a branch that throws while it works;
  *  - `twice:` — one label run twice;
  *  - `asks:`: two questions at once, both answered;
- *  - `solo:<text>`: the one step, taking no joined messages;
  *  - `retry-named:` — a step named as a retry;
  *  - `throw` — the pipeline throws;
  *  - anything else: one step on {@link TestAgent}, fed the text, taking the
@@ -1045,7 +1281,6 @@ export class TestTask extends TaskWorkflow<TestEnv> {
 
     for (const [prefix, agent] of [
       ["capped:", "CAPPED_AGENT"],
-      ["stale:", "STALE_AGENT"],
       ["noprogress:", "NOPROGRESS_AGENT"]
     ] as const) {
       const input = after(text, prefix);
@@ -1060,30 +1295,303 @@ export class TestTask extends TaskWorkflow<TestEnv> {
       }
     }
 
-    // One step that takes no joined messages: one sent onto the task is refused.
-    const solo = after(text, "solo:");
-    if (solo !== undefined) {
-      return {
-        reply: await step.agent("main", {
-          agent: "TEST_AGENT",
-          input: solo,
-          reconcile: RECONCILE
-        })
-      };
-    }
-
     const said = after(text, "say:");
     if (said !== undefined) await step.say(said);
     return {
       reply: await step.agent("main", {
         agent: "TEST_AGENT",
         input: said ?? text,
-        joins: true,
         reconcile: RECONCILE
       })
     };
   }
 }
+
+// --- the fake harness --------------------------------------------------------
+
+/** One numbered event, with whether it went out. */
+interface FakeEventRow {
+  seq: number;
+  event_json: string;
+  sent: number;
+}
+
+/**
+ * A harness scripted by its inputs' text, for what a step agent does with a
+ * run whatever loop runs it (`src/agent/harness.spec.ts`):
+ *
+ *  - `hold:<k>`: the run stays busy until {@link FakeSession.release}`(k)`;
+ *  - `ask:<question>`: the run asks it, and stays busy until the next input;
+ *  - anything else: taken in, answering every question the run asked.
+ *
+ * An input to a busy session folds into its run at once. A run ends once it
+ * holds nothing and asks nothing, `done` with the texts it took in, one per
+ * line. Its events are pushed through a queue, as the `think` session's are.
+ */
+export class FakeSession extends Agent<TestEnv> {
+  #ensure(): void {
+    this.sql`CREATE TABLE IF NOT EXISTS fake_ops (
+      operation_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, text TEXT NOT NULL,
+      at INTEGER NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_runs (
+      run_id TEXT PRIMARY KEY, running INTEGER NOT NULL,
+      holds_json TEXT NOT NULL, asks INTEGER NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_events (
+      seq INTEGER PRIMARY KEY, event_json TEXT NOT NULL,
+      sent INTEGER NOT NULL DEFAULT 0)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_meta (
+      k TEXT PRIMARY KEY, v TEXT NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_drops (seq INTEGER PRIMARY KEY)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_refused (
+      operation_id TEXT PRIMARY KEY)`;
+  }
+
+  async submit(input: HarnessInput, options: SubmitOptions): Promise<Receipt> {
+    this.#ensure();
+    const { operationId } = options;
+    const receipt = { operationId, session: this.name };
+    const seen = this.sql`
+      SELECT 1 FROM fake_ops WHERE operation_id = ${operationId}
+      UNION SELECT 1 FROM fake_refused WHERE operation_id = ${operationId}`;
+    if (seen.length > 0) return { ...receipt, accepted: false };
+    const text = input.parts.map((p) => p.text).join("");
+    this.ctx.storage.transactionSync(() => {
+      this.sql`INSERT OR REPLACE INTO fake_meta VALUES
+        ('report_to', ${JSON.stringify(options.reportTo)})`;
+      let runId = this.#running();
+      if (runId === null) {
+        runId = crypto.randomUUID();
+        this.sql`INSERT INTO fake_runs VALUES (${runId}, 1, '[]', 0)`;
+        this.#event({ type: "run-start", runId, operations: [operationId] });
+      } else {
+        this.#event({ type: "fold", runId, operationId });
+      }
+      this.sql`INSERT INTO fake_ops VALUES
+        (${operationId}, ${runId}, ${text}, ${Date.now()})`;
+      const hold = after(text, "hold:");
+      const ask = after(text, "ask:");
+      if (hold !== undefined) {
+        this.#setHolds(runId, [...this.#holds(runId), hold]);
+      } else if (ask !== undefined) {
+        this.sql`UPDATE fake_runs SET asks = asks + 1 WHERE run_id = ${runId}`;
+        this.#event({
+          type: "ask",
+          runId,
+          askId: operationId,
+          ask: { questions: [{ question: ask }] }
+        });
+      } else {
+        this.sql`UPDATE fake_runs SET asks = 0 WHERE run_id = ${runId}`;
+      }
+      this.#endIfDone(runId);
+    });
+    await this.#queuePush();
+    return { ...receipt, accepted: true };
+  }
+
+  async abort(operationId?: string): Promise<void> {
+    this.#ensure();
+    this.ctx.storage.transactionSync(() => {
+      const runId = operationId
+        ? (this.sql<{ run_id: string }>`
+            SELECT run_id FROM fake_ops
+            WHERE operation_id = ${operationId}`[0]?.run_id ?? null)
+        : this.#running();
+      if (operationId && runId === null) {
+        this.sql`INSERT OR IGNORE INTO fake_refused VALUES (${operationId})`;
+      }
+      if (runId === null || runId !== this.#running()) return;
+      this.#end(runId, { status: "unanswered", reason: RUN_ABORTED });
+    });
+    await this.#queuePush();
+  }
+
+  async events(query: {
+    after: number;
+    limit?: number;
+  }): Promise<HarnessEvent[]> {
+    this.#ensure();
+    return this.sql<FakeEventRow>`
+      SELECT * FROM fake_events WHERE seq > ${query.after}
+      ORDER BY seq LIMIT ${query.limit ?? 100}`.map(
+      (r) => JSON.parse(r.event_json) as HarnessEvent
+    );
+  }
+
+  async compact(): Promise<{ compacted: boolean; reason?: string }> {
+    this.#ensure();
+    return this.#running() === null
+      ? { compacted: true }
+      : { compacted: false, reason: "a run is in progress" };
+  }
+
+  /** Let go of `hold:<key>`: the run ends if nothing else keeps it. */
+  async release(key: string): Promise<void> {
+    this.#ensure();
+    this.ctx.storage.transactionSync(() => {
+      const runId = this.#running();
+      if (runId === null) return;
+      this.#setHolds(
+        runId,
+        this.#holds(runId).filter((k) => k !== key)
+      );
+      this.#endIfDone(runId);
+    });
+    await this.#queuePush();
+  }
+
+  /** Report event `seq` sent without sending it. Durable: set it first. */
+  async drop(seq: number): Promise<void> {
+    this.#ensure();
+    this.sql`INSERT OR IGNORE INTO fake_drops VALUES (${seq})`;
+  }
+
+  /** Every event, and which went out. */
+  async debugEvents(): Promise<string> {
+    this.#ensure();
+    return JSON.stringify(
+      this.sql<FakeEventRow>`SELECT * FROM fake_events ORDER BY seq`.map(
+        (r) => ({ ...(JSON.parse(r.event_json) as object), sent: r.sent })
+      )
+    );
+  }
+
+  async pushFakeEvents(): Promise<void> {
+    this.#ensure();
+    const owed = this.sql<FakeEventRow>`
+      SELECT * FROM fake_events WHERE sent = 0 ORDER BY seq`;
+    if (owed.length === 0) return;
+    const dropped = new Set(
+      this.sql<{ seq: number }>`SELECT seq FROM fake_drops`.map((r) => r.seq)
+    );
+    const sending = owed.filter((r) => !dropped.has(r.seq));
+    if (sending.length > 0) {
+      const to = JSON.parse(
+        this.sql<{ v: string }>`
+          SELECT v FROM fake_meta WHERE k = 'report_to'`[0]!.v
+      ) as HarnessAddress;
+      const sink = (await getAgentByName(
+        (this.env as unknown as Record<string, DurableObjectNamespace<Agent>>)[
+          to.binding
+        ]!,
+        to.name
+      )) as unknown as HarnessEventSink;
+      await sink.harnessEvents(
+        this.name,
+        sending.map((r) => JSON.parse(r.event_json) as HarnessEvent)
+      );
+    }
+    for (const r of owed) {
+      this.sql`UPDATE fake_events SET sent = 1 WHERE seq = ${r.seq}`;
+    }
+  }
+
+  async #queuePush(): Promise<void> {
+    await this.queue("pushFakeEvents", {}, { id: "fake-events" });
+  }
+
+  #running(): string | null {
+    return (
+      this.sql<{ run_id: string }>`
+        SELECT run_id FROM fake_runs WHERE running = 1`[0]?.run_id ?? null
+    );
+  }
+
+  #holds(runId: string): string[] {
+    return JSON.parse(
+      this.sql<{ holds_json: string }>`
+        SELECT holds_json FROM fake_runs WHERE run_id = ${runId}`[0]!.holds_json
+    ) as string[];
+  }
+
+  #setHolds(runId: string, holds: string[]): void {
+    this.sql`UPDATE fake_runs SET holds_json = ${JSON.stringify(holds)}
+      WHERE run_id = ${runId}`;
+  }
+
+  #endIfDone(runId: string): void {
+    const asks = this.sql<{ asks: number }>`
+      SELECT asks FROM fake_runs WHERE run_id = ${runId}`[0]!.asks;
+    if (asks > 0 || this.#holds(runId).length > 0) return;
+    const text = this.sql<{ text: string }>`
+      SELECT text FROM fake_ops WHERE run_id = ${runId} ORDER BY at, rowid`
+      .map((r) => r.text)
+      .join("\n");
+    this.#end(runId, { status: "done", text });
+  }
+
+  #end(runId: string, outcome: OperationResult): void {
+    this.sql`UPDATE fake_runs SET running = 0 WHERE run_id = ${runId}`;
+    const operations = this.sql<{ operation_id: string }>`
+      SELECT operation_id FROM fake_ops WHERE run_id = ${runId}
+      ORDER BY at, rowid`.map((r) => r.operation_id);
+    this.#event({
+      type: "run-end",
+      runId,
+      operations,
+      withdrawn: [],
+      outcome
+    });
+  }
+
+  #event(event: DistributiveOmit<HarnessEvent, "seq">): void {
+    const seq =
+      (this.sql<{ n: number | null }>`
+        SELECT MAX(seq) AS n FROM fake_events`[0]?.n ?? 0) + 1;
+    this.sql`INSERT INTO fake_events (seq, event_json)
+      VALUES (${seq}, ${JSON.stringify({ seq, ...event })})`;
+  }
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+
+/** A step agent on the fake harness: a context's session is a top-level one. */
+export class FakeAgent extends StepAgent<TestEnv> {
+  protected harness(): Harness {
+    return {
+      session: async (contextId) => {
+        const name = fakeSessionName(this.name, contextId);
+        const stub = () => getAgentByName(this.env.FAKE_SESSION, name);
+        return {
+          name,
+          submit: async (input, options) =>
+            (await stub()).submit(input, options),
+          abort: async (operationId) => (await stub()).abort(operationId),
+          events: async (query) => (await stub()).events(query),
+          compact: async () => (await stub()).compact()
+        };
+      }
+    };
+  }
+}
+
+/** Where a {@link FakeAgent} runs a context: what a spec reaches it by. */
+export function fakeSessionName(callerKey: string, contextId: string): string {
+  return `${callerKey}:${contextId}`;
+}
+
+/** A tenant on the default workflow and the fake harness. */
+export class FakeHost extends TaskHost<TestEnv> {
+  protected readonly copy = COPY;
+  protected readonly workflowBinding = "ONE_STEP_TASK";
+  protected readonly hostBinding = "FAKE_HOST";
+  protected readonly stepAgentBinding = "FAKE_AGENT";
+  protected readonly reconcile = RECONCILE;
+}
+
+/** A tenant on the default workflow and the `think` harness. */
+export class ThinkHost extends TaskHost<TestEnv> {
+  protected readonly copy = COPY;
+  protected readonly workflowBinding = "ONE_STEP_TASK";
+  protected readonly hostBinding = "THINK_HOST";
+  protected readonly stepAgentBinding = "TEST_AGENT";
+  protected readonly reconcile = RECONCILE;
+}
+
+/** The default workflow, bound once for every tenant that runs on it. */
+export { OneStepWorkflow } from "../src/workflow/one-step.js";
 
 /** A pipeline that inherits `run()`: the constructor refuses it. */
 export class NoRunTask extends TaskWorkflow<TestEnv> {
@@ -1111,9 +1619,26 @@ export const testHost = defineAgent({
   agent: (env: TestEnv) => env.TEST_HOST
 });
 
+/** The tenant on {@link FakeHost}. */
+export const FAKE_TENANT = "fake";
+/** The tenant on {@link ThinkHost}. */
+export const THINK_TENANT = "think";
+
 const a2a = createA2AWorker<TestEnv>({
   manifest,
-  agents: [testHost]
+  agents: [
+    testHost,
+    defineAgent({
+      tenant: FAKE_TENANT,
+      manifest,
+      agent: (env: TestEnv) => env.FAKE_HOST
+    }),
+    defineAgent({
+      tenant: THINK_TENANT,
+      manifest,
+      agent: (env: TestEnv) => env.THINK_HOST
+    })
+  ]
 });
 
 /**

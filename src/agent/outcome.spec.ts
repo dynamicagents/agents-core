@@ -1,12 +1,12 @@
 import { describe, it, expect } from "vitest";
 import type { UIMessage } from "ai";
-import { latestStepJobId, readRunSummary, readTurn } from "./outcome.js";
+import { latestRunId, readRunSummary, readTurn } from "./outcome.js";
 
-const user = (id: string, stepJobId: string, text = "go"): UIMessage => ({
+const user = (id: string, runId: string, turn = 1, text = "go"): UIMessage => ({
   id,
   role: "user",
   parts: [{ type: "text", text }],
-  metadata: { turnMetadata: { taskId: "task", stepJobId, contextId: "c" } }
+  metadata: { turnMetadata: { taskId: "task", runId, turn } }
 });
 
 const assistant = (id: string, parts: UIMessage["parts"]): UIMessage => ({
@@ -31,14 +31,15 @@ const toolPart = (
   }) as UIMessage["parts"][number];
 
 describe("reading a turn", () => {
-  it("reads every assistant message after the task's message — a continuation is one of its own", () => {
+  it("reads every assistant message after the turn's input — a continuation is one of its own", () => {
     const outcome = readTurn(
       [
-        user("u1", "t1"),
+        user("u1", "run:1"),
         assistant("a1", [text("Looking. ")]),
         assistant("a2", [text("Found it.")])
       ],
-      "t1"
+      "run:1",
+      1
     );
     expect(outcome.reply).toBe("Looking. Found it.");
   });
@@ -46,139 +47,62 @@ describe("reading a turn", () => {
   it("answers with what was said after the last tool, not the narration before it", () => {
     const outcome = readTurn(
       [
-        user("u1", "t1"),
+        user("u1", "run:1"),
         assistant("a1", [
           text("Let me check."),
           toolPart("lookup", "output-available"),
           text("It is 4.")
         ])
       ],
-      "t1"
+      "run:1",
+      1
     );
     expect(outcome.reply).toBe("It is 4.");
     expect(outcome.text).toBe("Let me check.It is 4.");
   });
 
-  it("starts at the task's own latest message, not an earlier task's", () => {
+  it("starts after the turn's last input, not an earlier turn's", () => {
     const outcome = readTurn(
       [
-        user("u1", "t1"),
+        user("u1", "run:1", 1),
         assistant("a1", [text("first answer")]),
-        user("u2", "t2"),
+        user("u2", "run:1", 2),
+        user("u3", "run:1", 2),
         assistant("a2", [text("second answer")])
       ],
-      "t2"
+      "run:1",
+      2
     );
     expect(outcome.reply).toBe("second answer");
   });
 
-  it("finds the questions a turn ended on", () => {
-    const input = {
-      prompt: "Before I start:",
-      questions: [
-        {
-          question: "Which?",
-          header: "Pick",
-          options: [
-            { label: "A", description: "the first", example: "`a()`" },
-            { label: "B" }
-          ],
-          multiple: true
-        },
-        { question: "Name it?" }
-      ]
-    };
+  it("is empty for a turn that ended on a tool, as one a steer cut does", () => {
     const outcome = readTurn(
       [
-        user("u1", "t1"),
-        assistant("a1", [toolPart("ask_user", "input-available", input)])
-      ],
-      "t1"
-    );
-    expect(outcome.ask).toEqual({ toolCallId: "call-ask_user", ...input });
-  });
-
-  it("carries the artifact a question asks the person to approve", () => {
-    const outcome = readTurn(
-      [
-        user("u1", "t1"),
+        user("u1", "run:1"),
         assistant("a1", [
-          toolPart("ask_user", "input-available", {
-            questions: [
-              { question: "Approve the plan?", artifact: "plan-token" }
-            ]
-          })
+          text("Reading."),
+          toolPart("read", "output-available")
         ])
       ],
-      "t1"
+      "run:1",
+      1
     );
-    expect(outcome.ask).toEqual({
-      toolCallId: "call-ask_user",
-      questions: [{ question: "Approve the plan?", artifact: "plan-token" }]
-    });
+    expect(outcome.reply).toBe("");
   });
 
-  it("does not park on a question its own schema would refuse", () => {
-    for (const input of [
-      { questions: [] },
-      { questions: [{ question: "   " }] },
-      { questions: [{ question: "Which?", options: [{ label: "only one" }] }] },
-      // An approval offers its own two answers.
-      {
-        questions: [
-          {
-            question: "Approve?",
-            artifact: "plan-token",
-            options: [{ label: "Yes" }, { label: "No" }]
-          }
-        ]
-      },
-      // One artifact, asked about twice.
-      {
-        questions: [
-          { question: "Approve?", artifact: "plan-token" },
-          { question: "Really?", artifact: "plan-token" }
-        ]
-      },
-      // The shape before questions were a list.
-      { question: "Which?", options: ["A", "B"] }
-    ]) {
-      const outcome = readTurn(
-        [
-          user("u1", "t1"),
-          assistant("a1", [toolPart("ask_user", "input-available", input)])
-        ],
-        "t1"
-      );
-      expect(outcome.ask).toBeUndefined();
-    }
-  });
-
-  it("does not take an answered question for a pending one", () => {
-    const outcome = readTurn(
-      [
-        user("u1", "t1"),
-        assistant("a1", [
-          toolPart("ask_user", "output-available", {
-            questions: [{ question: "Which?" }]
-          })
-        ])
-      ],
-      "t1"
+  it("names the run a recovery is about from the latest user message", () => {
+    expect(latestRunId([user("u1", "run:2"), assistant("a1", [])])).toBe(
+      "run:2"
     );
-    expect(outcome.ask).toBeUndefined();
-  });
-
-  it("names the job a recovery is about from the latest user message", () => {
-    expect(latestStepJobId([user("u1", "t1"), assistant("a1", [])])).toBe("t1");
-    expect(latestStepJobId([])).toBeUndefined();
+    expect(latestRunId([])).toBeUndefined();
   });
 });
 
 describe("reading a sub-agent run's result", () => {
   it("reads a run whole across a continuation written as its own message", () => {
     const summary = readRunSummary([
-      user("u1", "t1", "fix the tests"),
+      user("u1", "t1", 1, "fix the tests"),
       assistant("a1", [
         text("I'll read the tests first."),
         toolPart("read", "output-error")

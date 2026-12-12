@@ -18,7 +18,7 @@
  *   to a client that asked for HTML or {@link artifactMarkdownResponse} to one
  *   that did not.
  * - **The emission** — {@link transcribeNote}, {@link settleTranscript} and
- *   {@link reopenTranscript}, which core's `StepAgent` already calls.
+ *   {@link reopenTranscript}, which core's `ThinkSessionAgent` already calls.
  *
  * **The binding is required**, and a deployment that omits it fails at DO
  * start with the lines it is missing — see

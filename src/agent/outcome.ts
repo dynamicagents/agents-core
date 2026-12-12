@@ -1,9 +1,4 @@
 import type { UIMessage } from "ai";
-import {
-  ASK_USER_TOOL_NAME,
-  askUserInputSchema,
-  type AskUserInput
-} from "./tools.js";
 
 /**
  * What a finished turn amounts to, read back out of the session.
@@ -16,40 +11,45 @@ import {
  * id — a continuation's stream does not carry the id of the message it extends
  * — and the next recovery extends that one instead. So a turn cut during its
  * recovery is several assistant messages, and the turn is every assistant
- * message after the user message that started it.
+ * message after the user messages that started it.
  */
-
-/** The questions the turn ended on, still waiting for their answers. */
-export interface PendingAsk extends AskUserInput {
-  toolCallId: string;
-}
 
 export interface TurnOutcome {
   /** Everything the assistant said this turn. */
   text: string;
   /**
-   * The text after the last tool part — what settles the task. The sentences
-   * before a tool call were pushed as progress when the call started.
+   * The text after the last tool part: what the run ends on. The sentences
+   * before a tool call were said as they were written.
    */
   reply: string;
-  ask?: PendingAsk;
 }
 
 type Part = UIMessage["parts"][number];
 
+/** Where a user message was stamped: the run and the turn that took it in. */
+export interface TurnStampKeys {
+  runId: string;
+  turn: number;
+}
+
 /**
- * Read one job's turn: every assistant message after the last user message
- * stamped with this job id. Think persists `metadata.turnMetadata` on the
- * submitted message so a recovered turn resolves the same way.
+ * Read one turn of a run: every assistant message after the last user message
+ * stamped with it. Think persists `metadata.turnMetadata` on each submitted
+ * message, so a recovered turn resolves the same way.
  */
 export function readTurn(
   messages: UIMessage[],
-  stepJobId: string
+  runId: string,
+  turn: number
 ): TurnOutcome {
   let start = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message.role === "user" && stepJobIdOf(message) === stepJobId) {
+    const stamp = stampOf(messages[i]);
+    if (
+      messages[i].role === "user" &&
+      stamp?.runId === runId &&
+      stamp.turn === turn
+    ) {
       start = i;
       break;
     }
@@ -60,8 +60,7 @@ export function readTurn(
     .flatMap((message) => message.parts);
   return {
     text: textOf(parts),
-    reply: textOf(parts.slice(lastToolIndex(parts) + 1)),
-    ask: pendingAsk(parts)
+    reply: textOf(parts.slice(lastToolIndex(parts) + 1))
   };
 }
 
@@ -84,18 +83,21 @@ export function readRunSummary(messages: UIMessage[]): string {
     .join("\n");
 }
 
-/** The step job a message was submitted for, from its `turnMetadata`. */
-export function stepJobIdOf(message: UIMessage): string | undefined {
+/** The run and turn a message was submitted for, from its `turnMetadata`. */
+export function stampOf(message: UIMessage): TurnStampKeys | undefined {
   const metadata = message.metadata as
-    { turnMetadata?: { stepJobId?: unknown } } | undefined;
-  const stepJobId = metadata?.turnMetadata?.stepJobId;
-  return typeof stepJobId === "string" ? stepJobId : undefined;
+    { turnMetadata?: { runId?: unknown; turn?: unknown } } | undefined;
+  const runId = metadata?.turnMetadata?.runId;
+  const turn = metadata?.turnMetadata?.turn;
+  return typeof runId === "string" && typeof turn === "number"
+    ? { runId, turn }
+    : undefined;
 }
 
-/** The job of the latest user message — the turn a recovery is about. */
-export function latestStepJobId(messages: UIMessage[]): string | undefined {
+/** The run of the latest user message: the turn a recovery is about. */
+export function latestRunId(messages: UIMessage[]): string | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "user") return stepJobIdOf(messages[i]);
+    if (messages[i].role === "user") return stampOf(messages[i])?.runId;
   }
   return undefined;
 }
@@ -115,27 +117,4 @@ function lastToolIndex(parts: Part[]): number {
       index = i;
   }
   return index;
-}
-
-/**
- * The `ask_user` call the turn ended on. `ask_user` has no `execute`, so the
- * turn ends with the call unanswered and Think completes the submission —
- * Think's documented pattern, not a failure. A settled part was answered.
- */
-function pendingAsk(parts: Part[]): PendingAsk | undefined {
-  for (let i = parts.length - 1; i >= 0; i--) {
-    if (parts[i].type !== `tool-${ASK_USER_TOOL_NAME}`) continue;
-    const call = parts[i] as {
-      toolCallId?: string;
-      state?: string;
-      input?: unknown;
-    };
-    if (call.state?.startsWith("output-")) return undefined;
-    // With no `execute`, nothing else holds the call to its schema: a question
-    // it would refuse is not parked on.
-    const input = askUserInputSchema.safeParse(call.input);
-    if (!input.success) return undefined;
-    return { toolCallId: call.toolCallId ?? "", ...input.data };
-  }
-  return undefined;
 }

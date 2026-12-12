@@ -373,9 +373,10 @@ export class A2ATasks {
    * — an unknown task, or one already settled. A task parked on a question is
    * eligible: a cancel is how it stops waiting. `task` is the canceled task a
    * caller already built (the request handler's carries its own status
-   * message). Owes the stop and the settle hooks, and no callback.
+   * message). Owes the stop and the settle hooks, and the callback only when
+   * `tell`: a cancel the gate asked for is one it already knows of.
    */
-  cancel(taskId: string, task?: Task): PlainTask | null {
+  cancel(taskId: string, task?: Task, tell = false): PlainTask | null {
     const row = this.#stored(taskId);
     if (!row || !OPEN.includes(row.state)) return null;
     const canceled = task ? (task as PlainTask) : parse(row.task_json);
@@ -390,7 +391,8 @@ export class A2ATasks {
       const rows = this.sql<{ task_id: string }>`
         UPDATE da_a2a_tasks
         SET state = 'canceled', task_json = ${serialize(canceled)},
-            delivery_key = NULL, hooks_pending = 1, stop_pending = 1,
+            delivery_key = ${tell ? "canceled" : null}, hooks_pending = 1,
+            stop_pending = 1,
             updated_at = ${Date.now()}
         WHERE task_id = ${taskId}
           AND state IN ('submitted', 'working', 'input-required')

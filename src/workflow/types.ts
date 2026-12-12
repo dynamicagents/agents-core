@@ -26,6 +26,10 @@ export interface TaskParams {
   jku: string;
   /** The host's own binding, which step agents reach it through. */
   hostBinding: string;
+  /** The step agent's binding a one-step workflow runs the task on. */
+  stepAgentBinding: string;
+  /** How long a one-step workflow waits on its job before it pulls. */
+  reconcile: Reconcile;
 }
 
 /**
@@ -49,6 +53,8 @@ export interface StepJob {
   workflow: { name: string; id: string };
   /** The task host, for progress lines. */
   host: { binding: string; name: string };
+  /** The step agent it runs on: where its context's session reports. */
+  agent: { binding: string; name: string };
 }
 
 /** What a step agent reports about a job, one event per report. */
@@ -137,6 +143,4 @@ export type ParkOutcome = "parked" | "closed";
 export interface NotedStepJob {
   stepJobId: string;
   binding: string;
-  /** Whether messages that join the task are relayed to this job. */
-  joins?: boolean;
 }

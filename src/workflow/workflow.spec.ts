@@ -16,11 +16,11 @@ import {
   type CapturedCallback
 } from "../testing/harness.js";
 import { TaskState } from "@a2a-js/sdk";
-import { A2A_ERROR_CODE } from "@a2a-js/sdk/errors";
 import { buildFailedTask } from "../a2a/notify.js";
 import { TEST_TENANT } from "../testing/auth.js";
 import worker, {
   COPY,
+  RECONCILE,
   type JobDebug,
   type StepReportDebug,
   type TaskDebug,
@@ -346,7 +346,9 @@ describe("G1: the edge → the host → the workflow", () => {
           callerKey: scope,
           caller: "",
           jku: turn.jku,
-          hostBinding: "TEST_HOST"
+          hostBinding: "TEST_HOST",
+          stepAgentBinding: "TEST_AGENT",
+          reconcile: RECONCILE
         };
         instance.runs.record(params);
         if (boundary === "create") {
@@ -566,12 +568,11 @@ describe("G5: stopping", () => {
       (d) => d.row?.state === "canceled"
     );
     expect(job.work.every((w) => !w.open)).toBe(true);
-    // Kept: the job's row and its conversation are still there.
-    const messages = await runInDurableObject(
-      agent,
-      async (a) => (await a.getMessages()).length
-    );
-    expect(messages).toBeGreaterThan(0);
+    // Kept: the job's row and its session's conversation are still there.
+    const messages = JSON.parse(
+      await agent.debugMessages(stepJobId)
+    ) as unknown[];
+    expect(messages.length).toBeGreaterThan(0);
     // The end-of-task notice reached the agent that ran the job.
     await until(
       "the notice",
@@ -634,19 +635,15 @@ describe("G5: stopping", () => {
       identity: { key, name: "Spec Caller", kind: "custom" },
       jku: "https://agent.test/.well-known/jwks.json",
       workflow: { name: "TEST_TASK", id: "none" },
-      host: { binding: "TEST_HOST", name: scope }
+      host: { binding: "TEST_HOST", name: scope },
+      agent: { binding: "TEST_AGENT", name: scope }
     };
     await agent.startStepJob(job);
     await pause(500);
     const row = await debug(stepJobId);
     expect(row.row?.state).toBe("canceled");
-    const submissions = await runInDurableObject(
-      agent,
-      (a) =>
-        a.sql<{ n: number }>`SELECT COUNT(*) AS n FROM cf_think_submissions`[0]
-          ?.n ?? 0
-    );
-    expect(submissions).toBe(0);
+    // No input was written, so none reached a session.
+    expect(row.ops).toEqual([]);
   });
 
   it("drops a report whose instance has ended", async () => {
@@ -665,6 +662,8 @@ describe("G5: stopping", () => {
         caller: "",
         jku: "https://agent.test/.well-known/jwks.json",
         hostBinding: "TEST_HOST",
+        stepAgentBinding: "TEST_AGENT",
+        reconcile: RECONCILE,
         __agentName: scope,
         __agentBinding: "TEST_HOST",
         __workflowName: "TEST_TASK"
@@ -685,7 +684,8 @@ describe("G5: stopping", () => {
       identity: { key, name: "Spec Caller", kind: "custom" },
       jku: "https://agent.test/.well-known/jwks.json",
       workflow: { name: "TEST_TASK", id: instanceId },
-      host: { binding: "TEST_HOST", name: scope }
+      host: { binding: "TEST_HOST", name: scope },
+      agent: { binding: "TEST_AGENT", name: scope }
     });
     const sent = await until(
       "the report dropped",
@@ -944,32 +944,6 @@ describe("G10: a message that joins the task", () => {
     });
     const body = await res.json<{ error?: { message: string } }>();
     expect(body.error?.message).toContain("does not parse");
-  });
-
-  it("is refused by a task whose step takes none, so the caller starts another", async () => {
-    const { harness } = setup("g10-solo");
-    using _ = harness.interceptGate();
-    const task = await harness.send("solo:bgdelegate:sleep:3");
-    await harness.waitForState(task.id, "TASK_STATE_WORKING");
-    const res = await harness.rpc({
-      jsonrpc: "2.0",
-      id: 4,
-      method: "SendMessage",
-      params: {
-        tenant: TEST_TENANT,
-        message: {
-          messageId: crypto.randomUUID(),
-          role: "ROLE_USER",
-          taskId: task.id,
-          parts: [{ text: "and one more thing" }]
-        },
-        configuration: {
-          taskPushNotificationConfig: { url: harness.pushUrl, token: "tok" }
-        }
-      }
-    });
-    const body = await res.json<{ error?: { code: number } }>();
-    expect(body.error?.code).toBe(A2A_ERROR_CODE.UNSUPPORTED_OPERATION);
   });
 });
 

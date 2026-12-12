@@ -1,5 +1,6 @@
 /**
- * The plugin contract — the only thing core and a plugin package both name.
+ * The plugin contract and the harness contract: what core and a plugin
+ * package both name.
  *
  * Re-exported from the package root as well, so a plugin author writes
  * `import { definePlugin } from "@dynamicagents/agents-core"` and nothing else.
@@ -22,6 +23,21 @@ export type {
   SubAgentSpec,
   SubAgentTranscriptContext
 } from "./subagent.js";
+
+export {
+  RUN_ABORTED,
+  type Harness,
+  type HarnessAddress,
+  type HarnessAsk,
+  type HarnessEvent,
+  type HarnessEventSink,
+  type HarnessInput,
+  type HarnessQuestion,
+  type HarnessSession,
+  type OperationResult,
+  type Receipt,
+  type SubmitOptions
+} from "./harness.js";
 
 export {
   PluginSetupError,
