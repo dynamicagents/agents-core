@@ -56,7 +56,7 @@ export type SessionClass = new (
 /** What the identity reaches of its task host. */
 interface HostStub {
   progress(taskId: string, text: string, key: string): Promise<void>;
-  cancelTask(taskId: string): Promise<unknown>;
+  cancelTask(taskId: string, options: { tell: boolean }): Promise<unknown>;
 }
 
 /**
@@ -747,12 +747,15 @@ export abstract class StepAgent<
 
   /**
    * Ask the host to cancel the task of a job whose run was stopped for another
-   * task. The host's guarded flip decides, and its stop reaches this job's
-   * {@link cancelStepJob}. Throws, so the queue retries.
+   * task, and to tell the gate, which asked for none. The host's guarded flip
+   * decides, and its stop reaches this job's {@link cancelStepJob}. Throws, so
+   * the queue retries.
    */
   async cancelFoldedTask(payload: { stepJobId: string }): Promise<void> {
     const job = this.ledger.job(payload.stepJobId);
-    if (job) await (await this.#host(job)).cancelTask(job.taskId);
+    if (job) {
+      await (await this.#host(job)).cancelTask(job.taskId, { tell: true });
+    }
     this.ledger.cancelHeld(payload.stepJobId);
   }
 

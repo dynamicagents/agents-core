@@ -12,7 +12,8 @@ import {
   type LifecycleJobContext
 } from "../src/alarm/index.js";
 import type { TaskState } from "@a2a-js/sdk";
-import type { ThinkModel } from "@cloudflare/think";
+import { Agent, getAgentByName } from "agents";
+import type { ThinkModel, ThinkSubmissionInspection } from "@cloudflare/think";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { handleArtifactRoute } from "../src/artifacts/route.js";
@@ -20,7 +21,17 @@ import type { AgentManifest } from "../src/a2a/card.js";
 import type { CoreEnv } from "../src/env.js";
 import { StepAgent } from "../src/agent/agent.js";
 import { ThinkSessionAgent } from "../src/agent/session.js";
-import type { Harness } from "../src/contract/harness.js";
+import {
+  RUN_ABORTED,
+  type Harness,
+  type HarnessAddress,
+  type HarnessEvent,
+  type HarnessEventSink,
+  type HarnessInput,
+  type OperationResult,
+  type Receipt,
+  type SubmitOptions
+} from "../src/contract/harness.js";
 import { sha256Hex } from "../src/digest.js";
 import { TaskHost, type A2ACopy } from "../src/task/host.js";
 import { TaskWorkflow, type TaskStep } from "../src/workflow/workflow.js";
@@ -76,6 +87,11 @@ export interface TestEnv extends CoreEnv {
   TEST_SESSION: DurableObjectNamespace<TestSession>;
   TEST_TASK: Workflow<TaskParams>;
   TEST_BAD_TASK: Workflow<TaskParams>;
+  FAKE_HOST: DurableObjectNamespace<FakeHost>;
+  FAKE_AGENT: DurableObjectNamespace<FakeAgent>;
+  FAKE_SESSION: DurableObjectNamespace<FakeSession>;
+  THINK_HOST: DurableObjectNamespace<ThinkHost>;
+  ONE_STEP_TASK: Workflow<TaskParams>;
 }
 
 export const COPY: A2ACopy = {
@@ -548,8 +564,25 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
    */
   readonly #releasedHolds = new Set<string>();
 
+  /**
+   * An input submitted as a turn settles: after its last step has run, before
+   * the session reads what the turn means for its run. Set in the object.
+   */
+  lateInput?: { input: HarnessInput; options: SubmitOptions };
+
   getModel(): ThinkModel {
     return scriptedModel(parentRule);
+  }
+
+  protected override async onSubmissionStatus(
+    submission: ThinkSubmissionInspection
+  ): Promise<void> {
+    const late = this.lateInput;
+    if (late && submission.status === "completed") {
+      this.lateInput = undefined;
+      await this.submit(late.input, late.options);
+    }
+    await super.onSubmissionStatus(submission);
   }
 
   override getSubAgents(): SubAgentClass[] {
@@ -1259,6 +1292,286 @@ export class TestTask extends TaskWorkflow<TestEnv> {
   }
 }
 
+// --- the fake harness --------------------------------------------------------
+
+/** One numbered event, with whether it went out. */
+interface FakeEventRow {
+  seq: number;
+  event_json: string;
+  sent: number;
+}
+
+/**
+ * A harness scripted by its inputs' text, for what a step agent does with a
+ * run whatever loop runs it (`src/agent/harness.spec.ts`):
+ *
+ *  - `hold:<k>`: the run stays busy until {@link FakeSession.release}`(k)`;
+ *  - `ask:<question>`: the run asks it, and stays busy until the next input;
+ *  - anything else: taken in, answering every question the run asked.
+ *
+ * An input to a busy session folds into its run at once. A run ends once it
+ * holds nothing and asks nothing, `done` with the texts it took in, one per
+ * line. Its events are pushed through a queue, as the `think` session's are.
+ */
+export class FakeSession extends Agent<TestEnv> {
+  #ensure(): void {
+    this.sql`CREATE TABLE IF NOT EXISTS fake_ops (
+      operation_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, text TEXT NOT NULL,
+      at INTEGER NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_runs (
+      run_id TEXT PRIMARY KEY, running INTEGER NOT NULL,
+      holds_json TEXT NOT NULL, asks INTEGER NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_events (
+      seq INTEGER PRIMARY KEY, event_json TEXT NOT NULL,
+      sent INTEGER NOT NULL DEFAULT 0)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_meta (
+      k TEXT PRIMARY KEY, v TEXT NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_drops (seq INTEGER PRIMARY KEY)`;
+  }
+
+  async submit(input: HarnessInput, options: SubmitOptions): Promise<Receipt> {
+    this.#ensure();
+    const { operationId } = options;
+    const receipt = { operationId, session: this.name };
+    const seen = this.sql`
+      SELECT 1 FROM fake_ops WHERE operation_id = ${operationId}`;
+    if (seen.length > 0) return { ...receipt, accepted: false };
+    const text = input.parts.map((p) => p.text).join("");
+    this.ctx.storage.transactionSync(() => {
+      this.sql`INSERT OR REPLACE INTO fake_meta VALUES
+        ('report_to', ${JSON.stringify(options.reportTo)})`;
+      let runId = this.#running();
+      if (runId === null) {
+        runId = crypto.randomUUID();
+        this.sql`INSERT INTO fake_runs VALUES (${runId}, 1, '[]', 0)`;
+        this.#event({ type: "run-start", runId, operations: [operationId] });
+      } else {
+        this.#event({ type: "fold", runId, operationId });
+      }
+      this.sql`INSERT INTO fake_ops VALUES
+        (${operationId}, ${runId}, ${text}, ${Date.now()})`;
+      const hold = after(text, "hold:");
+      const ask = after(text, "ask:");
+      if (hold !== undefined) {
+        this.#setHolds(runId, [...this.#holds(runId), hold]);
+      } else if (ask !== undefined) {
+        this.sql`UPDATE fake_runs SET asks = asks + 1 WHERE run_id = ${runId}`;
+        this.#event({
+          type: "ask",
+          runId,
+          askId: operationId,
+          ask: { questions: [{ question: ask }] }
+        });
+      } else {
+        this.sql`UPDATE fake_runs SET asks = 0 WHERE run_id = ${runId}`;
+      }
+      this.#endIfDone(runId);
+    });
+    await this.#queuePush();
+    return { ...receipt, accepted: true };
+  }
+
+  async abort(operationId?: string): Promise<void> {
+    this.#ensure();
+    this.ctx.storage.transactionSync(() => {
+      const runId = operationId
+        ? (this.sql<{ run_id: string }>`
+            SELECT run_id FROM fake_ops
+            WHERE operation_id = ${operationId}`[0]?.run_id ?? null)
+        : this.#running();
+      if (runId === null || runId !== this.#running()) return;
+      this.#end(runId, { status: "unanswered", reason: RUN_ABORTED });
+    });
+    await this.#queuePush();
+  }
+
+  async events(query: {
+    after: number;
+    limit?: number;
+  }): Promise<HarnessEvent[]> {
+    this.#ensure();
+    return this.sql<FakeEventRow>`
+      SELECT * FROM fake_events WHERE seq > ${query.after}
+      ORDER BY seq LIMIT ${query.limit ?? 100}`.map(
+      (r) => JSON.parse(r.event_json) as HarnessEvent
+    );
+  }
+
+  async compact(): Promise<{ compacted: boolean; reason?: string }> {
+    this.#ensure();
+    return this.#running() === null
+      ? { compacted: true }
+      : { compacted: false, reason: "a run is in progress" };
+  }
+
+  /** Let go of `hold:<key>`: the run ends if nothing else keeps it. */
+  async release(key: string): Promise<void> {
+    this.#ensure();
+    this.ctx.storage.transactionSync(() => {
+      const runId = this.#running();
+      if (runId === null) return;
+      this.#setHolds(
+        runId,
+        this.#holds(runId).filter((k) => k !== key)
+      );
+      this.#endIfDone(runId);
+    });
+    await this.#queuePush();
+  }
+
+  /** Report event `seq` sent without sending it. Durable: set it first. */
+  async drop(seq: number): Promise<void> {
+    this.#ensure();
+    this.sql`INSERT OR IGNORE INTO fake_drops VALUES (${seq})`;
+  }
+
+  /** Every event, and which went out. */
+  async debugEvents(): Promise<string> {
+    this.#ensure();
+    return JSON.stringify(
+      this.sql<FakeEventRow>`SELECT * FROM fake_events ORDER BY seq`.map(
+        (r) => ({ ...(JSON.parse(r.event_json) as object), sent: r.sent })
+      )
+    );
+  }
+
+  async pushFakeEvents(): Promise<void> {
+    this.#ensure();
+    const owed = this.sql<FakeEventRow>`
+      SELECT * FROM fake_events WHERE sent = 0 ORDER BY seq`;
+    if (owed.length === 0) return;
+    const dropped = new Set(
+      this.sql<{ seq: number }>`SELECT seq FROM fake_drops`.map((r) => r.seq)
+    );
+    const sending = owed.filter((r) => !dropped.has(r.seq));
+    if (sending.length > 0) {
+      const to = JSON.parse(
+        this.sql<{ v: string }>`
+          SELECT v FROM fake_meta WHERE k = 'report_to'`[0]!.v
+      ) as HarnessAddress;
+      const sink = (await getAgentByName(
+        (this.env as unknown as Record<string, DurableObjectNamespace<Agent>>)[
+          to.binding
+        ]!,
+        to.name
+      )) as unknown as HarnessEventSink;
+      await sink.harnessEvents(
+        this.name,
+        sending.map((r) => JSON.parse(r.event_json) as HarnessEvent)
+      );
+    }
+    for (const r of owed) {
+      this.sql`UPDATE fake_events SET sent = 1 WHERE seq = ${r.seq}`;
+    }
+  }
+
+  async #queuePush(): Promise<void> {
+    await this.queue("pushFakeEvents", {}, { id: "fake-events" });
+  }
+
+  #running(): string | null {
+    return (
+      this.sql<{ run_id: string }>`
+        SELECT run_id FROM fake_runs WHERE running = 1`[0]?.run_id ?? null
+    );
+  }
+
+  #holds(runId: string): string[] {
+    return JSON.parse(
+      this.sql<{ holds_json: string }>`
+        SELECT holds_json FROM fake_runs WHERE run_id = ${runId}`[0]!.holds_json
+    ) as string[];
+  }
+
+  #setHolds(runId: string, holds: string[]): void {
+    this.sql`UPDATE fake_runs SET holds_json = ${JSON.stringify(holds)}
+      WHERE run_id = ${runId}`;
+  }
+
+  #endIfDone(runId: string): void {
+    const asks = this.sql<{ asks: number }>`
+      SELECT asks FROM fake_runs WHERE run_id = ${runId}`[0]!.asks;
+    if (asks > 0 || this.#holds(runId).length > 0) return;
+    const text = this.sql<{ text: string }>`
+      SELECT text FROM fake_ops WHERE run_id = ${runId} ORDER BY at, rowid`
+      .map((r) => r.text)
+      .join("\n");
+    this.#end(runId, { status: "done", text });
+  }
+
+  #end(runId: string, outcome: OperationResult): void {
+    this.sql`UPDATE fake_runs SET running = 0 WHERE run_id = ${runId}`;
+    const operations = this.sql<{ operation_id: string }>`
+      SELECT operation_id FROM fake_ops WHERE run_id = ${runId}
+      ORDER BY at, rowid`.map((r) => r.operation_id);
+    this.#event({
+      type: "run-end",
+      runId,
+      operations,
+      withdrawn: [],
+      outcome
+    });
+  }
+
+  #event(event: DistributiveOmit<HarnessEvent, "seq">): void {
+    const seq =
+      (this.sql<{ n: number | null }>`
+        SELECT MAX(seq) AS n FROM fake_events`[0]?.n ?? 0) + 1;
+    this.sql`INSERT INTO fake_events (seq, event_json)
+      VALUES (${seq}, ${JSON.stringify({ seq, ...event })})`;
+  }
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+
+/** A step agent on the fake harness: a context's session is a top-level one. */
+export class FakeAgent extends StepAgent<TestEnv> {
+  protected harness(): Harness {
+    return {
+      session: async (contextId) => {
+        const name = fakeSessionName(this.name, contextId);
+        const stub = () => getAgentByName(this.env.FAKE_SESSION, name);
+        return {
+          name,
+          submit: async (input, options) =>
+            (await stub()).submit(input, options),
+          abort: async (operationId) => (await stub()).abort(operationId),
+          events: async (query) => (await stub()).events(query),
+          compact: async () => (await stub()).compact()
+        };
+      }
+    };
+  }
+}
+
+/** Where a {@link FakeAgent} runs a context: what a spec reaches it by. */
+export function fakeSessionName(callerKey: string, contextId: string): string {
+  return `${callerKey}:${contextId}`;
+}
+
+/** A tenant on the default workflow and the fake harness. */
+export class FakeHost extends TaskHost<TestEnv> {
+  protected readonly copy = COPY;
+  protected readonly workflowBinding = "ONE_STEP_TASK";
+  protected readonly hostBinding = "FAKE_HOST";
+  protected readonly stepAgentBinding = "FAKE_AGENT";
+  protected readonly reconcile = RECONCILE;
+}
+
+/** A tenant on the default workflow and the `think` harness. */
+export class ThinkHost extends TaskHost<TestEnv> {
+  protected readonly copy = COPY;
+  protected readonly workflowBinding = "ONE_STEP_TASK";
+  protected readonly hostBinding = "THINK_HOST";
+  protected readonly stepAgentBinding = "TEST_AGENT";
+  protected readonly reconcile = RECONCILE;
+}
+
+/** The default workflow, bound once for both tenants that run on it. */
+export { OneStepWorkflow } from "../src/workflow/one-step.js";
+
 /** A pipeline that inherits `run()`: the constructor refuses it. */
 export class NoRunTask extends TaskWorkflow<TestEnv> {
   protected async pipeline(): Promise<PipelineResult> {
@@ -1285,9 +1598,26 @@ export const testHost = defineAgent({
   agent: (env: TestEnv) => env.TEST_HOST
 });
 
+/** The tenant on {@link FakeHost}. */
+export const FAKE_TENANT = "fake";
+/** The tenant on {@link ThinkHost}. */
+export const THINK_TENANT = "think";
+
 const a2a = createA2AWorker<TestEnv>({
   manifest,
-  agents: [testHost]
+  agents: [
+    testHost,
+    defineAgent({
+      tenant: FAKE_TENANT,
+      manifest,
+      agent: (env: TestEnv) => env.FAKE_HOST
+    }),
+    defineAgent({
+      tenant: THINK_TENANT,
+      manifest,
+      agent: (env: TestEnv) => env.THINK_HOST
+    })
+  ]
 });
 
 /**

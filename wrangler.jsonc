@@ -29,6 +29,12 @@
       { "name": "CAPPED_AGENT", "class_name": "CappedAgent" },
       { "name": "NOPROGRESS_AGENT", "class_name": "NoProgressAgent" },
       { "name": "ARTIFACTS", "class_name": "Artifacts" },
+      // Two tenants on the default workflow: one on a fake harness whose
+      // sessions are objects of their own, one on the `think` harness.
+      { "name": "FAKE_HOST", "class_name": "FakeHost" },
+      { "name": "FAKE_AGENT", "class_name": "FakeAgent" },
+      { "name": "FAKE_SESSION", "class_name": "FakeSession" },
+      { "name": "THINK_HOST", "class_name": "ThinkHost" },
       // The `/alarm` specs' hosts, `PlainScheduled` and `DelegatingScheduled` —
       // see `test/worker.ts`.
       { "name": "PLAIN_SCHEDULED", "class_name": "PlainScheduled" },
@@ -36,10 +42,16 @@
     ]
   },
 
-  // `TestTask` is the pipeline every task runs; `NoRunTask` inherits `run()`,
-  // which the base class refuses.
+  // `TestTask` is the pipeline the main tenant runs; `NoRunTask` inherits
+  // `run()`, which the base class refuses. `OneStepWorkflow` is core's own, one
+  // binding for both tenants on it.
   "workflows": [
     { "name": "test-task", "binding": "TEST_TASK", "class_name": "TestTask" },
+    {
+      "name": "one-step-task",
+      "binding": "ONE_STEP_TASK",
+      "class_name": "OneStepWorkflow"
+    },
     {
       "name": "test-bad-task",
       "binding": "TEST_BAD_TASK",
@@ -69,6 +81,12 @@
     },
     {
       "tag": "v5",
+      "new_sqlite_classes": [
+        "FakeHost",
+        "FakeAgent",
+        "FakeSession",
+        "ThinkHost"
+      ],
       "deleted_classes": ["StaleAgent"]
     }
   ]

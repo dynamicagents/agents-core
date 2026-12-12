@@ -8,7 +8,7 @@ import type {
   TurnContext
 } from "@cloudflare/think";
 import type { UIMessage } from "ai";
-import { RUN_ABORTED } from "../contract/harness.js";
+import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
 import type { TestEnv, TestSession } from "../../test/worker.js";
 
 /**
@@ -202,5 +202,88 @@ describe("a run's work", () => {
           SELECT COUNT(*) AS n FROM da_harness_ops WHERE internal = 1`[0]?.n
       ).toBe(1);
     });
+  });
+});
+
+/** An input of one text part. */
+const text = (t: string) => ({ parts: [{ type: "text" as const, text: t }] });
+
+/**
+ * Read the session's events until one ends a run, then send them, so no push
+ * is still queued when the pool closes.
+ */
+async function ranToEnd(
+  stub: DurableObjectStub<TestSession>
+): Promise<HarnessEvent[]> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const events = await runInDurableObject(stub, (instance: TestSession) =>
+      instance.events({ after: 0 })
+    );
+    if (events.some((e) => e.type === "run-end")) {
+      await runInDurableObject(stub, (instance: TestSession) =>
+        instance.pushHarnessEvents()
+      );
+      return events;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`no run ended: ${JSON.stringify(events)}`);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+describe("an input", () => {
+  it("submitted again under its id is accepted once", async () => {
+    const stub = session();
+    const receipts = await runInDurableObject(
+      stub,
+      async (instance: TestSession) => [
+        await instance.submit(text("echo:once"), {
+          operationId: "op-1",
+          reportTo: REPORT_TO
+        }),
+        await instance.submit(text("echo:once"), {
+          operationId: "op-1",
+          reportTo: REPORT_TO
+        })
+      ]
+    );
+    expect(receipts.map((r) => r.accepted)).toEqual([true, false]);
+
+    const events = await ranToEnd(stub);
+    expect(events.filter((e) => e.type === "run-start")).toEqual([
+      expect.objectContaining({ operations: ["op-1"] })
+    ]);
+    expect(events.at(-1)).toEqual(
+      expect.objectContaining({
+        operations: ["op-1"],
+        outcome: { status: "done", text: "once" }
+      })
+    );
+  });
+
+  it("that lands after a turn's last step is the run's next turn, not a run of its own", async () => {
+    const stub = session();
+    await runInDurableObject(stub, async (instance: TestSession) => {
+      instance.lateInput = {
+        input: text("echo:two"),
+        options: { operationId: "op-2", reportTo: REPORT_TO }
+      };
+      await instance.submit(text("echo:one"), {
+        operationId: "op-1",
+        reportTo: REPORT_TO
+      });
+    });
+
+    const events = await ranToEnd(stub);
+    expect(events.filter((e) => e.type === "run-start")).toHaveLength(1);
+    expect(events.at(-1)).toEqual(
+      expect.objectContaining({
+        type: "run-end",
+        operations: ["op-1", "op-2"],
+        outcome: { status: "done", text: "two" }
+      })
+    );
   });
 });

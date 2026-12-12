@@ -445,6 +445,38 @@ describe("cancellation", () => {
   });
 });
 
+describe("a message to a busy context", () => {
+  it("is steered in at the run's next step, and both tasks take the run's reply", async () => {
+    const { harness, debug, holding, release, messages } = harnessFor("steer");
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+
+    // Its first step parks in a tool; its second would mark.
+    const first = await harness.send("narrate:s", { contextId });
+    await until("the hold", holding, (keys) => keys.includes("s"));
+    const second = await harness.send("echo:second", { contextId });
+    await until(
+      "the steer accepted",
+      () => debug(second.id),
+      (d) => d.ops.some((o) => o.state === "accepted")
+    );
+
+    await release("s");
+    expect((await harness.waitForTerminal(first.id)).text).toBe("second");
+    expect((await harness.waitForTerminal(second.id)).text).toBe("second");
+    const transcript = await messages(first.id);
+    expect(
+      transcript
+        .filter((m) => m.role === "user")
+        .map((m) => m.parts.map((p) => (p.type === "text" ? p.text : "")))
+    ).toEqual([["narrate:s"], ["echo:second"]]);
+    expect(JSON.stringify(transcript)).not.toContain("test_mark");
+    expect((await debug(first.id)).ops[0]?.runId).toBe(
+      (await debug(second.id)).ops[0]?.runId
+    );
+  });
+});
+
 describe("asking the caller", () => {
   it("parks on a question, and completes once it is answered", async () => {
     const { harness } = harnessFor("ask");

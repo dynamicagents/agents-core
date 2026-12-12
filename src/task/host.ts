@@ -218,8 +218,16 @@ export abstract class TaskHost<
     return this.ledger.save(task);
   }
 
-  async cancelTask(taskId: string): Promise<PlainTask | null> {
-    return this.#cancel(taskId);
+  /**
+   * Cancel the task. `tell` for a cancel the gate did not ask for, which owes
+   * it the canceled task's callback: a step agent's, for a task whose run was
+   * stopped for another.
+   */
+  async cancelTask(
+    taskId: string,
+    options: { tell?: boolean } = {}
+  ): Promise<PlainTask | null> {
+    return this.#cancel(taskId, undefined, options.tell ?? false);
   }
 
   /**
@@ -735,13 +743,18 @@ export abstract class TaskHost<
    * flip's verdict decides whether anything else happens: a cancel replayed on
    * a task already canceled answers with it and stops nothing twice.
    */
-  async #cancel(taskId: string, task?: Task): Promise<PlainTask | null> {
-    const canceled = this.ledger.cancel(taskId, task);
+  async #cancel(
+    taskId: string,
+    task?: Task,
+    tell = false
+  ): Promise<PlainTask | null> {
+    const canceled = this.ledger.cancel(taskId, task, tell);
     if (!canceled) {
       return this.ledger.row(taskId)?.state === "canceled"
         ? this.ledger.get(taskId)
         : null;
     }
+    if (tell) await this.#enqueueDelivery(taskId, "canceled");
     await this.#stopRun(taskId);
     await this.#settled(taskId);
     return canceled;
