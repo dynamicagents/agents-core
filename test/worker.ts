@@ -734,10 +734,27 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
     return result as never;
   }
 
+  /** Recorded, then refused for an id a spec marked stuck. */
   override async removeMcpServer(id: string): Promise<void> {
     this
       .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
     this.sql`INSERT INTO test_mcp VALUES ('remove', ${id}, '')`;
+    this.sql`CREATE TABLE IF NOT EXISTS test_mcp_stuck (id TEXT PRIMARY KEY)`;
+    if (this.sql`SELECT id FROM test_mcp_stuck WHERE id = ${id}`.length > 0) {
+      throw new Error("could not remove");
+    }
+  }
+
+  /** Make removing `id` fail, or work again. */
+  async debugMcpStuck(id: string, stuck: boolean): Promise<void> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_mcp_stuck (id TEXT PRIMARY KEY)`;
+    if (stuck) this.sql`INSERT OR IGNORE INTO test_mcp_stuck VALUES (${id})`;
+    else this.sql`DELETE FROM test_mcp_stuck WHERE id = ${id}`;
+  }
+
+  /** Submit every open turn again, as a retry or a recovery would. */
+  async debugResumeOpenTurns(): Promise<void> {
+    await Promise.all(this.runs.openTurns().map((t) => this.resumeTurn(t)));
   }
 
   /** Connect a server of the deployment's own, not the Definition's. */
@@ -918,11 +935,29 @@ export class TestAgent extends StepAgent<TestEnv> {
       : { soul: TEST_SOUL };
   }
 
-  /** Counted, so a spec sees how often a run's session read its identity. */
+  #snapshotHold: { held: Promise<void>; release: () => void } | undefined;
+
+  /**
+   * Counted, so a spec sees how often a run's session read its identity, and
+   * held while a spec says so, so it can overlap two reads.
+   */
   override async harnessSnapshot(known?: string): Promise<HarnessSnapshot> {
     this.sql`CREATE TABLE IF NOT EXISTS test_snapshots (known TEXT)`;
     this.sql`INSERT INTO test_snapshots VALUES (${known ?? null})`;
+    await this.#snapshotHold?.held;
     return super.harnessSnapshot(known);
+  }
+
+  /** Hold every snapshot read until {@link debugReleaseSnapshots}. */
+  async debugHoldSnapshots(): Promise<void> {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    this.#snapshotHold = { held, release };
+  }
+
+  async debugReleaseSnapshots(): Promise<void> {
+    this.#snapshotHold?.release();
+    this.#snapshotHold = undefined;
   }
 
   /** The version each snapshot read was told it already held, in order. */
@@ -1048,6 +1083,20 @@ export class TestAgent extends StepAgent<TestEnv> {
     contextId: string
   ): Promise<{ call: string; id: string; url: string }[]> {
     return (await this.#session(contextId)).debugMcp();
+  }
+
+  /** See {@link TestSession.debugMcpStuck}. */
+  async debugMcpStuck(
+    contextId: string,
+    id: string,
+    stuck: boolean
+  ): Promise<void> {
+    await (await this.#session(contextId)).debugMcpStuck(id, stuck);
+  }
+
+  /** See {@link TestSession.debugResumeOpenTurns}. */
+  async debugResumeOpenTurns(contextId: string): Promise<void> {
+    await (await this.#session(contextId)).debugResumeOpenTurns();
   }
 
   /** Connect a server in a context's session, as a deployment's own code would. */

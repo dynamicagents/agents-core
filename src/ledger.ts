@@ -25,3 +25,17 @@ export function isTerminalState(state: string): boolean {
 
 /** Rows older than this are swept by the retention task. */
 export const TASK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * What one SQLite row may hold in a Durable Object, its strings together:
+ * documented as 8 MB, and refused locally past 8,388,608 bytes.
+ */
+export const ROW_LIMIT_BYTES = 8 * 1024 * 1024;
+
+/** How a refusal names {@link ROW_LIMIT_BYTES}. */
+export const ROW_LIMIT = "the 8 MiB one stored row may hold";
+
+/** SQLite refusing a string or row over {@link ROW_LIMIT_BYTES}. */
+export function isTooBig(err: unknown): boolean {
+  return /too big|TOOBIG/i.test(String(err));
+}

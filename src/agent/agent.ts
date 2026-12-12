@@ -291,7 +291,11 @@ export abstract class StepAgent<
   }
 
   async definitionSetSoul(soul: string, by: string): Promise<Outcome> {
-    return this.definitionStore.setSoul(soul, by);
+    return this.definitionStore.setSoul(
+      soul,
+      by,
+      await this.definitionDefaults()
+    );
   }
 
   async definitionAddSkill(
@@ -314,7 +318,11 @@ export abstract class StepAgent<
   }
 
   async definitionAddMcp(server: McpServerEntry, by: string): Promise<Outcome> {
-    return this.definitionStore.addMcp(server, by);
+    return this.definitionStore.addMcp(
+      server,
+      by,
+      await this.definitionDefaults()
+    );
   }
 
   async definitionRemoveMcp(name: string, by: string): Promise<Outcome> {

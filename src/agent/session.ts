@@ -726,7 +726,7 @@ export abstract class ThinkSessionAgent<
   ): Promise<{ accepted: boolean; status: string; error?: string } | null> {
     const ops = this.runs.turnOps(runId, turn);
     if (ops.length === 0) return null;
-    await this.#takeSnapshot(runId);
+    await this.#prepareRun(runId);
     const result = await this.runTurn({
       mode: "submit",
       input: ops.map((op) =>
@@ -1297,13 +1297,28 @@ export abstract class ThinkSessionAgent<
 
   // --- what the identity shares ----------------------------------------------------
 
+  /** The preparation in flight, which every turn of its run awaits. */
+  #preparing: { runId: string; done: Promise<void> } | undefined;
+
   /**
-   * Read the identity for the run `runId` starts, once: a later turn of the
-   * same run, and one submitted again, read what this one took. A throw leaves
-   * the turn open, and the retry that submits it again reads it then.
+   * Read the identity for the run `runId` starts and connect its MCP servers,
+   * once: a later turn of the same run, and one submitted again, use what this
+   * one prepared, and one arriving while it runs awaits it rather than reading
+   * a second snapshot or starting before the servers are connected. A throw
+   * leaves the turn open, and the retry that submits it again prepares then.
    */
+  async #prepareRun(runId: string): Promise<void> {
+    if (this.identitySnapshot.preparedFor(runId)) return;
+    if (this.#preparing?.runId !== runId) {
+      const done = this.#takeSnapshot(runId).finally(() => {
+        if (this.#preparing?.done === done) this.#preparing = undefined;
+      });
+      this.#preparing = { runId, done };
+    }
+    return this.#preparing.done;
+  }
+
   async #takeSnapshot(runId: string): Promise<void> {
-    if (this.identitySnapshot.runId() === runId) return;
     const run = this.runs.run(runId);
     if (!run) return;
     const snapshot = await (
@@ -1317,6 +1332,7 @@ export abstract class ThinkSessionAgent<
       else await this.context.addBlock(this.#memoryBlock());
       await this.context.refreshSystemPrompt();
     }
+    this.identitySnapshot.markPrepared(runId);
   }
 
   /**
@@ -1325,6 +1341,10 @@ export abstract class ThinkSessionAgent<
    * stay. A server that does not connect is left for the next run to try
    * again, and never fails this one: one needing OAuth cannot finish from a
    * facet, which has no request to call back to, so it is dropped too.
+   *
+   * A server that does not come off stays held, so the next run removes it
+   * again, and nothing of its name is connected until it has: the
+   * replacement would take the same id.
    */
   async #connectMcp(servers: McpServerEntry[]): Promise<void> {
     const kept: ConnectedServer[] = [];
@@ -1337,6 +1357,7 @@ export abstract class ThinkSessionAgent<
       try {
         await this.removeMcpServer(held.id);
       } catch (err) {
+        kept.push(held);
         console.warn("[session] an MCP server not removed", {
           name: held.name,
           err: String(err)

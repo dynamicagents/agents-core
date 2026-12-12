@@ -78,6 +78,29 @@ describe("an identity's memory", () => {
     expect((await agent.harnessSnapshot()).memory).toEqual([]);
   });
 
+  it("refuses a file too large to store, and keeps the writes beside it", async () => {
+    const agent = await identity();
+    const at = Date.now() - 10_000;
+    const results = await agent.memoryCommit("s", [
+      { path: "small.md", content: "kept", writtenAt: at },
+      { path: "big.md", content: "x".repeat(8_500_000), writtenAt: at },
+      { path: "after.md", content: "also kept", writtenAt: at }
+    ]);
+    expect(results).toEqual([
+      { path: "small.md", applied: true },
+      {
+        path: "big.md",
+        applied: false,
+        reason: expect.stringContaining("8 MiB")
+      },
+      { path: "after.md", applied: true }
+    ]);
+    expect((await agent.harnessSnapshot()).memory?.map((f) => f.path)).toEqual([
+      "after.md",
+      "small.md"
+    ]);
+  });
+
   it("holds a write from a clock ahead of its own to its own time", async () => {
     const agent = await identity();
     await agent.memoryCommit("s", [

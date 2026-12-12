@@ -27,11 +27,9 @@ interface StoredSnapshot {
   run_id: string;
   identity_json: string;
   version: string;
-  soul: string;
-  mcp_json: string;
   auth: string;
   memory_on: number;
-  connected_json: string;
+  prepared: number;
 }
 
 export class SessionSnapshot {
@@ -42,6 +40,11 @@ export class SessionSnapshot {
     private readonly transaction: Transaction
   ) {}
 
+  /**
+   * Every value large or many enough to fill a row has one of its own: SQLite
+   * caps a row, not a value, so a soul beside the server list could be
+   * refused where the identity, holding them apart, took both.
+   */
   #ensure(): void {
     if (this.#ensured) return;
     this.sql`CREATE TABLE IF NOT EXISTS da_session_snapshot (
@@ -49,12 +52,22 @@ export class SessionSnapshot {
       run_id TEXT NOT NULL,
       identity_json TEXT NOT NULL,
       version TEXT NOT NULL,
-      soul TEXT NOT NULL,
-      mcp_json TEXT NOT NULL,
       auth TEXT NOT NULL,
       memory_on INTEGER NOT NULL,
-      connected_json TEXT NOT NULL DEFAULT '[]',
+      prepared INTEGER NOT NULL DEFAULT 0,
       taken_at INTEGER NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS da_session_soul (
+      k INTEGER PRIMARY KEY CHECK (k = 1),
+      soul TEXT NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS da_session_mcp (
+      position INTEGER PRIMARY KEY,
+      entry_json TEXT NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS da_session_mcp_connected (
+      id TEXT PRIMARY KEY,
+      server_json TEXT NOT NULL
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS da_session_skill_files (
       skill TEXT NOT NULL,
@@ -73,14 +86,28 @@ export class SessionSnapshot {
   #row(): StoredSnapshot | undefined {
     this.#ensure();
     return this.sql<StoredSnapshot>`
-      SELECT run_id, identity_json, version, soul, mcp_json, auth, memory_on,
-        connected_json
+      SELECT run_id, identity_json, version, auth, memory_on, prepared
       FROM da_session_snapshot WHERE k = 1`[0];
   }
 
   /** The run the snapshot was taken for. */
   runId(): string | null {
     return this.#row()?.run_id ?? null;
+  }
+
+  /**
+   * Whether `runId`'s preparation finished: its snapshot held and its MCP
+   * servers reconciled. One cut short by an eviction is done again.
+   */
+  preparedFor(runId: string): boolean {
+    const row = this.#row();
+    return row?.run_id === runId && row.prepared === 1;
+  }
+
+  markPrepared(runId: string): void {
+    this.#ensure();
+    this.sql`UPDATE da_session_snapshot SET prepared = 1
+      WHERE k = 1 AND run_id = ${runId}`;
   }
 
   version(): string | undefined {
@@ -94,7 +121,12 @@ export class SessionSnapshot {
   }
 
   soul(): string {
-    return this.#row()?.soul ?? "";
+    this.#ensure();
+    return (
+      this.sql<{
+        soul: string;
+      }>`SELECT soul FROM da_session_soul WHERE k = 1`[0]?.soul ?? ""
+    );
   }
 
   auth(): AuthKind {
@@ -106,19 +138,30 @@ export class SessionSnapshot {
   }
 
   mcpServers(): McpServerEntry[] {
-    const row = this.#row();
-    return row ? (JSON.parse(row.mcp_json) as McpServerEntry[]) : [];
+    this.#ensure();
+    return this.sql<{ entry_json: string }>`
+      SELECT entry_json FROM da_session_mcp ORDER BY position`.map(
+      (row) => JSON.parse(row.entry_json) as McpServerEntry
+    );
   }
 
   connected(): ConnectedServer[] {
-    const row = this.#row();
-    return row ? (JSON.parse(row.connected_json) as ConnectedServer[]) : [];
+    this.#ensure();
+    return this.sql<{ server_json: string }>`
+      SELECT server_json FROM da_session_mcp_connected ORDER BY id`.map(
+      (row) => JSON.parse(row.server_json) as ConnectedServer
+    );
   }
 
   setConnected(servers: ConnectedServer[]): void {
     this.#ensure();
-    this.sql`UPDATE da_session_snapshot
-      SET connected_json = ${JSON.stringify(servers)} WHERE k = 1`;
+    this.transaction(() => {
+      this.sql`DELETE FROM da_session_mcp_connected`;
+      for (const server of servers) {
+        this.sql`INSERT INTO da_session_mcp_connected (id, server_json)
+          VALUES (${server.id}, ${JSON.stringify(server)})`;
+      }
+    });
   }
 
   skills(): DefinitionSkill[] {
@@ -171,23 +214,24 @@ export class SessionSnapshot {
   ): void {
     this.#ensure();
     this.transaction(() => {
-      const held = this.#row();
       const definition = snapshot.definition;
-      const soul = definition?.soul ?? held?.soul ?? "";
-      const mcp = definition
-        ? JSON.stringify(definition.mcpServers)
-        : (held?.mcp_json ?? "[]");
       this.sql`INSERT INTO da_session_snapshot (k, run_id, identity_json,
-          version, soul, mcp_json, auth, memory_on, taken_at)
+          version, auth, memory_on, prepared, taken_at)
         VALUES (1, ${runId}, ${JSON.stringify(identity)}, ${snapshot.version},
-          ${soul}, ${mcp}, ${snapshot.auth}, ${snapshot.memory ? 1 : 0},
-          ${Date.now()})
+          ${snapshot.auth}, ${snapshot.memory ? 1 : 0}, 0, ${Date.now()})
         ON CONFLICT (k) DO UPDATE SET run_id = excluded.run_id,
           identity_json = excluded.identity_json, version = excluded.version,
-          soul = excluded.soul, mcp_json = excluded.mcp_json,
           auth = excluded.auth, memory_on = excluded.memory_on,
-          taken_at = excluded.taken_at`;
+          prepared = 0, taken_at = excluded.taken_at`;
       if (definition) {
+        this.sql`INSERT INTO da_session_soul (k, soul)
+          VALUES (1, ${definition.soul})
+          ON CONFLICT (k) DO UPDATE SET soul = excluded.soul`;
+        this.sql`DELETE FROM da_session_mcp`;
+        for (const [position, server] of definition.mcpServers.entries()) {
+          this.sql`INSERT INTO da_session_mcp (position, entry_json)
+            VALUES (${position}, ${JSON.stringify(server)})`;
+        }
         this.sql`DELETE FROM da_session_skill_files`;
         for (const skill of definition.skills) {
           for (const file of skill.files) {

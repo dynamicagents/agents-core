@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { createAgentHarness } from "../testing/harness.js";
 import type { DefinitionSkill } from "../contract/identity.js";
+import { defaultsProblem } from "./definition.js";
 import worker, {
   TEST_SOUL,
   THINK_TENANT,
@@ -152,6 +153,64 @@ describe("the Definition", () => {
       expect(outcome).toEqual({ ok: false, reason: expect.any(String) });
     }
     expect(await agent.definitionRead()).toEqual(before);
+  });
+
+  it("refuses a server URL carrying a credential, without repeating it", async () => {
+    const agent = await identity();
+    const outcome = await agent.definitionAddMcp(
+      {
+        name: "docs",
+        url: "https://reader:hunter2@docs.test/mcp",
+        transport: "streamable-http"
+      },
+      "spec"
+    );
+    expect(outcome).toEqual({
+      ok: false,
+      reason: expect.stringContaining("no username or password")
+    });
+    expect(JSON.stringify(outcome)).not.toContain("hunter2");
+    expect((await agent.definitionRead()).mcpServers).toEqual([]);
+  });
+
+  it("refuses a soul a session could not hold, though the identity's own row would take it", async () => {
+    const agent = await identity();
+    const outcome = await agent.definitionSetSoul(
+      "x".repeat(8 * 1024 * 1024 - 1024),
+      "spec"
+    );
+    expect(outcome).toEqual({
+      ok: false,
+      reason: expect.stringContaining("8 MiB")
+    });
+    expect((await agent.definitionRead()).soul).toBe(TEST_SOUL);
+  });
+
+  it("refuses defaults that no session could hold, before any run", () => {
+    expect(defaultsProblem({ soul: "x".repeat(8 * 1024 * 1024) })).toMatch(
+      /soul is larger than the 8 MiB/
+    );
+    const big = "x".repeat(7_000_000);
+    expect(
+      defaultsProblem({
+        soul: TEST_SOUL,
+        skills: [
+          {
+            ...skill("bulky"),
+            files: [
+              ...skill("bulky").files,
+              ...["a", "b", "c", "d", "e"].map((n) => ({
+                path: `references/${n}.md`,
+                content: big
+              }))
+            ]
+          }
+        ]
+      })
+    ).toMatch(/larger than the 32 MiB/);
+    expect(defaultsProblem({ soul: TEST_SOUL, skills: [skill("fine")] })).toBe(
+      null
+    );
   });
 
   it("moves its version on an edit and on a deploy, and leaves out a Definition the caller holds", async () => {

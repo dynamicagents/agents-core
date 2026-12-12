@@ -11,7 +11,13 @@ import type {
   Outcome,
   SkillFile
 } from "../contract/identity.js";
-import type { Sql, Transaction } from "../ledger.js";
+import {
+  isTooBig,
+  ROW_LIMIT,
+  ROW_LIMIT_BYTES,
+  type Sql,
+  type Transaction
+} from "../ledger.js";
 
 /**
  * The identity's Definition: the edits people made, stored over the tenant's
@@ -24,8 +30,11 @@ import type { Sql, Transaction } from "../ledger.js";
  * only grow in ways that statement covers (see `./step-jobs.ts`).
  */
 
-/** What a stored value may hold: the SQLite limit on one string or row. */
-const VALUE_LIMIT = "2 MB";
+/**
+ * Room in a row for what is not the value. A session keeps the soul and each
+ * skill file in a row of its own, beside a key and short columns.
+ */
+const ROW_OVERHEAD_BYTES = 4 * 1024;
 
 /**
  * What one RPC may carry, and a session reads the whole Definition in one:
@@ -139,8 +148,10 @@ export class DefinitionStore {
     }));
   }
 
-  setSoul(soul: string, by: string): Outcome {
+  setSoul(soul: string, by: string, defaults: DefinitionDefaults): Outcome {
     if (!soul.trim()) return refuse("a soul cannot be empty");
+    const tooBig = this.#tooBig(defaults, (d) => ({ ...d, soul }));
+    if (tooBig) return refuse(tooBig);
     return this.#write(() => this.#upsert("soul", "", "set", soul, by));
   }
 
@@ -152,16 +163,11 @@ export class DefinitionStore {
   ): Outcome {
     const invalid = skillProblem(skill);
     if (invalid) return refuse(invalid);
-    const resolved = this.resolve(defaults);
-    const others = resolved.skills.filter((s) => s.name !== skill.name);
-    if (
-      definitionBytes({ ...resolved, skills: [...others, skill] }) >
-      SNAPSHOT_LIMIT_BYTES
-    ) {
-      return refuse(
-        "the Definition would be larger than the 32 MiB a session reads it in"
-      );
-    }
+    const tooBig = this.#tooBig(defaults, (d) => ({
+      ...d,
+      skills: [...d.skills.filter((s) => s.name !== skill.name), skill]
+    }));
+    if (tooBig) return refuse(tooBig);
     return this.#write(() => {
       this.#upsert("skill", skill.name, "set", null, by);
       this.sql`DELETE FROM da_definition_files WHERE skill = ${skill.name}`;
@@ -181,14 +187,24 @@ export class DefinitionStore {
   }
 
   /** Add an MCP server, or replace the one of that name. */
-  addMcp(server: McpServerEntry, by: string): Outcome {
+  addMcp(
+    server: McpServerEntry,
+    by: string,
+    defaults: DefinitionDefaults
+  ): Outcome {
     const invalid = mcpProblem(server);
     if (invalid) return refuse(invalid);
-    const value = JSON.stringify({
+    const entry: McpServerEntry = {
       name: server.name,
       url: server.url,
       transport: server.transport
-    });
+    };
+    const tooBig = this.#tooBig(defaults, (d) => ({
+      ...d,
+      mcpServers: [...d.mcpServers.filter((m) => m.name !== entry.name), entry]
+    }));
+    if (tooBig) return refuse(tooBig);
+    const value = JSON.stringify(entry);
     return this.#write(() =>
       this.#upsert("mcp", server.name, "set", value, by)
     );
@@ -229,6 +245,18 @@ export class DefinitionStore {
     });
   }
 
+  /**
+   * Why the Definition `edit` makes could not reach a session, or `null`:
+   * checked before the write, since past either limit no run of any session
+   * could start, and a write that fits SQLite here may not fit a session's row.
+   */
+  #tooBig(
+    defaults: DefinitionDefaults,
+    edit: (definition: Definition) => Definition
+  ): string | null {
+    return sizeProblem(edit(this.resolve(defaults)));
+  }
+
   #upsert(
     kind: Kind,
     name: string,
@@ -251,11 +279,7 @@ export class DefinitionStore {
       this.transaction(edit);
       return { ok: true };
     } catch (err) {
-      if (/too big|TOOBIG/i.test(String(err))) {
-        return refuse(
-          `a file is larger than the ${VALUE_LIMIT} one value may hold`
-        );
-      }
+      if (isTooBig(err)) return refuse(`it is larger than ${ROW_LIMIT}`);
       throw err;
     }
   }
@@ -277,6 +301,31 @@ export function defaultsProblem(defaults: DefinitionDefaults): string | null {
       if (seen.has(item.name)) return `two ${kind}s are named "${item.name}"`;
       seen.add(item.name);
     }
+  }
+  return sizeProblem({
+    soul: defaults.soul,
+    skills: defaults.skills ?? [],
+    mcpServers: defaults.mcpServers ?? []
+  });
+}
+
+/**
+ * Why a Definition could not reach a session, or `null`: a soul, skill file or
+ * server entry past one row, or the whole past the RPC a session reads it in.
+ */
+function sizeProblem(definition: Definition): string | null {
+  if (bytes(definition.soul) > ROW_LIMIT_BYTES - ROW_OVERHEAD_BYTES) {
+    return `the soul is larger than ${ROW_LIMIT}`;
+  }
+  for (const skill of definition.skills) {
+    for (const file of skill.files) {
+      if (bytes(file.content) > ROW_LIMIT_BYTES - ROW_OVERHEAD_BYTES) {
+        return `skill "${skill.name}": "${file.path}" is larger than ${ROW_LIMIT}`;
+      }
+    }
+  }
+  if (bytes(JSON.stringify(definition)) > SNAPSHOT_LIMIT_BYTES) {
+    return "the Definition would be larger than the 32 MiB a session reads it in";
   }
   return null;
 }
@@ -334,12 +383,17 @@ export function mcpProblem(server: McpServerEntry): string | null {
     return `"${server.url}" is not a URL`;
   }
   if (url.protocol !== "https:") return "a server's URL is https";
+  // Every conversation of the identity reads the Definition back, so a
+  // credential in it would reach all of them. The URL is not echoed, for the
+  // same reason.
+  if (url.username || url.password) {
+    return "a server's URL carries no username or password: the Definition holds no credentials";
+  }
   return null;
 }
 
-/** The Definition's size as a session reads it. */
-function definitionBytes(definition: Definition): number {
-  return new TextEncoder().encode(JSON.stringify(definition)).byteLength;
+function bytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
 }
 
 function refuse(reason: string): Outcome {

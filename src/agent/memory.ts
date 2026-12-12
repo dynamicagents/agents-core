@@ -1,5 +1,5 @@
 import type { MemoryFile, MemoryWrite } from "../contract/identity.js";
-import type { Sql, Transaction } from "../ledger.js";
+import { isTooBig, ROW_LIMIT, type Sql, type Transaction } from "../ledger.js";
 
 /**
  * The identity's memory: one set of files every session of it shares, kept
@@ -66,17 +66,28 @@ export class MemoryStore {
       const problem = pathProblem(write.path);
       if (problem) return { path: write.path, applied: false, reason: problem };
       const at = Math.min(write.writtenAt, now);
-      const applied = this.transaction(() => {
-        const held = this.sql<{ written_at: number }>`
-          SELECT written_at FROM da_memory WHERE path = ${write.path}`[0];
-        if (held && held.written_at >= at) return false;
-        this.sql`INSERT INTO da_memory (path, content, written_at, written_by)
-          VALUES (${write.path}, ${write.content}, ${at}, ${session})
-          ON CONFLICT (path) DO UPDATE SET content = excluded.content,
-            written_at = excluded.written_at, written_by = excluded.written_by`;
-        return true;
-      });
-      return { path: write.path, applied };
+      try {
+        const applied = this.transaction(() => {
+          const held = this.sql<{ written_at: number }>`
+            SELECT written_at FROM da_memory WHERE path = ${write.path}`[0];
+          if (held && held.written_at >= at) return false;
+          this.sql`INSERT INTO da_memory (path, content, written_at, written_by)
+            VALUES (${write.path}, ${write.content}, ${at}, ${session})
+            ON CONFLICT (path) DO UPDATE SET content = excluded.content,
+              written_at = excluded.written_at, written_by = excluded.written_by`;
+          return true;
+        });
+        return { path: write.path, applied };
+      } catch (err) {
+        // Each write is its own transaction, so the ones before it stay
+        // applied and the caller hears about every one.
+        if (!isTooBig(err)) throw err;
+        return {
+          path: write.path,
+          applied: false,
+          reason: `the file is larger than ${ROW_LIMIT}`
+        };
+      }
     });
   }
 
