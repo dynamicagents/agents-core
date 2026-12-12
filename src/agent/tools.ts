@@ -106,13 +106,16 @@ export const askUserInputSchema = z
 
 export type AskUserInput = z.infer<typeof askUserInputSchema>;
 
+/** What `ask_user` tells the model, on every harness. */
+export const ASK_USER_DESCRIPTION =
+  "Ask the person you are working for, and stop. Put every question you need answered now in this one call: they answer them together, and the answers arrive as a message of their own. Give each option a short label, say what it means in its description, and show it in an example when seeing it helps. Use it when you cannot go on well without a decision or a fact only they have, not to announce what you are about to do, and not to confirm what you already know.";
+
 /**
  * Ask the person the task is for. The definition alone: an agent offers it
  * through {@link askUserToolFor}, which records the question.
  */
 export const askUserTool: Tool<AskUserInput> = tool({
-  description:
-    "Ask the person you are working for, and stop. Put every question you need answered now in this one call: they answer them together, and the answers arrive as a message of their own. Give each option a short label, say what it means in its description, and show it in an example when seeing it helps. Use it when you cannot go on well without a decision or a fact only they have, not to announce what you are about to do, and not to confirm what you already know.",
+  description: ASK_USER_DESCRIPTION,
   inputSchema: askUserInputSchema
 });
 

@@ -21,6 +21,15 @@ import {
 } from "agents";
 import type { ContextConfig } from "agents/context";
 import {
+  parseSkill,
+  parseSkillResourcePath,
+  SkillResourceNotFoundError,
+  type ListedSkill,
+  type SkillResourceInfo,
+  type SkillResourceKind,
+  type SkillSource
+} from "agents/skills";
+import {
   tool,
   type LanguageModel,
   type Tool,
@@ -28,10 +37,7 @@ import {
   type UIMessage
 } from "ai";
 import { SelfOrigin } from "../a2a/self-origin.js";
-import {
-  assertArtifactsBound,
-  requireArtifactsStub
-} from "../artifacts/binding.js";
+import { assertArtifactsBound } from "../artifacts/binding.js";
 import { readEntryDetail } from "../artifacts/detail.js";
 import {
   reopenTranscript,
@@ -45,13 +51,20 @@ import {
 } from "../contract/assemble.js";
 import {
   RUN_ABORTED,
+  type AskReceipt,
   type HarnessAddress,
+  type HarnessAsk,
   type HarnessEvent,
   type HarnessEventSink,
   type HarnessInput,
   type Receipt,
   type SubmitOptions
 } from "../contract/harness.js";
+import {
+  MEMORY_FILE,
+  type HarnessIdentity,
+  type McpServerEntry
+} from "../contract/identity.js";
 import type { AgentPlugin, PluginContext } from "../contract/plugin.js";
 import type {
   SubAgentSettleContext,
@@ -66,8 +79,14 @@ import {
   type SubAgentEnvelope
 } from "../subagent/subagent.js";
 import { compaction, SEND_REASONING } from "./history.js";
+import {
+  IDENTITY_TOOLS,
+  identityToolsFor,
+  type IdentityToolTarget
+} from "./identity-tools.js";
 import { latestRunId, readTurn } from "./outcome.js";
 import { SessionRuns } from "./session-runs.js";
+import { SessionSnapshot, type ConnectedServer } from "./session-snapshot.js";
 import {
   ASKED,
   ASK_USER_TOOL_NAME,
@@ -107,6 +126,18 @@ const DELIVERY_RETRY = {
 /** The most events one push or one pull carries. */
 const EVENT_PAGE = 100;
 
+/** The context block the identity's shared memory is read and written through. */
+const MEMORY_BLOCK = "memory";
+
+/** The skill source the Definition's skills are listed from. */
+const DEFINITION_SKILLS = "definition";
+
+/** What the session reaches its identity's RPCs through. */
+type IdentityStub = HarnessIdentity &
+  IdentityToolTarget & {
+    harnessMayAskApproval(ids: string[]): Promise<string[]>;
+  };
+
 /** Who wrote a note: the sub-agent class and its per-parent ordinal. */
 interface NoteSource {
   type: string;
@@ -139,6 +170,12 @@ interface NotesJob {
  *    its own submission, at the cost of the step in flight.
  *  - **A turn of a run that has ended does nothing.** It is not recovered, its
  *    tools are refused, and it stops at its next step.
+ *  - **A run reads its identity as the run began.** Its first turn takes the
+ *    Definition, the shared memory and the auth kind from its `reportTo`
+ *    ({@link file://../contract/identity.ts HarnessIdentity}); every later
+ *    turn of it, a recovered one included, reads that same snapshot. The
+ *    Definition's soul is the system prompt, its skills are Think's, and its
+ *    MCP servers are connected here.
  *
  * A subclass supplies the model and the compaction values; core ships no
  * prompt copy. A subclass that overrides a Think hook this class implements
@@ -184,6 +221,12 @@ export abstract class ThinkSessionAgent<
 
   /** The run ledger. */
   readonly runs = new SessionRuns(
+    (strings, ...values) => this.sql(strings, ...values),
+    (fn) => this.ctx.storage.transactionSync(fn)
+  );
+
+  /** What this session holds of its identity, taken as each run starts. */
+  readonly identitySnapshot = new SessionSnapshot(
     (strings, ...values) => this.sql(strings, ...values),
     (fn) => this.ctx.storage.transactionSync(fn)
   );
@@ -312,13 +355,29 @@ export abstract class ThinkSessionAgent<
     return this.resolveModel(this.getModel());
   }
 
+  /** The Definition's soul, as the run's snapshot holds it. Read every turn. */
+  override getSystemPrompt(): string {
+    return this.identitySnapshot.soul();
+  }
+
   /**
-   * The plugins' blocks, and the verified caller. A subclass puts its own
-   * blocks first: `[soul, memory, ...super.configureContext()]`.
+   * The Definition's skills, as the run's snapshot holds them: Think lists
+   * the source every turn. A subclass adding a source of its own keeps this
+   * one: `[...super.getSkills(), mine]`.
+   */
+  override getSkills(): SkillSource[] {
+    return [this.#definitionSkills()];
+  }
+
+  /**
+   * The plugins' blocks, the memory the identity's sessions share when it
+   * keeps one, and the verified caller. A subclass puts its own blocks first:
+   * `[mine, ...super.configureContext()]`.
    */
   override configureContext(): ContextConfig[] {
     return [
       ...this.plugins.context(),
+      ...(this.identitySnapshot.memoryOn() ? [this.#memoryBlock()] : []),
       {
         label: "caller",
         description: "the verified agent instance calling you — not the person",
@@ -338,8 +397,20 @@ export abstract class ThinkSessionAgent<
       tools[Cls.spec.name] = this.subAgentTool(Cls);
     }
     // Last, so a plugin cannot shadow the tools the lifecycle reads.
+    for (const identityTool of identityToolsFor(
+      this.identitySnapshot.auth() === "subscription"
+    )) {
+      tools[identityTool.name] = tool({
+        description: identityTool.description,
+        inputSchema: identityTool.inputSchema,
+        execute: async (input: unknown) =>
+          identityTool.run(await this.#identity(), this.name, input)
+      });
+    }
     tools[ASK_USER_TOOL_NAME] = askUserToolFor(
-      (id) => this.mayAskApproval(id),
+      async (id) =>
+        (await (await this.#identity()).harnessMayAskApproval([id])).length ===
+        0,
       async (input, toolCallId) => {
         const runId = this.#requireTurnRunId();
         if (this.runs.ask(runId, toolCallId, input)) await this.#queuePush();
@@ -380,6 +451,7 @@ export abstract class ThinkSessionAgent<
     }
     claim(ASK_USER_TOOL_NAME, "core");
     claim(SEARCH_HISTORY_TOOL_NAME, "core");
+    for (const identityTool of IDENTITY_TOOLS) claim(identityTool.name, "core");
     return owners;
   }
 
@@ -578,6 +650,22 @@ export abstract class ThinkSessionAgent<
     await this.#stop(runId);
   }
 
+  /**
+   * Record an ask from a tool this session's model does not hold (see
+   * {@link file://../contract/harness.ts HarnessSession.ask}); `think`'s own
+   * `ask_user` records its asks inside the turn.
+   */
+  async ask(askId: string, ask: HarnessAsk): Promise<AskReceipt> {
+    const run = this.runs.busy();
+    if (run?.state !== "running") {
+      return { asked: false, reason: "no run is in progress to ask from" };
+    }
+    if (!this.runs.asked(askId) && this.runs.ask(run.runId, askId, ask)) {
+      await this.#queuePush();
+    }
+    return { asked: true };
+  }
+
   async events(query: {
     after: number;
     limit?: number;
@@ -638,6 +726,7 @@ export abstract class ThinkSessionAgent<
   ): Promise<{ accepted: boolean; status: string; error?: string } | null> {
     const ops = this.runs.turnOps(runId, turn);
     if (ops.length === 0) return null;
+    await this.#takeSnapshot(runId);
     const result = await this.runTurn({
       mode: "submit",
       input: ops.map((op) =>
@@ -1206,40 +1295,187 @@ export abstract class ThinkSessionAgent<
     );
   }
 
-  // --- approvals -----------------------------------------------------------------
+  // --- what the identity shares ----------------------------------------------------
 
   /**
-   * Whether the model may ask the person to approve the artifact `id`. It is
-   * asked when the model calls `ask_user`, and a `false` fails that call.
-   *
-   * By default, an artifact **this caller opened** that is still open.
-   *
-   * The id alone is not enough, and that is the whole of this check. An
-   * artifact's token is authority to *read* it: somebody was handed the link,
-   * which is what the link is for. Approving is a write and a lock, so a token
-   * that reached a second party cannot also carry the authority to append to
-   * that page, to close it, or to decide what status it ends in. Every
-   * artifact of a deployment lives in one object (see
-   * {@link file://../artifacts/binding.ts ARTIFACTS_OBJECT_NAME}), so without
-   * the owner there is nothing between one caller's page and another's.
-   *
-   * An artifact with no recorded owner is approvable by nobody, which is the
-   * safe direction for one opened by a writer that names no owner.
-   *
-   * Open rather than unlocked, because a settled artifact's link has stopped
-   * streaming — an answer filed on it would not reach a page already showing it
-   * — and a lock settles. An agent that should ask about less narrows this, as
-   * one that genuinely needs to ask about more widens it; the write is checked
-   * again on its own terms either way, in
-   * {@link file://../artifacts/approval.ts fileApproval}.
+   * Read the identity for the run `runId` starts, once: a later turn of the
+   * same run, and one submitted again, read what this one took. A throw leaves
+   * the turn open, and the retry that submits it again reads it then.
    */
-  protected async mayAskApproval(id: string): Promise<boolean> {
-    const artifact = await requireArtifactsStub(this.env).artifactState(id);
-    return (
-      artifact !== null &&
-      artifact.status === null &&
-      artifact.owner === this.callerKey()
-    );
+  async #takeSnapshot(runId: string): Promise<void> {
+    if (this.identitySnapshot.runId() === runId) return;
+    const run = this.runs.run(runId);
+    if (!run) return;
+    const snapshot = await (
+      await this.#identityAt(run.reportTo)
+    ).harnessSnapshot(this.identitySnapshot.version());
+    this.identitySnapshot.take(runId, run.reportTo, snapshot);
+    await this.#connectMcp(this.identitySnapshot.mcpServers());
+    const has = this.context.getBlock(MEMORY_BLOCK) !== null;
+    if ((snapshot.memory !== null) !== has) {
+      if (has) this.context.removeBlock(MEMORY_BLOCK);
+      else await this.context.addBlock(this.#memoryBlock());
+      await this.context.refreshSystemPrompt();
+    }
+  }
+
+  /**
+   * Connect the Definition's MCP servers and drop the ones it no longer
+   * names, touching only servers this class connected: a subclass's own
+   * stay. A server that does not connect is left for the next run to try
+   * again, and never fails this one: one needing OAuth cannot finish from a
+   * facet, which has no request to call back to, so it is dropped too.
+   */
+  async #connectMcp(servers: McpServerEntry[]): Promise<void> {
+    const kept: ConnectedServer[] = [];
+    for (const held of this.identitySnapshot.connected()) {
+      const wanted = servers.find((s) => s.name === held.name);
+      if (wanted?.url === held.url && wanted.transport === held.transport) {
+        kept.push(held);
+        continue;
+      }
+      try {
+        await this.removeMcpServer(held.id);
+      } catch (err) {
+        console.warn("[session] an MCP server not removed", {
+          name: held.name,
+          err: String(err)
+        });
+      }
+    }
+    for (const server of servers) {
+      if (kept.some((k) => k.name === server.name)) continue;
+      try {
+        const added = await this.addMcpServer(server.name, server.url, {
+          id: `definition-${server.name}`,
+          transport: { type: server.transport }
+        });
+        if (added.state === "ready") {
+          kept.push({ ...server, id: added.id });
+          continue;
+        }
+        await this.removeMcpServer(added.id);
+        throw new Error(
+          "it asks for authorization, which a facet cannot finish"
+        );
+      } catch (err) {
+        console.warn(
+          "[session] an MCP server of the Definition not connected",
+          {
+            name: server.name,
+            err: String(err)
+          }
+        );
+      }
+    }
+    this.identitySnapshot.setConnected(kept);
+  }
+
+  /**
+   * The identity's memory, as Think's writable block: read from the run's
+   * snapshot, and written through to the identity, where the newest write
+   * wins. `remind`, so a change one conversation makes reaches another from
+   * that one's next run, rather than waiting for its next compaction.
+   */
+  #memoryBlock(): ContextConfig {
+    return {
+      label: MEMORY_BLOCK,
+      description:
+        "what you keep across every conversation you have: facts, preferences and decisions worth knowing next time. Every conversation shares it, and another may change it.",
+      whenChanged: "remind",
+      provider: {
+        get: async () => this.identitySnapshot.memory(),
+        // A refused write fails `set_context`, which tells the model why.
+        set: async (content: string) => {
+          const identity = await this.#identity();
+          const [result] = await identity.memoryCommit(this.name, [
+            { path: MEMORY_FILE, content, writtenAt: Date.now() }
+          ]);
+          if (!result?.applied) {
+            throw new Error(
+              result?.reason ??
+                "a newer write to memory came from another conversation"
+            );
+          }
+          this.identitySnapshot.setMemory(content);
+        }
+      }
+    };
+  }
+
+  /** The Definition's skills, read from the snapshot on each listing. */
+  #definitionSkills(): SkillSource {
+    const listed = (): Map<
+      string,
+      ListedSkill & { files: Map<string, string> }
+    > => {
+      const out = new Map<
+        string,
+        ListedSkill & { files: Map<string, string> }
+      >();
+      for (const skill of this.identitySnapshot.skills()) {
+        const markdown = skill.files.find((f) => f.path === "SKILL.md");
+        if (!markdown) continue;
+        const parsed = parseSkill(markdown.content, { directory: skill.name });
+        if (!parsed.ok) continue;
+        const resources: SkillResourceInfo[] = [];
+        const files = new Map<string, string>();
+        for (const file of skill.files) {
+          if (file.path === "SKILL.md") continue;
+          const path = parseSkillResourcePath(file.path);
+          if (!path.ok) continue;
+          resources.push({
+            path: path.value,
+            kind: resourceKind(file.path),
+            encoding: file.encoding ?? "text"
+          });
+          files.set(path.value, file.content);
+        }
+        out.set(parsed.value.name, { skill: parsed.value, resources, files });
+      }
+      return out;
+    };
+    return {
+      id: DEFINITION_SKILLS,
+      list: async () => ({
+        ok: true,
+        value: {
+          skills: [...listed().values()].map(({ skill, resources }) => ({
+            skill,
+            resources
+          })),
+          invalid: []
+        }
+      }),
+      readResource: async (name, path) => {
+        const skill = listed().get(name);
+        const info = skill?.resources.find((r) => r.path === path);
+        const content = skill?.files.get(path);
+        if (!info || content === undefined) {
+          return {
+            ok: false,
+            error: new SkillResourceNotFoundError(name, path)
+          };
+        }
+        return { ok: true, value: { ...info, content } };
+      }
+    };
+  }
+
+  /** The identity this session reports to, as its latest run named it. */
+  async #identity(): Promise<IdentityStub> {
+    const address =
+      this.identitySnapshot.identity() ?? this.runs.busy()?.reportTo;
+    if (!address) {
+      throw new Error(
+        "this session has not started a run, so it has no identity yet"
+      );
+    }
+    return this.#identityAt(address);
+  }
+
+  async #identityAt(address: HarnessAddress): Promise<IdentityStub> {
+    return (await this.#sink(address)) as unknown as IdentityStub;
   }
 
   // --- identity and helpers ------------------------------------------------------
@@ -1391,4 +1627,18 @@ function readNote(data: unknown): NoteData | null {
       ? { at: note.at }
       : {})
   };
+}
+
+/** A skill file's role, from its top-level folder, as Agent Skills names them. */
+function resourceKind(path: string): SkillResourceKind {
+  switch (path.split("/")[0]) {
+    case "scripts":
+      return "script";
+    case "references":
+      return "reference";
+    case "assets":
+      return "asset";
+    default:
+      return "file";
+  }
 }

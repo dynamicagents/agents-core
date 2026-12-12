@@ -8,6 +8,7 @@ import {
   type CapturedCallback
 } from "../testing/harness.js";
 import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
+import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import worker, {
   FAKE_TENANT,
   THINK_TENANT,
@@ -224,6 +225,82 @@ describe("a step agent's contexts", () => {
     const task = await harness.send("plain", { contextId });
     expect((await harness.waitForTerminal(task.id)).text).toBe("plain");
     expect(types(await events(contextId))).toEqual(["run-start", "run-end"]);
+  });
+});
+
+describe("an ask from a tool the session's loop does not hold", () => {
+  it("reaches the gate from the busy run, once, and its answer steers the run", async () => {
+    const { harness, scope, session, events } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+    const task = await harness.send("hold:a", { contextId });
+    await until(
+      "the run",
+      () => events(contextId),
+      (e) => types(e).includes("run-start")
+    );
+
+    const agent = await getAgentByName(testEnv.FAKE_AGENT, scope);
+    const ask = { questions: [{ question: "Which colour?" }] };
+    expect(await agent.toolAsk(contextId, "tool-ask", ask)).toEqual({
+      asked: true
+    });
+    expect(await agent.toolAsk(contextId, "tool-ask", ask)).toEqual({
+      asked: true
+    });
+    const parked = await until(
+      "the question",
+      () =>
+        harness.callbacks.find((c) => c.taskId === task.id && questionIn(c)),
+      (c) => c !== undefined
+    );
+    await harness.answer(task.id, questionIn(parked!)!.requestId, {
+      q1: { text: "blue" }
+    });
+    await until(
+      "the answer",
+      () => events(contextId),
+      (e) => types(e).includes("fold")
+    );
+    await (await session(contextId)).release("a");
+
+    expect((await harness.waitForTerminal(task.id)).text).toMatch(
+      /^hold:a\n.*blue/s
+    );
+    expect(types(await events(contextId))).toEqual([
+      "run-start",
+      "ask",
+      "fold",
+      "run-end"
+    ]);
+  });
+
+  it("is refused, with the reason, where no run could ask it", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await getAgentByName(testEnv.FAKE_AGENT, scope);
+    const ask = { questions: [{ question: "Which colour?" }] };
+    expect(await agent.toolAsk(crypto.randomUUID(), "a", ask)).toEqual({
+      asked: false,
+      reason: expect.stringMatching(/no conversation runs/)
+    });
+
+    const contextId = crypto.randomUUID();
+    const task = await harness.send("plain", { contextId });
+    await harness.waitForTerminal(task.id);
+    expect(await agent.toolAsk(contextId, "b", ask)).toEqual({
+      asked: false,
+      reason: expect.stringMatching(/no run is in progress/)
+    });
+    expect(await agent.toolAsk(contextId, "c", { questions: [] })).toEqual({
+      asked: false,
+      reason: expect.any(String)
+    });
+    expect(
+      await agent.toolAsk(contextId, "d", {
+        questions: [{ question: "Approve?", artifact: "no-such-artifact" }]
+      })
+    ).toEqual({ asked: false, reason: UNAPPROVABLE_ARTIFACT });
   });
 });
 

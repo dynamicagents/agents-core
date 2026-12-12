@@ -38,7 +38,11 @@ export interface HarnessInput {
 export interface SubmitOptions {
   /** Idempotent on it: a second submit under one id accepts nothing. */
   operationId: string;
-  /** Where the session pushes the events of the run this input lands in. */
+  /**
+   * Where the session pushes the events of the run this input lands in: the
+   * identity it works for, which also answers
+   * {@link file://./identity.ts HarnessIdentity}.
+   */
   reportTo: HarnessAddress;
 }
 
@@ -75,6 +79,9 @@ export interface HarnessAsk {
   prompt?: string;
   questions: HarnessQuestion[];
 }
+
+/** Whether an ask was recorded, or why not. */
+export type AskReceipt = { asked: true } | { asked: false; reason: string };
 
 /** Everything a session reports, numbered from 1 without gaps. */
 export type HarnessEvent = { seq: number } &
@@ -118,6 +125,13 @@ export interface HarnessSession {
    * received yet is refused when it arrives: an abort can overtake its submit.
    */
   abort(operationId?: string): Promise<void>;
+  /**
+   * Record that the running run asked the person something, as an `ask` event
+   * in its own order. What a harness whose model asks through a tool it does
+   * not hold calls. Idempotent on `askId`; refused, with the reason, when no run
+   * is running.
+   */
+  ask(askId: string, ask: HarnessAsk): Promise<AskReceipt>;
   /** The events after `after`, oldest first. */
   events(query: { after: number; limit?: number }): Promise<HarnessEvent[]>;
   /**

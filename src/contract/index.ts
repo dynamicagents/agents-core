@@ -1,6 +1,6 @@
 /**
- * The plugin contract and the harness contract: what core and a plugin
- * package both name.
+ * The plugin, harness and identity contracts: what core and a plugin package
+ * both name.
  *
  * Re-exported from the package root as well, so a plugin author writes
  * `import { definePlugin } from "@dynamicagents/agents-core"` and nothing else.
@@ -26,6 +26,7 @@ export type {
 
 export {
   RUN_ABORTED,
+  type AskReceipt,
   type Harness,
   type HarnessAddress,
   type HarnessAsk,
@@ -38,6 +39,26 @@ export {
   type Receipt,
   type SubmitOptions
 } from "./harness.js";
+
+export {
+  MEMORY_FILE,
+  credentialLease,
+  type AuthKind,
+  type CredentialEntry,
+  type CredentialLead,
+  type CredentialLease,
+  type Definition,
+  type DefinitionDefaults,
+  type DefinitionSkill,
+  type HarnessIdentity,
+  type HarnessSnapshot,
+  type McpServerEntry,
+  type McpTransport,
+  type MemoryFile,
+  type MemoryWrite,
+  type Outcome,
+  type SkillFile
+} from "./identity.js";
 
 export {
   PluginSetupError,

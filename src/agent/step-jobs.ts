@@ -780,6 +780,16 @@ export class StepJobs {
       VALUES (${contextId}, ${session})`;
   }
 
+  /** The session a context runs in, once anything was handed to it. */
+  sessionOf(contextId: string): string | null {
+    this.#ensure();
+    return (
+      this.sql<{ session: string }>`
+        SELECT session FROM da_step_contexts
+        WHERE context_id = ${contextId}`[0]?.session ?? null
+    );
+  }
+
   /** The context a session runs, and the last event read from it. */
   contextOf(session: string): { contextId: string; cursor: number } | null {
     this.#ensure();

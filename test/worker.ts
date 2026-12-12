@@ -30,8 +30,15 @@ import {
   type HarnessInput,
   type OperationResult,
   type Receipt,
-  type SubmitOptions
+  type SubmitOptions,
+  type AskReceipt,
+  type HarnessAsk
 } from "../src/contract/harness.js";
+import type {
+  AuthKind,
+  DefinitionDefaults,
+  HarnessSnapshot
+} from "../src/contract/identity.js";
 import { sha256Hex } from "../src/digest.js";
 import { TaskHost, type A2ACopy } from "../src/task/host.js";
 import { TaskWorkflow, type TaskStep } from "../src/workflow/workflow.js";
@@ -91,8 +98,13 @@ export interface TestEnv extends CoreEnv {
   FAKE_AGENT: DurableObjectNamespace<FakeAgent>;
   FAKE_SESSION: DurableObjectNamespace<FakeSession>;
   THINK_HOST: DurableObjectNamespace<ThinkHost>;
+  SUBSCRIPTION_HOST: DurableObjectNamespace<SubscriptionHost>;
+  SUBSCRIPTION_AGENT: DurableObjectNamespace<SubscriptionAgent>;
   ONE_STEP_TASK: Workflow<TaskParams>;
 }
+
+/** Every test agent's soul, until a spec deploys others (`debugSetDefaults`). */
+export const TEST_SOUL = "You are the test agent.";
 
 export const COPY: A2ACopy = {
   failed: "Something went wrong on my side.",
@@ -141,13 +153,38 @@ function after(text: string, prefix: string): string | undefined {
   return text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
 }
 
+/** The system prompt the model was shown. */
+function systemText(view: ModelTurnView): string {
+  return view.prompt
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n");
+}
+
+/**
+ * How Think opens the context reminder it sends when a `remind` block changed
+ * (the memory, the skill catalog): its own words. Joined to the last user
+ * message, or after a tool's result as a message of its own.
+ */
+const REMINDER =
+  "These context blocks changed after the system prompt was written.";
+
 /**
  * The parent's script, keyed on the message that started the turn. Anything it
  * does not claim is echoed — which is how a follow-up turn answers: a finished
  * run arrives as an ordinary user message.
  */
 function parentRule(view: ModelTurnView): MockStep {
-  const raw = view.lastUserText;
+  // A block changed by the step's own tool: the turn reports that tool's result.
+  if (view.lastUserText.startsWith(REMINDER)) {
+    return { text: lastToolOutput(view) };
+  }
+  // What the model was shown: the system prompt, then the message with any
+  // reminder Think joined to it.
+  if (view.lastUserText.startsWith("prompt?")) {
+    return { text: `${systemText(view)}\n---\n${view.lastUserText}` };
+  }
+  const raw = view.lastUserText.split(REMINDER)[0]!.trim();
   // A retry is told so; only `flaky` behaves differently for it.
   if (raw === "retry:flaky") return { text: "recovered" };
   const text = after(raw, "retry:") ?? raw;
@@ -156,6 +193,24 @@ function parentRule(view: ModelTurnView): MockStep {
   }
 
   const answered = view.answered;
+  const remember = after(text, "remember:");
+  if (remember !== undefined) {
+    return answered
+      ? { text: lastToolOutput(view) }
+      : call("set_context", { label: "memory", content: remember });
+  }
+  const soul = after(text, "setsoul:");
+  if (soul !== undefined) {
+    return answered
+      ? { text: lastToolOutput(view) }
+      : call("definition_set_soul", { soul });
+  }
+  const skill = after(text, "skill:");
+  if (skill !== undefined) {
+    return answered
+      ? { text: lastToolOutput(view) }
+      : call("activate_skill", { name: skill });
+  }
   const reason = after(text, "reason:");
   if (reason !== undefined) {
     return { reasoning: "weighing it up", text: reason };
@@ -654,6 +709,50 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
     });
   }
 
+  /**
+   * The MCP servers this session was told to connect and drop, recorded
+   * rather than reached: the pool blocks every outbound fetch. A URL on
+   * `fail.test` fails to connect, and one on `auth.test` asks for OAuth.
+   * `never`, because no one result type satisfies both of the SDK's overloads.
+   */
+  override async addMcpServer(
+    name: string,
+    url: string | DurableObjectNamespace,
+    options?: unknown
+  ): Promise<never> {
+    if (typeof url !== "string") throw new Error("by URL only, here");
+    const id = (options as { id?: string } | undefined)?.id ?? `own-${name}`;
+    this
+      .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
+    this.sql`INSERT INTO test_mcp VALUES ('add', ${id}, ${url})`;
+    const host = new URL(url).hostname;
+    if (host === "fail.test") throw new Error("could not connect");
+    const result =
+      host === "auth.test"
+        ? { id, state: "authenticating", authUrl: "https://auth.test/go" }
+        : { id, state: "ready" };
+    return result as never;
+  }
+
+  override async removeMcpServer(id: string): Promise<void> {
+    this
+      .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
+    this.sql`INSERT INTO test_mcp VALUES ('remove', ${id}, '')`;
+  }
+
+  /** Connect a server of the deployment's own, not the Definition's. */
+  async debugAddOwnMcp(name: string, url: string, id: string): Promise<void> {
+    await this.addMcpServer(name, url, { id });
+  }
+
+  /** Every MCP call this session made, in order. */
+  async debugMcp(): Promise<{ call: string; id: string; url: string }[]> {
+    this
+      .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
+    return this.sql<{ call: string; id: string; url: string }>`
+      SELECT call, id, url FROM test_mcp ORDER BY rowid`;
+  }
+
   /** A session a spec makes top-level has no parent: its own name stands in. */
   override callerKey(): string {
     return this.parentPath.length > 0 ? super.callerKey() : this.name;
@@ -806,6 +905,39 @@ export class NoProgressSession extends TestSession {
 export class TestAgent extends StepAgent<TestEnv> {
   /** The session class this agent's contexts run in. */
   protected readonly sessionClass: typeof TestSession = TestSession;
+  protected readonly memory: boolean = true;
+  protected readonly auth: AuthKind = "api";
+
+  /** {@link TEST_SOUL}, or what a spec deployed. */
+  protected definitionDefaults(): DefinitionDefaults {
+    this.sql`CREATE TABLE IF NOT EXISTS test_defaults (json TEXT NOT NULL)`;
+    const json = this.sql<{ json: string }>`SELECT json FROM test_defaults`[0]
+      ?.json;
+    return json
+      ? (JSON.parse(json) as DefinitionDefaults)
+      : { soul: TEST_SOUL };
+  }
+
+  /** Counted, so a spec sees how often a run's session read its identity. */
+  override async harnessSnapshot(known?: string): Promise<HarnessSnapshot> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_snapshots (known TEXT)`;
+    this.sql`INSERT INTO test_snapshots VALUES (${known ?? null})`;
+    return super.harnessSnapshot(known);
+  }
+
+  /** The version each snapshot read was told it already held, in order. */
+  async debugSnapshots(): Promise<(string | null)[]> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_snapshots (known TEXT)`;
+    return this.sql<{ known: string | null }>`
+      SELECT known FROM test_snapshots ORDER BY rowid`.map((r) => r.known);
+  }
+
+  /** Deploy other defaults, as a new version of the tenant's code would. */
+  async debugSetDefaults(defaults: DefinitionDefaults): Promise<void> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_defaults (json TEXT NOT NULL)`;
+    this.sql`DELETE FROM test_defaults`;
+    this.sql`INSERT INTO test_defaults VALUES (${JSON.stringify(defaults)})`;
+  }
 
   protected harness(): Harness {
     return this.thinkHarness(this.sessionClass);
@@ -911,6 +1043,23 @@ export class TestAgent extends StepAgent<TestEnv> {
     return (await this.#session(row.contextId)).debugMessages();
   }
 
+  /** The MCP calls a context's session made: see {@link TestSession.debugMcp}. */
+  async debugMcp(
+    contextId: string
+  ): Promise<{ call: string; id: string; url: string }[]> {
+    return (await this.#session(contextId)).debugMcp();
+  }
+
+  /** Connect a server in a context's session, as a deployment's own code would. */
+  async debugAddOwnMcp(
+    contextId: string,
+    name: string,
+    url: string,
+    id: string
+  ): Promise<void> {
+    await (await this.#session(contextId)).debugAddOwnMcp(name, url, id);
+  }
+
   /** A job's session, for a spec that reads or ages its turn. */
   async debugSession(stepJobId: string) {
     const row = this.ledger.row(stepJobId);
@@ -1013,6 +1162,12 @@ export class TestStepB extends TestAgent {}
 /** Its sessions drop a child's live notes. */
 export class NoProgressAgent extends TestAgent {
   protected override readonly sessionClass = NoProgressSession;
+}
+
+/** An identity on subscriptions, keeping no memory. */
+export class SubscriptionAgent extends TestAgent {
+  protected override readonly memory = false;
+  protected override readonly auth = "subscription";
 }
 
 /** One task on the host, as JSON. */
@@ -1344,6 +1499,27 @@ export class FakeSession extends Agent<TestEnv> {
     this.sql`CREATE TABLE IF NOT EXISTS fake_drops (seq INTEGER PRIMARY KEY)`;
     this.sql`CREATE TABLE IF NOT EXISTS fake_refused (
       operation_id TEXT PRIMARY KEY)`;
+    this.sql`CREATE TABLE IF NOT EXISTS fake_asks (ask_id TEXT PRIMARY KEY)`;
+  }
+
+  /** An ask from outside the run's loop: it keeps the run busy, as `ask:` does. */
+  async ask(askId: string, ask: HarnessAsk): Promise<AskReceipt> {
+    this.#ensure();
+    const runId = this.#running();
+    if (runId === null) {
+      return { asked: false, reason: "no run is in progress to ask from" };
+    }
+    const fresh = this.ctx.storage.transactionSync(() => {
+      if (this.sql`SELECT 1 FROM fake_asks WHERE ask_id = ${askId}`.length) {
+        return false;
+      }
+      this.sql`INSERT INTO fake_asks VALUES (${askId})`;
+      this.sql`UPDATE fake_runs SET asks = asks + 1 WHERE run_id = ${runId}`;
+      this.#event({ type: "ask", runId, askId, ask });
+      return true;
+    });
+    if (fresh) await this.#queuePush();
+    return { asked: true };
   }
 
   async submit(input: HarnessInput, options: SubmitOptions): Promise<Receipt> {
@@ -1549,6 +1725,13 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 
 /** A step agent on the fake harness: a context's session is a top-level one. */
 export class FakeAgent extends StepAgent<TestEnv> {
+  protected readonly memory = true;
+  protected readonly auth = "api";
+
+  protected definitionDefaults(): DefinitionDefaults {
+    return { soul: TEST_SOUL };
+  }
+
   protected harness(): Harness {
     return {
       session: async (contextId) => {
@@ -1560,7 +1743,8 @@ export class FakeAgent extends StepAgent<TestEnv> {
             (await stub()).submit(input, options),
           abort: async (operationId) => (await stub()).abort(operationId),
           events: async (query) => (await stub()).events(query),
-          compact: async () => (await stub()).compact()
+          compact: async () => (await stub()).compact(),
+          ask: async (askId, ask) => (await stub()).ask(askId, ask)
         };
       }
     };
@@ -1587,6 +1771,15 @@ export class ThinkHost extends TaskHost<TestEnv> {
   protected readonly workflowBinding = "ONE_STEP_TASK";
   protected readonly hostBinding = "THINK_HOST";
   protected readonly stepAgentBinding = "TEST_AGENT";
+  protected readonly reconcile = RECONCILE;
+}
+
+/** A tenant on the default workflow whose identity holds subscriptions. */
+export class SubscriptionHost extends TaskHost<TestEnv> {
+  protected readonly copy = COPY;
+  protected readonly workflowBinding = "ONE_STEP_TASK";
+  protected readonly hostBinding = "SUBSCRIPTION_HOST";
+  protected readonly stepAgentBinding = "SUBSCRIPTION_AGENT";
   protected readonly reconcile = RECONCILE;
 }
 
@@ -1623,6 +1816,8 @@ export const testHost = defineAgent({
 export const FAKE_TENANT = "fake";
 /** The tenant on {@link ThinkHost}. */
 export const THINK_TENANT = "think";
+/** The tenant on {@link SubscriptionHost}. */
+export const SUBSCRIPTION_TENANT = "subscription";
 
 const a2a = createA2AWorker<TestEnv>({
   manifest,
@@ -1637,6 +1832,11 @@ const a2a = createA2AWorker<TestEnv>({
       tenant: THINK_TENANT,
       manifest,
       agent: (env: TestEnv) => env.THINK_HOST
+    }),
+    defineAgent({
+      tenant: SUBSCRIPTION_TENANT,
+      manifest,
+      agent: (env: TestEnv) => env.SUBSCRIPTION_HOST
     })
   ]
 });
