@@ -36,8 +36,7 @@ export {
   type HarnessSession,
   type OperationResult,
   type Receipt,
-  type SubmitOptions,
-  type WhenBusy
+  type SubmitOptions
 } from "./harness.js";
 
 export {

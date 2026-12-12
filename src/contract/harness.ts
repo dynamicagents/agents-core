@@ -13,9 +13,10 @@
  * callback or a blocking wait: a session lives in an object of its own, and an
  * RPC held open across a run does not survive an eviction.
  *
- * **A run** is the span from a session going busy to it going idle. Every
- * operation a busy session accepts with `steer` belongs to the running run,
- * and every operation of a run ends with that run's outcome.
+ * **A run** is the span from a session going busy to it going idle. An
+ * operation a busy session accepts steers the running run: the model reads it
+ * at its next step boundary. Every operation of a run ends with that run's
+ * outcome.
  */
 
 /** A Durable Object a session reports to: an env binding and a name in it. */
@@ -34,17 +35,9 @@ export interface HarnessInput {
   metadata?: Record<string, unknown>;
 }
 
-/**
- * What a busy session does with an input: fold it into the running run
- * (`steer`, the default), or start the next run with it once this one ends
- * (`followUp`).
- */
-export type WhenBusy = "steer" | "followUp";
-
 export interface SubmitOptions {
   /** Idempotent on it: a second submit under one id accepts nothing. */
   operationId: string;
-  whenBusy?: WhenBusy;
   /** Where the session pushes the events of the run this input lands in. */
   reportTo: HarnessAddress;
 }
@@ -90,8 +83,11 @@ export type HarnessEvent = { seq: number } &
     | { type: "run-start"; runId: string; operations: string[] }
     /** An operation joined the running run. */
     | { type: "fold"; runId: string; operationId: string }
-    /** Something the run said, for the person, keyed so a repeat is one line. */
-    | { type: "text"; runId: string; text: string; key: string }
+    /**
+     * Something the run said, for the person. `key`, where a repeat of the line
+     * must be one line; otherwise the event's own number is its key.
+     */
+    | { type: "text"; runId: string; text: string; key?: string }
     /** The run asked the person something. `askId` is unique in the session. */
     | { type: "ask"; runId: string; askId: string; ask: HarnessAsk }
     /**

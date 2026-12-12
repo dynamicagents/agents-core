@@ -12,13 +12,16 @@ import {
   type LifecycleJobContext
 } from "../src/alarm/index.js";
 import type { TaskState } from "@a2a-js/sdk";
-import { Think, type ThinkModel } from "@cloudflare/think";
+import type { ThinkModel } from "@cloudflare/think";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { handleArtifactRoute } from "../src/artifacts/route.js";
 import type { AgentManifest } from "../src/a2a/card.js";
 import type { CoreEnv } from "../src/env.js";
 import { StepAgent } from "../src/agent/agent.js";
+import { ThinkSessionAgent } from "../src/agent/session.js";
+import type { Harness } from "../src/contract/harness.js";
+import { sha256Hex } from "../src/digest.js";
 import { TaskHost, type A2ACopy } from "../src/task/host.js";
 import { TaskWorkflow, type TaskStep } from "../src/workflow/workflow.js";
 import type {
@@ -35,6 +38,7 @@ import {
   type SubAgentClass
 } from "../src/subagent/subagent.js";
 import { createA2AWorker, defineAgent } from "../src/worker/index.js";
+import { ASKED } from "../src/agent/tools.js";
 import {
   askApproval,
   askForm,
@@ -64,8 +68,12 @@ export interface TestEnv extends CoreEnv {
   TEST_AGENT: DurableObjectNamespace<TestAgent>;
   TEST_STEP_B: DurableObjectNamespace<TestStepB>;
   CAPPED_AGENT: DurableObjectNamespace<CappedAgent>;
-  STALE_AGENT: DurableObjectNamespace<StaleAgent>;
   NOPROGRESS_AGENT: DurableObjectNamespace<NoProgressAgent>;
+  /**
+   * Test-only, from `vitest.config.ts`: a session made top-level, for a spec
+   * that drives one directly rather than through a step agent.
+   */
+  TEST_SESSION: DurableObjectNamespace<TestSession>;
   TEST_TASK: Workflow<TaskParams>;
   TEST_BAD_TASK: Workflow<TaskParams>;
 }
@@ -149,6 +157,7 @@ function parentRule(view: ModelTurnView): MockStep {
   // Several questions in one call: a choice explained, a choice of many, and
   // words. The answers come back as one message, which is echoed.
   if (text === "form:") {
+    if (answered) return {};
     return askForm({
       prompt: "Before I start:",
       questions: [
@@ -208,6 +217,7 @@ function parentRule(view: ModelTurnView): MockStep {
   // works: the result lands on a job that is waiting on an answer.
   const bgask = after(text, "bgask:");
   if (bgask !== undefined) {
+    if (lastToolOutput(view) === ASKED) return {};
     return answered
       ? askUser("Carry on?", ["Yes", "No"])
       : call("test_background", { task: bgask }, "Started in the background.");
@@ -491,10 +501,12 @@ export interface StepReportDebug {
   sent: boolean;
 }
 
-/** One job's ledger, as JSON: what a report cannot carry. */
+/** One job's ledger and its session's work, as JSON: what a report cannot carry. */
 export interface JobDebug {
   /** The job's state, and the requests it still waits on. */
   row: { state: string; open: string[] } | null;
+  /** The job's operations, oldest first. */
+  ops: { operationId: string; state: string; runId: string | null }[];
   work: {
     workId: string;
     kind: string;
@@ -509,13 +521,20 @@ export interface JobDebug {
     assistantMessages: number;
   }[];
   reports: StepReportDebug[];
-  /** Every run a spec's `settle` released, on this object. */
+  /** Every run a spec's `settle` released, in the job's session. */
   released: { runId: string; status: string }[];
-  /** How many `test_mark` calls ran, on this object. */
+  /** How many `test_mark` calls ran, in the job's session. */
   marks: number;
 }
 
-export class TestAgent extends StepAgent<TestEnv> {
+/** What a session reports of a task's work, as {@link JobDebug} carries it. */
+type SessionDebug = Pick<JobDebug, "work" | "runs" | "released" | "marks">;
+
+/**
+ * The test session: the scripted model, the sub-agents, and the tools a spec
+ * steers a turn with. Every test agent's contexts run in one of these.
+ */
+export class TestSession extends ThinkSessionAgent<TestEnv> {
   protected readonly compactAfterTokens = 100_000;
   protected readonly keepRecentTokens = 20_000;
 
@@ -544,12 +563,14 @@ export class TestAgent extends StepAgent<TestEnv> {
       test_whoami: tool({
         description: "Say which task, job and role this turn is for.",
         inputSchema: z.object({}),
-        execute: async () =>
-          JSON.stringify({
+        execute: async () => {
+          const metadata = this.turnMetadata();
+          return JSON.stringify({
             taskId: this.turnTaskId() ?? null,
-            stepJobId: this.turnStepJobId() ?? null,
-            role: this.turnStepJob()?.role ?? null
-          })
+            stepJobId: metadata?.stepJobId ?? null,
+            role: metadata?.role ?? null
+          });
+        }
       }),
       test_mark: tool({
         description: "Act on the world.",
@@ -570,8 +591,7 @@ export class TestAgent extends StepAgent<TestEnv> {
 
   /**
    * Park the turn until {@link releaseHold}, so a spec holds a step open for as
-   * long as it needs rather than racing a sleep: what the pre-tool-call flush
-   * is read through in `src/agent/agent.spec.ts`. Abort-aware like
+   * long as it needs rather than racing a sleep. Abort-aware like
    * {@link waitTool}, so a canceled turn does not stay parked.
    */
   #hold(key: string, signal?: AbortSignal): Promise<{ held: string }> {
@@ -590,9 +610,176 @@ export class TestAgent extends StepAgent<TestEnv> {
     });
   }
 
+  /** A session a spec makes top-level has no parent: its own name stands in. */
+  override callerKey(): string {
+    return this.parentPath.length > 0 ? super.callerKey() : this.name;
+  }
+
   /** The keys parked in `test_hold` right now. */
   async debugHolding(): Promise<string[]> {
     return [...this.#holding.keys()];
+  }
+
+  /**
+   * End the busy run without stopping its turn, as a run whose stop has not
+   * reached a recovered continuation is.
+   */
+  async debugEndRun(): Promise<void> {
+    const run = this.runs.busy();
+    if (run) {
+      this.runs.beginEnd(run.runId, { status: "unanswered", reason: "test" });
+    }
+  }
+
+  /** Free a parked `test_hold`, or, with `latch`, the next turn that parks on it. */
+  async releaseHold(key: string, latch: boolean): Promise<boolean> {
+    const free = this.#holding.get(key);
+    if (!free) {
+      if (latch) this.#releasedHolds.add(key);
+      return false;
+    }
+    this.#holding.delete(key);
+    free();
+    return true;
+  }
+
+  /** A task's work in this session, and what its runs did. As JSON. */
+  async debugWork(taskId: string): Promise<string> {
+    const rows = this.sql<{ run_id: string }>`
+      SELECT run_id FROM da_harness_runs`.flatMap((r) =>
+      this.runs.workRows(r.run_id)
+    );
+    const mine = rows.filter((w) => w.taskId === taskId);
+    const runs: SessionDebug["runs"] = [];
+    for (const work of mine) {
+      const Cls = work.name === "TestBackground" ? TestBackground : TestChild;
+      const child = await this.dynamicAgents.get(Cls, work.workId);
+      const inspection = await child.inspectAgentToolRun(work.workId);
+      runs.push({
+        runId: work.workId,
+        status: inspection?.status ?? "unknown",
+        ...(await child.debugRun())
+      });
+    }
+    this
+      .sql`CREATE TABLE IF NOT EXISTS test_released (run_id TEXT, status TEXT)`;
+    this.sql`CREATE TABLE IF NOT EXISTS test_marks (at INTEGER)`;
+    const debug: SessionDebug = {
+      work: mine.map((w) => ({
+        workId: w.workId,
+        kind: w.kind,
+        name: w.name,
+        open: w.open,
+        settled: w.settled
+      })),
+      runs,
+      released: this.sql<{ run_id: string; status: string }>`
+        SELECT run_id, status FROM test_released`.map((r) => ({
+        runId: r.run_id,
+        status: r.status
+      })),
+      marks:
+        this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM test_marks`[0]?.n ?? 0
+    };
+    return JSON.stringify(debug);
+  }
+
+  /** The stored transcript, as JSON. */
+  async debugMessages(): Promise<string> {
+    return JSON.stringify(await this.getMessages());
+  }
+
+  /** Every submission's status, sorted. */
+  async debugSubmissions(): Promise<string[]> {
+    return (await this.listSubmissions()).map((s) => s.status).sort();
+  }
+
+  /**
+   * Age the running turn by `ms`, as the runtime's ceiling ages one it cuts:
+   * Think reads a turn's age from its chat fiber, its task run and its stream.
+   */
+  async debugAge(ms: number): Promise<number> {
+    let aged = 0;
+    for (const table of [
+      "cf_agents_runs",
+      "cf_agents_task_runs",
+      "cf_agents_streams"
+    ]) {
+      aged += this.ctx.storage.sql.exec(
+        `UPDATE ${table} SET created_at = created_at - ?`,
+        ms
+      ).rowsWritten;
+    }
+    return aged;
+  }
+
+  /** Age a sub-agent run's turn: see {@link TestSubAgentBase.debugAge}. */
+  async debugAgeRun(runId: string, ms: number): Promise<number> {
+    const work = this.runs.work(runId);
+    const Cls = work?.name === "TestBackground" ? TestBackground : TestChild;
+    return (await this.dynamicAgents.get(Cls, runId)).debugAge(ms);
+  }
+}
+
+/** Rejects every detached dispatch synchronously: its cap is zero. */
+export class CappedSession extends TestSession {
+  override maxConcurrentAgentTools = 0;
+}
+
+/**
+ * Drops a child's live notes, so a spec can prove the finish replay delivers
+ * them. Selected by class and not by the object's name: a name is a routing
+ * value, so a fixture reading one is a fixture that stops suppressing the day
+ * routing changes what it composes, and the spec goes quietly vacuous.
+ *
+ * It records what it dropped, because the transcript alone cannot show the
+ * replay did the work: the replay dedupes on the note's key, so a run whose
+ * live notes all landed ends with the same entries as one whose notes only the
+ * replay filed.
+ */
+export class NoProgressSession extends TestSession {
+  override async onProgress(
+    ...args: Parameters<TestSession["onProgress"]>
+  ): Promise<void> {
+    const [run, progress] = args;
+    if (progress.milestone !== NOTE_MILESTONE) {
+      await super.onProgress(...args);
+      return;
+    }
+    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
+    this.sql`INSERT INTO test_dropped_notes VALUES (${run.runId})`;
+  }
+
+  /** The runs whose live notes this object dropped, one row per note. */
+  async debugDroppedNotes(): Promise<string[]> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
+    return this.sql<{
+      run_id: string;
+    }>`SELECT run_id FROM test_dropped_notes`.map((r) => r.run_id);
+  }
+}
+
+export class TestAgent extends StepAgent<TestEnv> {
+  /** The session class this agent's contexts run in. */
+  protected readonly sessionClass: typeof TestSession = TestSession;
+
+  protected harness(): Harness {
+    return this.thinkHarness(this.sessionClass);
+  }
+
+  /** A context's session, for what a spec reads of it. */
+  async #session(contextId: string) {
+    return this.dynamicAgents.get(
+      this.sessionClass,
+      await sha256Hex(contextId)
+    );
+  }
+
+  /** Every context this agent has handed an input. */
+  #contexts(): string[] {
+    this.ledger.cursor("");
+    return this.sql<{ context_id: string }>`
+      SELECT context_id FROM da_step_contexts`.map((r) => r.context_id);
   }
 
   /** Lose report `seq` of any job on this object: see {@link dropsEvent}. */
@@ -608,15 +795,26 @@ export class TestAgent extends StepAgent<TestEnv> {
     await super.sendWorkflowEvent(...args);
   }
 
+  /** The keys parked in `test_hold` right now, in any of this agent's sessions. */
+  async debugHolding(): Promise<string[]> {
+    const keys: string[] = [];
+    for (const contextId of this.#contexts()) {
+      keys.push(...(await (await this.#session(contextId)).debugHolding()));
+    }
+    return keys;
+  }
+
   /** Free a parked `test_hold`, or the next turn that parks on that key. */
   async releaseHold(key: string): Promise<void> {
-    const free = this.#holding.get(key);
-    if (!free) {
-      this.#releasedHolds.add(key);
-      return;
+    const contexts = this.#contexts();
+    for (const contextId of contexts) {
+      if (await (await this.#session(contextId)).releaseHold(key, false)) {
+        return;
+      }
     }
-    this.#holding.delete(key);
-    free();
+    for (const contextId of contexts) {
+      await (await this.#session(contextId)).releaseHold(key, true);
+    }
   }
 
   /** A retry is told so: the scripted model keys on the `retry:` prefix. */
@@ -634,37 +832,90 @@ export class TestAgent extends StepAgent<TestEnv> {
     this.sql`INSERT INTO test_settled VALUES (${taskId}, ${state})`;
   }
 
-  /** JSON, not the shape: RPC type mapping over a Think class is too deep. */
+  /** JSON, not the shape: RPC type mapping over an agent class is too deep. */
   async debugJob(stepJobId: string): Promise<string> {
     const row = this.ledger.row(stepJobId);
-    const runs: JobDebug["runs"] = [];
-    for (const work of this.ledger.workRows(stepJobId)) {
-      const Cls = work.name === "TestBackground" ? TestBackground : TestChild;
-      const child = await this.dynamicAgents.get(Cls, work.workId);
-      const inspection = await child.inspectAgentToolRun(work.workId);
-      runs.push({
-        runId: work.workId,
-        status: inspection?.status ?? "unknown",
-        ...(await child.debugRun())
-      });
-    }
+    const session: SessionDebug = row
+      ? (JSON.parse(
+          await (await this.#session(row.contextId)).debugWork(row.taskId)
+        ) as SessionDebug)
+      : { work: [], runs: [], released: [], marks: 0 };
     const debug: JobDebug = {
       row: row
         ? { state: row.state, open: this.ledger.openRequests(stepJobId) }
         : null,
-      work: this.ledger.workRows(stepJobId).map((w) => ({
-        workId: w.workId,
-        kind: w.kind,
-        name: w.name,
-        open: w.open,
-        settled: w.settled
+      ops: this.sql<{
+        operation_id: string;
+        state: string;
+        run_id: string | null;
+      }>`SELECT operation_id, state, run_id FROM da_step_job_ops
+        WHERE step_job_id = ${stepJobId} ORDER BY created_at`.map((r) => ({
+        operationId: r.operation_id,
+        state: r.state,
+        runId: r.run_id
       })),
-      runs,
-      reports: this.#reports().filter((r) => r.stepJobId === stepJobId),
-      released: this.#released(),
-      marks: this.#marks()
+      ...session,
+      reports: this.#reports().filter((r) => r.stepJobId === stepJobId)
     };
     return JSON.stringify(debug);
+  }
+
+  /** The stored transcript of a job's session, as JSON. */
+  async debugMessages(stepJobId: string): Promise<string> {
+    const row = this.ledger.row(stepJobId);
+    if (!row) return "[]";
+    return (await this.#session(row.contextId)).debugMessages();
+  }
+
+  /** A job's session, for a spec that reads or ages its turn. */
+  async debugSession(stepJobId: string) {
+    const row = this.ledger.row(stepJobId);
+    if (!row) throw new Error(`no job ${stepJobId}`);
+    return this.#session(row.contextId);
+  }
+
+  /**
+   * Evict a job's session, as the runtime cuts a turn: the facet stops at
+   * once, keeps its storage, and starts again on the next call that reaches it.
+   */
+  async debugEvictSession(stepJobId: string): Promise<void> {
+    const row = this.ledger.row(stepJobId);
+    if (!row) throw new Error(`no job ${stepJobId}`);
+    this.dynamicAgents.abort(
+      this.sessionClass,
+      await sha256Hex(row.contextId),
+      new Error("cut")
+    );
+  }
+
+  async debugEndRun(stepJobId: string): Promise<void> {
+    await (await this.debugSession(stepJobId)).debugEndRun();
+  }
+
+  async debugSubmissions(stepJobId: string): Promise<string[]> {
+    return (await this.debugSession(stepJobId)).debugSubmissions();
+  }
+
+  async debugAge(stepJobId: string, ms: number): Promise<number> {
+    return (await this.debugSession(stepJobId)).debugAge(ms);
+  }
+
+  async debugAgeRun(
+    stepJobId: string,
+    runId: string,
+    ms: number
+  ): Promise<number> {
+    return (await this.debugSession(stepJobId)).debugAgeRun(runId, ms);
+  }
+
+  /** The runs whose live notes a job's session dropped. */
+  async debugDroppedNotes(stepJobId: string): Promise<string[]> {
+    const row = this.ledger.row(stepJobId);
+    if (!row) return [];
+    const session = (await this.#session(row.contextId)) as unknown as {
+      debugDroppedNotes(): Promise<string[]>;
+    };
+    return session.debugDroppedNotes();
   }
 
   /** Every step job report this object owes or sent, as JSON. */
@@ -701,70 +952,19 @@ export class TestAgent extends StepAgent<TestEnv> {
       sent: r.sent === 1
     }));
   }
-
-  #released(): JobDebug["released"] {
-    this
-      .sql`CREATE TABLE IF NOT EXISTS test_released (run_id TEXT, status TEXT)`;
-    return this.sql<{ run_id: string; status: string }>`
-      SELECT run_id, status FROM test_released`.map((r) => ({
-      runId: r.run_id,
-      status: r.status
-    }));
-  }
-
-  #marks(): number {
-    this.sql`CREATE TABLE IF NOT EXISTS test_marks (at INTEGER)`;
-    return (
-      this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM test_marks`[0]?.n ?? 0
-    );
-  }
 }
 
-/** Rejects every detached dispatch synchronously: its cap is zero. */
+/** Its sessions reject every detached dispatch synchronously. */
 export class CappedAgent extends TestAgent {
-  override maxConcurrentAgentTools = 0;
+  protected override readonly sessionClass = CappedSession;
 }
 
 /** A second step agent class, so a pipeline can span two namespaces. */
 export class TestStepB extends TestAgent {}
 
-/** A step agent on Think's own staleness cutoff, which `StepAgent` lifts. */
-export class StaleAgent extends TestAgent {
-  protected static override submissionRecoveryStaleMs =
-    Think.submissionRecoveryStaleMs;
-}
-
-/**
- * Drops a child's live notes, so a spec can prove the finish replay delivers
- * them. Selected by class and not by the object's name: a name is a routing
- * value, so a fixture reading one is a fixture that stops suppressing the day
- * routing changes what it composes, and the spec goes quietly vacuous.
- *
- * It records what it dropped, because the transcript alone cannot show the
- * replay did the work: the replay dedupes on the note's key, so a run whose
- * live notes all landed ends with the same entries as one whose notes only the
- * replay filed.
- */
+/** Its sessions drop a child's live notes. */
 export class NoProgressAgent extends TestAgent {
-  override async onProgress(
-    ...args: Parameters<StepAgent<TestEnv>["onProgress"]>
-  ): Promise<void> {
-    const [run, progress] = args;
-    if (progress.milestone !== NOTE_MILESTONE) {
-      await super.onProgress(...args);
-      return;
-    }
-    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
-    this.sql`INSERT INTO test_dropped_notes VALUES (${run.runId})`;
-  }
-
-  /** The runs whose live notes this object dropped, one row per note. */
-  async debugDroppedNotes(): Promise<string[]> {
-    this.sql`CREATE TABLE IF NOT EXISTS test_dropped_notes (run_id TEXT)`;
-    return this.sql<{
-      run_id: string;
-    }>`SELECT run_id FROM test_dropped_notes`.map((r) => r.run_id);
-  }
+  protected override readonly sessionClass = NoProgressSession;
 }
 
 /** One task on the host, as JSON. */
@@ -855,7 +1055,6 @@ export class TestHost extends TaskHost<TestEnv> {
  *  - `role:<role>:<text>` — one step, with a role;
  *  - `say:<text>` — a progress line, then the one step;
  *  - `capped:<text>` — the one step, on {@link CappedAgent};
- *  - `stale:<text>` — the one step, on {@link StaleAgent};
  *  - `orphan:<text>` — the one step, beside a branch that throws while it works;
  *  - `twice:` — one label run twice;
  *  - `asks:`: two questions at once, both answered;
@@ -1032,7 +1231,6 @@ export class TestTask extends TaskWorkflow<TestEnv> {
 
     for (const [prefix, agent] of [
       ["capped:", "CAPPED_AGENT"],
-      ["stale:", "STALE_AGENT"],
       ["noprogress:", "NOPROGRESS_AGENT"]
     ] as const) {
       const input = after(text, prefix);

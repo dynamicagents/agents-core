@@ -51,11 +51,17 @@ export default defineConfig({
                 A2A_SIGNING_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
                 GATE_ORIGINS: JSON.stringify([GATE_ORIGIN])
               },
-              // Test-only bindings for the sub-agent facets. A deployment needs
-              // none — facet storage is created beneath the bound parent — but
-              // the pool only marks *bound* classes as Durable Object classes,
-              // so without these `runAgentTool` cannot create a child.
+              // Test-only bindings for the session and sub-agent facets. A
+              // deployment needs none — facet storage is created beneath the
+              // bound parent — but the pool only marks *bound* classes as
+              // Durable Object classes, so without these no facet is created.
               durableObjects: {
+                TEST_SESSION: { className: "TestSession", useSQLite: true },
+                CAPPED_SESSION: { className: "CappedSession", useSQLite: true },
+                NOPROGRESS_SESSION: {
+                  className: "NoProgressSession",
+                  useSQLite: true
+                },
                 TEST_CHILD: { className: "TestChild", useSQLite: true },
                 TEST_BACKGROUND: {
                   className: "TestBackground",

@@ -565,12 +565,11 @@ describe("G5: stopping", () => {
       (d) => d.row?.state === "canceled"
     );
     expect(job.work.every((w) => !w.open)).toBe(true);
-    // Kept: the job's row and its conversation are still there.
-    const messages = await runInDurableObject(
-      agent,
-      async (a) => (await a.getMessages()).length
-    );
-    expect(messages).toBeGreaterThan(0);
+    // Kept: the job's row and its session's conversation are still there.
+    const messages = JSON.parse(
+      await agent.debugMessages(stepJobId)
+    ) as unknown[];
+    expect(messages.length).toBeGreaterThan(0);
     // The end-of-task notice reached the agent that ran the job.
     await until(
       "the notice",
@@ -633,19 +632,15 @@ describe("G5: stopping", () => {
       identity: { key, name: "Spec Caller", kind: "custom" },
       jku: "https://agent.test/.well-known/jwks.json",
       workflow: { name: "TEST_TASK", id: "none" },
-      host: { binding: "TEST_HOST", name: scope }
+      host: { binding: "TEST_HOST", name: scope },
+      agent: { binding: "TEST_AGENT", name: scope }
     };
     await agent.startStepJob(job);
     await pause(500);
     const row = await debug(stepJobId);
     expect(row.row?.state).toBe("canceled");
-    const submissions = await runInDurableObject(
-      agent,
-      (a) =>
-        a.sql<{ n: number }>`SELECT COUNT(*) AS n FROM cf_think_submissions`[0]
-          ?.n ?? 0
-    );
-    expect(submissions).toBe(0);
+    // No input was written, so none reached a session.
+    expect(row.ops).toEqual([]);
   });
 
   it("drops a report whose instance has ended", async () => {
@@ -684,7 +679,8 @@ describe("G5: stopping", () => {
       identity: { key, name: "Spec Caller", kind: "custom" },
       jku: "https://agent.test/.well-known/jwks.json",
       workflow: { name: "TEST_TASK", id: instanceId },
-      host: { binding: "TEST_HOST", name: scope }
+      host: { binding: "TEST_HOST", name: scope },
+      agent: { binding: "TEST_AGENT", name: scope }
     });
     const sent = await until(
       "the report dropped",

@@ -1,4 +1,4 @@
-import { tool, type StopCondition, type Tool, type ToolSet } from "ai";
+import { tool, type Tool } from "ai";
 import {
   HITL_APPROVE_OPTION_ID,
   HITL_REJECT_OPTION_ID,
@@ -10,7 +10,7 @@ import { z } from "zod";
 
 /**
  * The tools core gives every agent. None of them is prompt copy: each is a
- * protocol fact (asking the caller, waiting, reading history), described once.
+ * protocol fact (asking the caller, reading history), described once.
  */
 
 const nonBlank = (label: string) =>
@@ -107,13 +107,8 @@ export const askUserInputSchema = z
 export type AskUserInput = z.infer<typeof askUserInputSchema>;
 
 /**
- * Ask the person the task is for, and end the turn.
- *
- * **No `execute`.** The turn stops on the call (`beforeTurn`'s `stopWhen`),
- * the submission completes with the call unanswered, the task parks as
- * `input-required`, and the answer arrives as the next user message. That is
- * Think's documented pattern. `needsApproval` would count as pending and park
- * the submission instead, which is a different lifecycle.
+ * Ask the person the task is for. The definition alone: an agent offers it
+ * through {@link askUserToolFor}, which records the question.
  */
 export const askUserTool: Tool<AskUserInput> = tool({
   description:
@@ -215,18 +210,25 @@ function requestTitle(request: HitlRequestData): string {
 }
 
 /**
- * `ask_user` as an agent offers it, with each `artifact` checked when the
- * model calls it. A refused one fails the call, and the model reads the error
- * and carries on in the same turn; see {@link askedUser}.
+ * `ask_user` as an agent offers it: each `artifact` checked when the model
+ * calls it, and the question recorded by `ask`, keyed by the call. A refused
+ * one fails the call, and the model reads the error and carries on.
  *
- * Here rather than in {@link askUserInputSchema}: the check is async, and the
- * turn's outcome is read with that schema synchronously.
+ * It returns {@link ASKED} at once and the run goes on: the task parks on the
+ * question, and the answer arrives as an input of its own, steered in if the
+ * run is still going. `needsApproval` would park the submission instead,
+ * which holds the run.
  */
 export function askUserToolFor(
-  mayAskApproval: (id: string) => Promise<boolean>
+  mayAskApproval: (id: string) => Promise<boolean>,
+  ask: (input: AskUserInput, toolCallId: string) => Promise<void>
 ): typeof askUserTool {
   return {
     ...askUserTool,
+    execute: async (input: AskUserInput, { toolCallId }) => {
+      await ask(input, toolCallId);
+      return ASKED;
+    },
     inputSchema: askUserInputSchema.superRefine(async ({ questions }, ctx) => {
       for (const [i, q] of questions.entries()) {
         if (q.artifact !== undefined && !(await mayAskApproval(q.artifact))) {
@@ -240,20 +242,6 @@ export function askUserToolFor(
     })
   };
 }
-
-/**
- * Whether the step asked the person something: an `ask_user` call that parsed.
- * `hasToolCall` also counts one that did not, which ends the turn with nothing
- * asked and its error unread by the model.
- */
-export const askedUser: StopCondition<ToolSet> = ({ steps }) =>
-  steps
-    .at(-1)
-    ?.toolCalls.some(
-      (call) =>
-        call.toolName === ASK_USER_TOOL_NAME &&
-        !("invalid" in call && call.invalid === true)
-    ) ?? false;
 
 // --- search_history ----------------------------------------------------------
 

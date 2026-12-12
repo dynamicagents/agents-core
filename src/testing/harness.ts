@@ -106,13 +106,18 @@ export interface AgentHarness {
   readonly callerScope: string;
   /**
    * Send one turn and return the accepted Task. With `taskId`, the message is
-   * sent onto that open Task, as a gate sends one that joins it.
+   * sent onto that open Task, as a gate sends one that joins it. With
+   * `contextId`, it is sent in that context, as a gate sends the next message
+   * of a thread: a step agent runs one context in one session.
    *
    * Throws on a JSON-RPC error rather than returning it, so a spec asserting the
    * happy path fails with the agent's own message instead of on a later
    * `undefined`. Use {@link rpc} for the refusal cases.
    */
-  send(text: string, options?: { taskId?: string }): Promise<PlainTask>;
+  send(
+    text: string,
+    options?: { taskId?: string; contextId?: string }
+  ): Promise<PlainTask>;
   /**
    * Answer a question a Task asked, the way the gate does once a person
    * picks an option or types a reply, and return the Task the agent hands back.
@@ -364,7 +369,8 @@ export function createAgentHarness<TEnv>(
         // turn sent under the wrong key arrives as a message with no text and
         // the agent answers a blank prompt.
         parts: [{ text }],
-        ...(sendOptions.taskId ? { taskId: sendOptions.taskId } : {})
+        ...(sendOptions.taskId ? { taskId: sendOptions.taskId } : {}),
+        ...(sendOptions.contextId ? { contextId: sendOptions.contextId } : {})
       });
     },
 

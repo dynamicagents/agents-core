@@ -389,7 +389,8 @@ export abstract class TaskWorkflow<
       identity: params.identity,
       jku: params.jku,
       workflow: { name: this.workflowName, id: this.workflowId },
-      host: { binding: params.hostBinding, name: params.callerKey }
+      host: { binding: params.hostBinding, name: params.callerKey },
+      agent: { binding: options.agent, name: params.callerKey }
     };
 
     await step.do(`agent:${label}:start`, START, async () => {

@@ -49,6 +49,8 @@ export interface StepJob {
   workflow: { name: string; id: string };
   /** The task host, for progress lines. */
   host: { binding: string; name: string };
+  /** The step agent it runs on: where its context's session reports. */
+  agent: { binding: string; name: string };
 }
 
 /** What a step agent reports about a job, one event per report. */
