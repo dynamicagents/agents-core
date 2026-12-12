@@ -111,7 +111,9 @@ export abstract class StepAgent<
 
   /**
    * Core's `think` harness: each context a facet of this object, of the class
-   * given, named by the context's hash.
+   * given, named by the context's hash. A facet's turn runs as a job on this
+   * object's one job loop, so a caller's contexts take turns, and this
+   * object's own queued work waits for the turn too. That is intended.
    */
   protected thinkHarness(Cls: SessionClass): Harness {
     return {

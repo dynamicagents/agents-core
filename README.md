@@ -265,9 +265,11 @@ export class MySession extends ThinkSessionAgent<Env> {
 ```
 
 **A context is a session.** The step agent runs each A2A `contextId` in a session of
-its own, so a thread's messages share one conversation and two threads never wait on
-each other. A gate that sends no `contextId` gets a new one per message, and a new
-session with it.
+its own, so a thread's messages share one conversation. A caller's sessions take
+turns: each is a facet of the caller's step agent, and their turns run one at a time
+on its job loop, so while one thread's turn runs, the caller's other threads wait for
+it. Two callers never wait on each other. A gate that sends no `contextId` gets a new
+one per message, and a new session with it.
 
 **A message to a busy session steers it.** A session is busy for a run: from the input
 that woke it until nothing it was given is left unread and no detached sub-agent it

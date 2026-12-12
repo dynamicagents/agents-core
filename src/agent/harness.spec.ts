@@ -103,6 +103,8 @@ describe("a step agent's contexts", () => {
     using _ = harness.interceptGate();
     const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
 
+    // The step agent holds neither for the other. The fake's sessions are
+    // objects of their own; `think` sessions take turns (`thinkHarness`).
     const held = await harness.send("hold:a", { contextId: one });
     const plain = await harness.send("plain", { contextId: two });
     expect((await harness.waitForTerminal(plain.id)).text).toBe("plain");
