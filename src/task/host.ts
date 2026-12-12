@@ -30,6 +30,7 @@ import type {
   JobEvent,
   NotedStepJob,
   ParkOutcome,
+  Reconcile,
   StepInput,
   TaskResult
 } from "../workflow/types.js";
@@ -116,6 +117,10 @@ export abstract class TaskHost<
    * a binding matching the class name.
    */
   protected abstract readonly hostBinding: string;
+  /** The env binding of the step agent a one-step workflow runs the task on. */
+  protected abstract readonly stepAgentBinding: string;
+  /** How long a one-step workflow waits on its job before it pulls. */
+  protected abstract readonly reconcile: Reconcile;
 
   override async onStart(): Promise<void> {
     // Every side effect a transition owes is recorded with it, so a host
@@ -183,7 +188,9 @@ export abstract class TaskHost<
       callerKey: this.name,
       caller: this.callerContext(turn.identity),
       jku: turn.jku,
-      hostBinding: this.hostBinding
+      hostBinding: this.hostBinding,
+      stepAgentBinding: this.stepAgentBinding,
+      reconcile: this.reconcile
     });
     await this.#start(row.taskId);
     return task;

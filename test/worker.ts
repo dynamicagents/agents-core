@@ -987,6 +987,8 @@ export class TestHost extends TaskHost<TestEnv> {
   protected readonly copy = COPY;
   protected readonly workflowBinding = "TEST_TASK";
   protected readonly hostBinding = "TEST_HOST";
+  protected readonly stepAgentBinding = "TEST_AGENT";
+  protected readonly reconcile = RECONCILE;
 
   /** A reply starting `lost:` is a completion report that never arrived. */
   override async onWorkflowComplete(

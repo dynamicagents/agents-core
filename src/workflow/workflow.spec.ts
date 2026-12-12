@@ -20,6 +20,7 @@ import { buildFailedTask } from "../a2a/notify.js";
 import { TEST_TENANT } from "../testing/auth.js";
 import worker, {
   COPY,
+  RECONCILE,
   type JobDebug,
   type StepReportDebug,
   type TaskDebug,
@@ -345,7 +346,9 @@ describe("G1: the edge → the host → the workflow", () => {
           callerKey: scope,
           caller: "",
           jku: turn.jku,
-          hostBinding: "TEST_HOST"
+          hostBinding: "TEST_HOST",
+          stepAgentBinding: "TEST_AGENT",
+          reconcile: RECONCILE
         };
         instance.runs.record(params);
         if (boundary === "create") {
@@ -659,6 +662,8 @@ describe("G5: stopping", () => {
         caller: "",
         jku: "https://agent.test/.well-known/jwks.json",
         hostBinding: "TEST_HOST",
+        stepAgentBinding: "TEST_AGENT",
+        reconcile: RECONCILE,
         __agentName: scope,
         __agentBinding: "TEST_HOST",
         __workflowName: "TEST_TASK"

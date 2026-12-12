@@ -26,6 +26,10 @@ export interface TaskParams {
   jku: string;
   /** The host's own binding, which step agents reach it through. */
   hostBinding: string;
+  /** The step agent's binding a one-step workflow runs the task on. */
+  stepAgentBinding: string;
+  /** How long a one-step workflow waits on its job before it pulls. */
+  reconcile: Reconcile;
 }
 
 /**
