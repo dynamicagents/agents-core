@@ -79,8 +79,9 @@ a break the build names included. The line, and the order the train releases in,
 `releases` skill's, installed in the workspace. Core's own minors are a
 `PLUGIN_CONTRACT_VERSION` bump, a renamed env var or binding (`GATE_ORIGINS`,
 `A2A_SIGNING_KEY`), and a change to what is already persisted: the task and step-job
-ledgers, the workflow's event types and payloads, the artifact store's entries, a
-cassette's format.
+ledgers, the identity's Definition edits, memory and credential pool, a session's
+snapshot of them, the workflow's event types and payloads, the artifact store's
+entries, a cassette's format.
 
 `prepare` runs `build`, which is what lets a consumer depend on this package by git
 ref while it is still unreleased: `dist/` is not committed, and npm runs `prepare`
@@ -150,6 +151,14 @@ and an `agents` bump that moves its pin needs nothing here. `src/mcp/client.ts`
 holds the rest — in particular why no `authProvider` is configured, and which
 headers a caller may not set.
 
+**`/mcp/server` is its own subpath** because it needs `@modelcontextprotocol/server`,
+an **optional peer**: only a deployment with a CLI harness imports it, and `/mcp`'s
+client, which plugins import, must never pull the server in. It serves core's tools
+alone; a tenant's plugin tools reach a CLI when a tenant needs one there. **A call's
+scope comes from the caller's routing, never from the request:** the deployment's
+container intercept knows which conversation a container runs, and a body can name
+any. `src/mcp/server.ts` holds the rest.
+
 ---
 
 ## Contract changes
@@ -183,12 +192,12 @@ recovery, compaction, agent tools, actions), and a plugin may ship a harness of 
 own. Core wraps it in a task, split across these roles, each the only owner of its
 state:
 
-| role                                  | where                  | owns                                                                                                                                                                                                                           |
-| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| task host (`TaskHost`)                | `src/task/`            | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                          |
-| task workflow (`TaskWorkflow`)        | `src/workflow/`        | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                              |
-| step agent (`StepAgent`)              | `src/agent/`           | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now, the host's cancel of a stopped run's tasks |
-| harness session (`ThinkSessionAgent`) | `src/agent/session.ts` | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/agent/session-runs.ts`), work that outlives a turn                                                                                      |
+| role                                  | where                  | owns                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| task host (`TaskHost`)                | `src/task/`            | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                                                                                                                                                                                                               |
+| task workflow (`TaskWorkflow`)        | `src/workflow/`        | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                                                                                                                                                                                                                   |
+| step agent (`StepAgent`)              | `src/agent/`           | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now, the host's cancel of a stopped run's tasks; and what every session of the identity shares: the Definition's edits (`src/agent/definition.ts`), memory (`src/agent/memory.ts`), the credential pool (`src/agent/credentials.ts`) |
+| harness session (`ThinkSessionAgent`) | `src/agent/session.ts` | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/agent/session-runs.ts`), work that outlives a turn                                                                                                                                                                                                                                                                           |
 
 Every one of those is an ordering an agent cannot vary and still be correct: a cancel
 decided by a probe instead of the guarded write's verdict is a canceled task that
@@ -201,6 +210,10 @@ still calls back `completed`.
 - How a pipeline's steps start, wait, ask, retry and report → the workflow.
 - How a job's input reaches a session, and a run's events become reports → the
   step agent.
+- What every harness of an identity shares, the Definition, memory and the
+  credential pool, and the tools that edit them (`src/agent/identity-tools.ts`)
+  → the step agent, through `HarnessIdentity` (`src/contract/identity.ts`).
+  A session reads it once per run (`src/agent/session-snapshot.ts`).
 - How a session takes input, steers a run, delegates, stops and reports → the
   harness session.
 - A tenant's steps — which agents, in what order, with what roles → the consumer's
@@ -208,8 +221,9 @@ still calls back `completed`.
 
 What is genuinely per-agent is explicit and mandatory:
 
-- **The words.** `TaskHost.copy` (the failed and empty messages), the soul, every
-  block the model reads. Nothing there has a default.
+- **The words.** `TaskHost.copy` (the failed and empty messages), the soul (from
+  `definitionDefaults()`), every block the model reads. Nothing there has a
+  default.
 
   The text core's own tools carry is core's, not a tenant's. The notice the model
   reads when nobody answered a request before it expired is `expiredRequestText`
@@ -218,6 +232,9 @@ What is genuinely per-agent is explicit and mandatory:
   `TaskHost.copy` because it reports what a core tool did rather than what the
   task has to say. Giving it a seam adds a required member to an interface every
   consumer implements, so it is a decision of its own.
+
+- **What the identity keeps.** `memory` and `auth`, abstract on `StepAgent`: a
+  default either way would be a memory, or a pool, an agent never chose.
 
 - **The numbers.** The model, compaction thresholds, an output ceiling. Core sets no
   budget: the gate cancels a task that has not settled within the hour, so a
