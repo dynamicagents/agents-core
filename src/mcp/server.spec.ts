@@ -203,7 +203,7 @@ describe("the tool server", () => {
     expect(made).toMatchObject({
       artifact: expect.stringMatching(/^a-[0-9a-f]+$/),
       version: expect.stringMatching(/^[0-9a-f]{40}$/),
-      link: expect.stringMatching(/\/a\/[\w-]+\.[\w-]+\.[\w-]+$/)
+      link: expect.stringMatching(/\/a\/document\/[\w-]+\.[\w-]+\.[\w-]+$/)
     });
     const edit = {
       artifact: made.artifact,

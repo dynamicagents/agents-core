@@ -781,11 +781,14 @@ describe("asking the caller to approve an artifact", () => {
     return { ...created, ask: `${created.artifact}@${created.version}` };
   }
 
-  async function approvedOf(stub: Stub, artifact: string) {
+  async function approvalOf(stub: Stub, artifact: string) {
     const read = await stub().artifactRead("spec", { artifact });
     if (!read.ok) throw new Error(read.reason);
     return read.approved;
   }
+
+  const approvedOf = async (stub: Stub, artifact: string) =>
+    (await approvalOf(stub, artifact))?.version ?? null;
 
   /** The person's words, then what the agent recorded of them. */
   const marked = (words: string, version: string) =>
@@ -807,7 +810,7 @@ describe("asking the caller to approve an artifact", () => {
           id: `${artifact}@${version}`,
           url: expect.stringMatching(
             new RegExp(
-              `^https?://[^/]+/a/[\\w-]+\\.[\\w-]+\\.[\\w-]+\\?version=${version}$`
+              `^https?://[^/]+/a/document/[\\w-]+\\.[\\w-]+\\.[\\w-]+\\?version=${version}$`
             )
           )
         }
@@ -815,24 +818,30 @@ describe("asking the caller to approve an artifact", () => {
     ]);
   });
 
-  it("marks the version approved, and tells the model", async () => {
+  it("marks the version approved by who answered, and tells the model", async () => {
     const { harness, stub } = harnessFor("approve-yes");
     using _ = harness.interceptGate();
     const { artifact, version, ask } = await plan(stub);
 
     const accepted = await harness.send(`approve-artifact:${ask}`);
     const [parked] = await asked(harness, accepted.id);
+    const before = Date.now();
     await harness.answer(
       accepted.id,
       questionOf(parked).requestId,
       { q1: { optionIds: ["approve"] } },
-      { words: "Approved" }
+      { answeredBy: "U04ABC", words: "Approved" }
     );
 
     expect((await harness.waitForTerminal(accepted.id)).text).toBe(
       marked("Approved", version)
     );
-    expect(await approvedOf(stub, artifact)).toBe(version);
+    // A commit's time is to the second.
+    const approval = await approvalOf(stub, artifact);
+    expect(approval).toEqual({ version, by: "U04ABC", at: expect.any(Number) });
+    expect(approval!.at).toBeGreaterThanOrEqual(
+      Math.floor(before / 1000) * 1000
+    );
   });
 
   /**
@@ -861,7 +870,7 @@ describe("asking the caller to approve an artifact", () => {
     const read = await stub().artifactRead("spec", { artifact });
     expect(read).toMatchObject({
       ok: true,
-      approved: version,
+      approved: { version },
       live: edited.ok ? edited.version : "",
       text: "a later plan"
     });
@@ -925,15 +934,15 @@ describe("asking the caller to approve an artifact", () => {
 
     await runInDurableObject(agent, async (instance: TestAgent) => {
       const store = instance.artifactStore;
-      expect(await store.approveOnce("job:r1:q1", artifact, version)).toBe(
-        true
-      );
       expect(
-        await store.approveOnce("job:r2:q1", artifact, edited.version)
+        await store.approveOnce("job:r1:q1", artifact, version, "U01")
       ).toBe(true);
-      expect(await store.approveOnce("job:r1:q1", artifact, version)).toBe(
-        true
-      );
+      expect(
+        await store.approveOnce("job:r2:q1", artifact, edited.version, "U01")
+      ).toBe(true);
+      expect(
+        await store.approveOnce("job:r1:q1", artifact, version, "U01")
+      ).toBe(true);
     });
     expect(await approvedOf(stub, artifact)).toBe(edited.version);
   });
@@ -954,17 +963,17 @@ describe("asking the caller to approve an artifact", () => {
 
     await runInDurableObject(agent, async (instance: TestAgent) => {
       const store = instance.artifactStore;
-      expect(await store.approveOnce("job:r0:q1", artifact, version)).toBe(
-        true
-      );
+      expect(
+        await store.approveOnce("job:r0:q1", artifact, version, "U01")
+      ).toBe(true);
       instance.sql`INSERT INTO da_artifact_approvals (answer, repo, marked, at)
         VALUES ('job:r1:q1', ${artifact}, NULL, ${Date.now()})`;
       expect(
-        await store.approveOnce("job:r2:q1", artifact, edited.version)
+        await store.approveOnce("job:r2:q1", artifact, edited.version, "U01")
       ).toBe(true);
-      expect(await store.approveOnce("job:r1:q1", artifact, version)).toBe(
-        false
-      );
+      expect(
+        await store.approveOnce("job:r1:q1", artifact, version, "U01")
+      ).toBe(false);
     });
     expect(await approvedOf(stub, artifact)).toBe(edited.version);
   });
@@ -1489,9 +1498,14 @@ describe("a run's transcript", () => {
     await harness.waitForTerminal(accepted.id);
     const [link] = transcriptLinks(harness, accepted.id);
     const origin = link!.slice(0, link!.lastIndexOf("/a/"));
-    const { exp, iat: _iat, ...claims } = decodeJwt(link!.split("/a/")[1]!);
+    const {
+      exp,
+      iat: _iat,
+      ...claims
+    } = decodeJwt(link!.split("/a/transcript/")[1]!);
     const elsewhere = artifactViewerUrl(
       origin,
+      "transcript",
       await signLink(
         testEnv.A2A_SIGNING_KEY,
         { ...claims, session: "a-session-never-held" } as LinkClaims,

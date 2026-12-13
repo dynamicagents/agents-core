@@ -11,7 +11,7 @@ import type { HarnessAddress } from "../contract/harness.js";
 import { ARTIFACT_FILES, type ArtifactFormat } from "./repo.js";
 
 /**
- * The token in an `/a/<token>` link: what it opens, signed with the agent's
+ * The token in an `/a/<kind>/<token>` link: what it opens, signed with the agent's
  * `A2A_SIGNING_KEY`, so the route needs no table to know what a link may read.
  *
  * **It cannot pass for a caller token, nor one for it.** The same key signs
@@ -31,7 +31,7 @@ export const LINK_TYP = "da-link+jwt";
 
 /** What a link opens. */
 export type LinkClaims =
-  | { kind: "artifact"; repo: string; format: ArtifactFormat }
+  | { kind: "document"; repo: string; format: ArtifactFormat }
   | {
       kind: "transcript";
       /** The identity whose session ran it. */
@@ -95,13 +95,13 @@ export async function verifyLink(
 
 function claimsOf(payload: Record<string, unknown>): LinkClaims | null {
   if (
-    payload.kind === "artifact" &&
+    payload.kind === "document" &&
     typeof payload.repo === "string" &&
     typeof payload.format === "string" &&
     Object.hasOwn(ARTIFACT_FILES, payload.format)
   ) {
     return {
-      kind: "artifact",
+      kind: "document",
       repo: payload.repo,
       format: payload.format as ArtifactFormat
     };

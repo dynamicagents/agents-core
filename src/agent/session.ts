@@ -1301,7 +1301,11 @@ export abstract class ThinkSessionAgent<
         },
         start.at + TASK_RETENTION_MS
       );
-      this.runs.textOnce(runId, artifactViewerUrl(origin, token), linkKey);
+      this.runs.textOnce(
+        runId,
+        artifactViewerUrl(origin, "transcript", token),
+        linkKey
+      );
     }
     await this.#queuePush();
   }

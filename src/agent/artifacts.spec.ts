@@ -3,9 +3,13 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { TestAgent, TestEnv } from "../../test/worker.js";
 import { verifyLink } from "../artifacts/link.js";
-import { versionsOf } from "../artifacts/repo.js";
+import { describeRepo, versionsOf } from "../artifacts/repo.js";
 import type { ArtifactsBinding } from "../artifacts/binding.js";
-import { ARTIFACT_DEFAULT_DAYS, ARTIFACT_MAX_DAYS } from "./artifacts.js";
+import {
+  ARTIFACT_DEFAULT_DAYS,
+  ARTIFACT_MAX_DAYS,
+  IdentityArtifacts
+} from "./artifacts.js";
 
 /**
  * The artifacts an identity writes: its RPCs' rules, against the simulator.
@@ -206,6 +210,76 @@ describe("an identity's artifacts", () => {
     expect(await versionsOf(binding, artifact)).toHaveLength(1);
   });
 
+  /**
+   * A later answer relayed while an earlier one is about to push waits its
+   * turn, rather than landing first and having the earlier one land on it.
+   */
+  it("records an artifact's approvals in the order their answers came", async () => {
+    const agent = identity();
+    const { artifact, version } = await made(agent);
+    const edited = await agent.artifactEdit("spec", {
+      artifact,
+      base_version: version,
+      edits: [{ old_text: "alpha", new_text: "omega" }]
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+
+    await runInDurableObject(agent, async (instance: TestAgent) => {
+      let later: Promise<boolean> | undefined;
+      const racing: ArtifactsBinding = {
+        create: (name, options) => binding.create(name, options),
+        delete: (name) => binding.delete(name),
+        get: async (name) => {
+          const handle = await binding.get(name);
+          return {
+            info: () => handle.info(),
+            log: (options) => handle.log(options),
+            readFile: (args) => handle.readFile(args),
+            revokeToken: (token) => handle.revokeToken(token),
+            [Symbol.dispose]: () => handle[Symbol.dispose]?.(),
+            createToken: async (scope, ttl) => {
+              if (!later) {
+                later = store.approveOnce(
+                  "job:r2:q1",
+                  artifact,
+                  edited.version,
+                  "U02"
+                );
+                // Long enough for it to land, were it not waiting its turn.
+                await Promise.race([
+                  later,
+                  new Promise((resolve) => setTimeout(resolve, 1_000))
+                ]);
+              }
+              return handle.createToken(scope, ttl);
+            }
+          };
+        }
+      };
+      const store = new IdentityArtifacts(
+        (strings, ...values) => instance.sql(strings, ...values),
+        {
+          binding: () => racing,
+          signingKey: () => testEnv.A2A_SIGNING_KEY,
+          origin: () => undefined
+        }
+      );
+      expect(
+        await store.approveOnce("job:r1:q1", artifact, version, "U01")
+      ).toBe(true);
+      expect(await later).toBe(true);
+    });
+    expect(
+      (await describeRepo(binding, artifact))?.approvals.map((a) => [
+        a.version,
+        a.by
+      ])
+    ).toEqual([
+      [edited.version, "U02"],
+      [version, "U01"]
+    ]);
+  });
+
   /** A link signed with a key since rotated opens nothing. */
   it("signs its link again for an approval asked after the key changed", async () => {
     const agent = identity();
@@ -216,7 +290,7 @@ describe("an identity's artifacts", () => {
       expect(await instance.artifactStore.mayAsk(artifact, version)).toBe(true);
       const link = instance.artifactStore.linkToken(artifact)!;
       expect(await verifyLink(testEnv.A2A_SIGNING_KEY, link)).toMatchObject({
-        kind: "artifact",
+        kind: "document",
         repo: artifact
       });
     });

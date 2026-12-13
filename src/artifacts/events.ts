@@ -5,7 +5,7 @@
  *
  * Its own module because both ends read it: the route writes these frames
  * ({@link file://./route.ts handleArtifactRoute}) and the page parses them
- * ({@link file://./viewer.ts ARTIFACT_VIEWER_HTML}), and a wire format with two
+ * ({@link file://./viewer.ts artifactViewerHtml}), and a wire format with two
  * independent spellings is a wire format that drifts.
  */
 

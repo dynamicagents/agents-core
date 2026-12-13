@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { Window } from "happy-dom";
-import { ARTIFACT_VIEWER_HTML } from "./viewer.js";
+import { artifactViewerHtml } from "./viewer.js";
 
 /**
  * The viewer's own script, run against a DOM.
@@ -43,16 +43,12 @@ class FakeEventSource {
   }
 }
 
-const SCRIPT =
-  ARTIFACT_VIEWER_HTML.split("<script>")[1]!.split("</script>")[0]!;
-const BODY = ARTIFACT_VIEWER_HTML.split("<body>")[1]!.split("<script>")[0]!;
+const HTML = artifactViewerHtml({ title: "Plan", description: "A plan." });
+const SCRIPT = HTML.split("<script>")[1]!.split("</script>")[0]!;
+const BODY = HTML.split("<body>")[1]!.split("<script>")[0]!;
 
-/** A link's token: only its payload is read here, to pick the mode. */
-function token(claims: object): string {
-  const part = (value: object) =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${part({ alg: "EdDSA" })}.${part(claims)}.c2ln`;
-}
+/** A link's path: the page reads its kind there, and never its token. */
+const linkOf = (kind: string) => `https://agent.test/a/${kind}/h.p.s`;
 
 /** The viewer's script on a fresh DOM at `url`, its requests to `fetch`. */
 function load(
@@ -97,10 +93,7 @@ function page(
   status: string | null = null,
   fetch?: (url: string) => Promise<Response>
 ) {
-  const { document, timers, later } = load(
-    `https://agent.test/a/${token({ kind: "transcript" })}`,
-    fetch
-  );
+  const { document, timers, later } = load(linkOf("transcript"), fetch);
   const stream = FakeEventSource.last!;
   stream.emit("ready", { kind: "transcript", status, now: Date.now() });
   let sequence = 0;
@@ -128,11 +121,14 @@ function page(
   };
 }
 
+const APPROVAL = { version: "a1", by: "U04ABC", at: Date.UTC(2026, 0, 3) };
+
 const VERSIONS = {
   title: "Plan",
   format: "markdown",
   live: "b2",
-  approved: "a1",
+  approved: APPROVAL,
+  approvals: [APPROVAL],
   versions: [
     { version: "b2", at: Date.UTC(2026, 0, 2) },
     { version: "a1", at: Date.UTC(2026, 0, 1) }
@@ -149,7 +145,7 @@ function documentPage(
   query = ""
 ) {
   const asked: string[] = [];
-  const at = `https://agent.test/a/${token({ kind: "artifact" })}`;
+  const at = linkOf("document");
   const { window, document } = load(at + query, (url) => {
     asked.push(url);
     const path = new URL(url, at);
@@ -455,6 +451,38 @@ describe("the viewer on a document", () => {
     ]);
   });
 
+  it("says who approved the approved version and when, and only on it", async () => {
+    const { window, document, status } = documentPage();
+    const approval = document.getElementById("approval")!;
+    const format = document.getElementById("format")!;
+    await vi.waitFor(() => expect(status()).toBe("latest"));
+    expect(format.textContent).toBe("Markdown");
+    expect(format.hasAttribute("hidden")).toBe(false);
+    expect(approval.hasAttribute("hidden")).toBe(true);
+
+    const picker = document.getElementById("versions") as unknown as {
+      value: string;
+      dispatchEvent(event: unknown): void;
+    };
+    picker.value = "a1";
+    picker.dispatchEvent(new window.Event("change"));
+    await vi.waitFor(() => expect(status()).toBe("approved"));
+    expect(approval.hasAttribute("hidden")).toBe(false);
+    expect(approval.textContent).toMatch(/^approved .*2026.* by U04ABC$/);
+  });
+
+  it("names no approver it was not told of", async () => {
+    const { document, status } = documentPage(
+      { ...VERSIONS, approved: { ...APPROVAL, by: null } },
+      undefined,
+      "?version=a1"
+    );
+    await vi.waitFor(() => expect(status()).toBe("approved"));
+    const approval = document.getElementById("approval")!.textContent;
+    expect(approval).toMatch(/^approved .*2026/);
+    expect(approval).not.toContain(" by ");
+  });
+
   it("opens the version its link names", async () => {
     const { document, status } = documentPage(
       undefined,
@@ -473,6 +501,7 @@ describe("the viewer on a document", () => {
       format: "html",
       live: "a1",
       approved: null,
+      approvals: [],
       versions: [VERSIONS.versions[1]]
     });
     await vi.waitFor(() => expect(status()).toBe("latest"));
@@ -491,7 +520,7 @@ describe("the viewer on a document", () => {
   it("keeps the version the reader chose when an earlier one's text lands late", async () => {
     let release: () => void = () => {};
     const late = new Promise<void>((resolve) => (release = resolve));
-    const at = `https://agent.test/a/${token({ kind: "artifact" })}`;
+    const at = linkOf("document");
     const { window, document } = load(at, async (url) => {
       const path = new URL(url, at);
       if (path.pathname.endsWith("/versions")) return Response.json(VERSIONS);
@@ -531,9 +560,8 @@ describe("the viewer on a document", () => {
   });
 
   it("says the link opens nothing once the artifact is gone", async () => {
-    const { document } = load(
-      `https://agent.test/a/${token({ kind: "artifact" })}`,
-      () => Promise.resolve(new Response(null, { status: 404 }))
+    const { document } = load(linkOf("document"), () =>
+      Promise.resolve(new Response(null, { status: 404 }))
     );
     await vi.waitFor(() =>
       expect(document.getElementById("status")?.textContent).toBe("not found")

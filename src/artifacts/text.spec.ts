@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   documentMarkdown,
+  documentSummary,
+  isLinkPreview,
   markdownResponse,
   notFoundResponse,
   transcriptMarkdown,
@@ -32,13 +34,15 @@ const document = (over: Partial<DocumentContents> = {}): DocumentContents => ({
   format: "markdown",
   version: V2,
   live: V2,
-  approved: null,
+  approval: null,
   text: "# The plan\n\nShip it.",
   ...over
 });
 
 /** 2026-10-22T09:30:00.000Z, as a note's `at`. */
 const AT = Date.UTC(2026, 9, 22, 9, 30);
+
+const APPROVAL = { version: V2, by: "U04ABC", at: AT };
 
 describe("wantsHtml", () => {
   it.each([
@@ -231,13 +235,16 @@ describe("transcriptMarkdown", () => {
 
 describe("documentMarkdown", () => {
   it("says which version it is, and whether it is the live one or the approved one", () => {
-    expect(documentMarkdown(document({ approved: V2 }))).toBe(
+    expect(documentMarkdown(document({ approval: APPROVAL }))).toBe(
       [
         "---",
         'title: "Plan"',
         `version: "${V2}"`,
         "live: true",
         "approved: true",
+        `approved_version: "${V2}"`,
+        'approved_by: "U04ABC"',
+        'approved_at: "2026-10-22T09:30:00.000Z"',
         "---",
         "",
         "# The plan",
@@ -247,10 +254,26 @@ describe("documentMarkdown", () => {
       ].join("\n")
     );
     const earlier = documentMarkdown(
-      document({ version: V1, approved: V2, text: "the first" })
+      document({ version: V1, approval: APPROVAL, text: "the first" })
     );
-    expect(earlier).toContain("live: false\napproved: false");
+    expect(earlier).toContain(
+      `live: false\napproved: false\napproved_version: "${V2}"`
+    );
     expect(earlier).toContain("the first");
+  });
+
+  it("names no approver for an approval given without one, and no approval when none was", () => {
+    expect(
+      documentMarkdown(document({ approval: { ...APPROVAL, by: null } }))
+    ).not.toContain("approved_by");
+    expect(documentMarkdown(document())).not.toContain("approved_");
+  });
+
+  /** The approver's name is the gate's, so it is quoted like the title. */
+  it("quotes the approver", () => {
+    expect(
+      documentMarkdown(document({ approval: { ...APPROVAL, by: 'U1"\nx: y' } }))
+    ).toContain('approved_by: "U1\\"\\nx: y"');
   });
 
   it("quotes and escapes the title, since it is a writer's string", () => {
@@ -266,6 +289,48 @@ describe("documentMarkdown", () => {
       document({ format: "html", text: "<pre>````</pre>" })
     );
     expect(markdown).toContain("\n`````html\n<pre>````</pre>\n`````\n");
+  });
+});
+
+describe("isLinkPreview", () => {
+  it("knows Slack's link expander, and no browser", () => {
+    expect(
+      isLinkPreview(
+        "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"
+      )
+    ).toBe(true);
+    expect(
+      isLinkPreview(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
+      )
+    ).toBe(false);
+    expect(isLinkPreview(null)).toBe(false);
+  });
+});
+
+describe("documentSummary", () => {
+  it("says what it is, which version, and whose approval holds where", () => {
+    const summary = (over: Partial<Parameters<typeof documentSummary>[0]>) =>
+      documentSummary({
+        format: "markdown",
+        version: V2,
+        number: 2,
+        count: 2,
+        approval: APPROVAL,
+        ...over
+      });
+    expect(summary({})).toBe(
+      "Markdown document · version 2 of 2 · approved 2026-10-22 09:30 UTC by U04ABC"
+    );
+    expect(summary({ approval: { ...APPROVAL, by: null } })).toBe(
+      "Markdown document · version 2 of 2 · approved 2026-10-22 09:30 UTC"
+    );
+    expect(summary({ format: "html", version: V1, number: 1 })).toBe(
+      "HTML document · version 1 of 2 · another version is approved"
+    );
+    expect(summary({ approval: null })).toBe(
+      "Markdown document · version 2 of 2 · not approved"
+    );
   });
 });
 

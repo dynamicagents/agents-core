@@ -471,7 +471,8 @@ no model can supply, and release it once, on every terminal.
 An agent writes documents for the person it works for, such as a plan to approve or a
 report, and a sub-agent narrates itself, whatever it says before a tool call being a
 note for the person following the task. Both are artifacts, served from the agent's own
-Worker under `/a/<token>`.
+Worker under `/a/<kind>/<token>`, where the kind is `document` or `transcript`. A path
+naming no kind, or another than its token's, is redirected to the one it names.
 
 **An artifact is a git repository** on Cloudflare Artifacts, one per document, and each
 version is a commit. The identity owns its artifacts: `artifact_create`,
@@ -497,9 +498,23 @@ own origin (it arrives with the first turn), a note without a card is posted as 
 **One link, two readers.** A browser gets the page. A client that did not ask for HTML
 gets the same artifact as markdown from the same URL, so `curl`, a shell inside a
 container or an agent reading a link it was handed sees the notes or the document
-rather than the page's markup. A document's front matter carries its title, its version
-and whether that version is live and approved; `/a/<token>/versions` lists them all, and
-`/a/<token>/raw?version=<v>` serves one as it was written.
+rather than the page's markup. A document's front matter carries its title, its version,
+whether that version is live and whether it is the approved one, and the approval that
+holds: its version, who gave it and when. `/a/document/<token>/versions` lists the
+versions and every approval, newest first, and `/a/document/<token>/raw?version=<v>`
+serves one version as it was written.
+
+**An approval is a commit**, on the repository's `approvals` branch, which is only ever
+appended to. Its time is when the approval was recorded, and it names the version and
+the `answeredBy` the gate sent with the answer, in the gate's own terms: a Slack user id
+from a Slack gate. The newest holds, so an earlier version approved again after a later
+one holds again.
+
+**A link previews as what it opens.** The page carries the artifact's title and a line
+about it in its `<title>` and Open Graph tags: a document's format, which version the
+link opens and whether it is approved, by whom and when; a transcript's run and how it
+ended. Slack's link expander is served the page whatever it accepts, recognised by its
+documented user agent.
 
 **A link is a token signed with `A2A_SIGNING_KEY`.** It names what it opens and when it
 stops, and anyone holding it can read that. It carries a `typ` of its own and none of

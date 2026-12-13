@@ -215,9 +215,10 @@ still calls back `completed`.
   → the step agent, through `HarnessIdentity` (`src/contract/identity.ts`).
   A session reads it once per run (`src/agent/session-snapshot.ts`).
 - What an artifact is: one repository on the `ARTIFACTS` binding, its versions,
-  which one is approved (`src/artifacts/repo.ts`), the link that opens it
-  (`src/artifacts/link.ts`) and the page it opens on (`src/artifacts/route.ts`)
-  → `src/artifacts/`. Whose it is and when it goes → the step agent.
+  its approvals on an append-only `approvals` branch (`src/artifacts/repo.ts`),
+  the link that opens it (`src/artifacts/link.ts`) and the page it opens on
+  (`src/artifacts/route.ts`) → `src/artifacts/`. Whose it is and when it goes →
+  the step agent.
 - How a session takes input, steers a run, delegates, stops and reports → the
   harness session.
 - A tenant's steps — which agents, in what order, with what roles → the consumer's

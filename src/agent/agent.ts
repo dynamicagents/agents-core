@@ -620,13 +620,15 @@ export abstract class StepAgent<
    * twice. An answer to a request answered or expired meanwhile changes nothing.
    *
    * `words` is the person's answer as the gate sent it, and is the input: see
-   * {@link answerTurnText}. `answers` is what an approval records.
+   * {@link answerTurnText}. `answers` is what an approval records, and
+   * `answeredBy` who it records as having given it.
    */
   async answerStepJob(
     stepJobId: string,
     requestId: string,
     answers: Record<string, HitlAnswer>,
-    words: string
+    words: string,
+    answeredBy?: string
   ): Promise<void> {
     const found = this.ledger.request(stepJobId, requestId);
     if (!found || found.state !== "pending") return;
@@ -652,7 +654,8 @@ export abstract class StepAgent<
           ? await this.artifactStore.approveOnce(
               `${stepJobId}:${requestId}:${question.id}`,
               asked.artifact,
-              asked.version
+              asked.version,
+              answeredBy ?? null
             )
           : false;
       notes.push(approvalNote(question, given, asked?.version ?? null, marked));
@@ -1108,7 +1111,7 @@ export abstract class StepAgent<
           ? this.artifactStore.linkToken(q.artifact)
           : null;
       if (token !== null) {
-        const url = `${artifactViewerUrl(this.#origin.require(), token)}?version=${q.version}`;
+        const url = `${artifactViewerUrl(this.#origin.require(), "document", token)}?version=${q.version}`;
         return {
           ...base,
           kind: "approval",

@@ -1,5 +1,5 @@
 /**
- * The page served at `/a/<token>`.
+ * The page served at `/a/<kind>/<token>`.
  *
  * ## Why it is a string in the bundle
  *
@@ -12,10 +12,10 @@
  *
  * ## Why the token is not in it
  *
- * The page derives its stream URL from `location.pathname`, so this string is
- * the same bytes for every artifact and nothing caller-supplied is ever
- * interpolated into markup. That is not only a simplification: it is the reason
- * there is no injection surface here to get wrong.
+ * The page derives every URL it calls from `location.pathname`, so the token is
+ * never in its markup. What is the link's own is its head, a title and a line
+ * about it for a preview of the link, and both are escaped where they are
+ * written in ({@link artifactViewerHtml}): the title is the writer's text.
  *
  * ## Why nothing it renders is markup
  *
@@ -27,8 +27,9 @@
  *
  * ## Two modes, one page
  *
- * What the link opens is in its token's payload, which the page reads without
- * verifying: every route it then calls verifies the token itself. A document
+ * What the link opens is the kind its path names, which the route has already
+ * checked against its token: every route the page then calls verifies the
+ * token again. A document
  * is fetched by version from `versions` and `raw`; markdown is built into
  * nodes as below, and HTML runs in a frame sandboxed to scripts alone, in an
  * opaque origin, which `raw`'s own CSP repeats for a document opened on its
@@ -92,6 +93,11 @@ h1 { font-size: 1.05rem; font-weight: 600; margin: 0; letter-spacing: .01em; }
 }
 .toggle:hover { color: var(--fg); }
 .note { color: var(--muted); font-size: .9rem; }
+.tag {
+  font-size: .72rem; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted);
+}
+.approval { font-size: .75rem; color: var(--muted); }
 .versions {
   font: inherit; font-size: .75rem; color: var(--fg); background: var(--card);
   border: 1px solid var(--line); border-radius: 6px; padding: .15rem .4rem;
@@ -240,6 +246,8 @@ const SCRIPT = `
   var todosCount = document.getElementById("todos-count");
   var toggleEl = document.getElementById("toggle");
   var versionsEl = document.getElementById("versions");
+  var formatEl = document.getElementById("format");
+  var approvalEl = document.getElementById("approval");
   var docEl = document.getElementById("doc");
   var base = location.pathname.replace(/\\/$/, "");
   var ready = false;
@@ -614,26 +622,29 @@ const SCRIPT = `
     if (stream) stream.close();
   }
 
-  // What the token says the link opens. Unverified here, and only used to
-  // pick a mode: every route below verifies the token before it answers.
-  function claims() {
-    try {
-      var part = base.split("/").pop().split(".")[1];
-      var padded = part.replace(/-/g, "+").replace(/_/g, "/");
-      while (padded.length % 4) padded += "=";
-      return JSON.parse(atob(padded));
-    } catch (err) {
-      return {};
-    }
-  }
+  // What the link opens, as its path names it: the route sends a path that
+  // names another kind than its token's on to the right one before this runs.
+  var kind = base.split("/").slice(-2)[0];
 
   // --- a document -------------------------------------------------------------
+
+  function approvedOne(info, version) {
+    return info.approved !== null && info.approved.version === version;
+  }
 
   function showVersion(info, version) {
     choice = version;
     noteEl.hidden = true;
-    if (version === info.approved) setStatus("approved", "approved");
-    else if (version === info.live) setStatus("live", "latest");
+    approvalEl.hidden = !approvedOne(info, version);
+    if (approvedOne(info, version)) {
+      setStatus("approved", "approved");
+      var when = new Date(info.approved.at).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short"
+      });
+      approvalEl.textContent =
+        "approved " + when + (info.approved.by ? " by " + info.approved.by : "");
+    } else if (version === info.live) setStatus("live", "latest");
     else setStatus("pending", "earlier version");
     var raw = base + "/raw?version=" + encodeURIComponent(version);
     if (info.format === "html") {
@@ -658,7 +669,7 @@ const SCRIPT = `
   function versionLabel(info, v, number) {
     var marks = [];
     if (v.version === info.live) marks.push("latest");
-    if (v.version === info.approved) marks.push("approved");
+    if (approvedOne(info, v.version)) marks.push("approved");
     var label = "v" + number + " · " + new Date(v.at).toLocaleString();
     return marks.length ? label + " · " + marks.join(", ") : label;
   }
@@ -673,6 +684,8 @@ const SCRIPT = `
         return response.json().then(function (info) {
           kindEl.textContent = info.title;
           document.title = info.title;
+          formatEl.textContent = info.format === "html" ? "HTML" : "Markdown";
+          formatEl.hidden = false;
           var asked = new URLSearchParams(location.search).get("version");
           var count = info.versions.length;
           var known = false;
@@ -765,8 +778,6 @@ const SCRIPT = `
       reopenMs = 1000;
       if (typeof data.now === "number") skew = Date.now() - data.now;
       live = !data.status;
-      kindEl.textContent = data.kind.replace(/-/g, " ");
-      document.title = kindEl.textContent;
       if (data.status) setStatus(data.status, data.status);
       else setStatus("live", "live");
     });
@@ -822,32 +833,58 @@ const SCRIPT = `
     };
   }
 
-  if (claims().kind === "artifact") documentMode();
+  if (kind === "document") documentMode();
   else transcriptMode();
 })();
 `;
 
+/** What a page says of its link in its head, for a preview of the link. */
+export interface ViewerMeta {
+  title: string;
+  /** One line about what the link opens. */
+  description: string;
+}
+
+/** Text as it may stand in an element or a quoted attribute. */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 /**
- * The viewer, as one immutable document.
- *
- * The same bytes for every link: what it opens is read from the routes behind
- * it, so a link whose artifact is gone is a 404 the page shows.
+ * The viewer for one link. Only its head is the link's, a title and a line
+ * about it, which a preview of the link shows: what it opens is read from the
+ * routes behind it, so a link whose artifact is gone since is a 404 the page
+ * shows.
  */
-export const ARTIFACT_VIEWER_HTML = `<!doctype html>
+export function artifactViewerHtml(meta: ViewerMeta): string {
+  const title = escapeHtml(meta.title);
+  const description = escapeHtml(meta.description);
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Artifact</title>
+<title>${title}</title>
+<meta name="description" content="${description}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
 <style>${STYLE}</style>
 </head>
 <body>
 <main>
 <header>
-  <h1 id="kind">Artifact</h1>
+  <h1 id="kind">${title}</h1>
   <span class="status" id="status" role="status" data-state="pending">connecting</span>
+  <span class="tag" id="format" hidden></span>
   <select class="versions" id="versions" aria-label="Version" hidden></select>
+  <span class="approval" id="approval" hidden></span>
   <button class="toggle" id="toggle" type="button" hidden>Expand all</button>
 </header>
 <div id="doc" hidden></div>
@@ -863,10 +900,15 @@ export const ARTIFACT_VIEWER_HTML = `<!doctype html>
 </body>
 </html>
 `;
+}
 
 /** The viewer page as a response. */
-export function artifactViewerResponse(): Response {
-  return new Response(ARTIFACT_VIEWER_HTML, {
+export function artifactViewerResponse(
+  meta: ViewerMeta,
+  status = 200
+): Response {
+  return new Response(artifactViewerHtml(meta), {
+    status,
     headers: {
       "content-type": "text/html; charset=utf-8",
       // A viewer opened while its artifact is still running must not be served

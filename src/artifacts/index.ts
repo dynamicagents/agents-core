@@ -34,15 +34,19 @@ export type { ArtifactsEnv } from "../env.js";
 export { handleArtifactRoute } from "./route.js";
 
 export {
+  ARTIFACT_KINDS,
   ARTIFACT_PATH_PREFIX,
+  artifactPath,
   artifactViewerUrl,
   parseArtifactPath,
+  type ArtifactKind,
   type ArtifactRoute
 } from "./path.js";
 
 export {
-  APPROVED_BRANCH,
+  APPROVALS_BRANCH,
   ARTIFACT_FILES,
+  type ArtifactApproval,
   type ArtifactFormat,
   type ArtifactVersion
 } from "./repo.js";
@@ -69,7 +73,11 @@ export {
   type SettledEvent
 } from "./events.js";
 
-export { ARTIFACT_VIEWER_HTML, artifactViewerResponse } from "./viewer.js";
+export {
+  artifactViewerHtml,
+  artifactViewerResponse,
+  type ViewerMeta
+} from "./viewer.js";
 
 export {
   documentMarkdown,

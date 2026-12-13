@@ -83,6 +83,11 @@ export type StepInput =
       requestId: string;
       answers: Record<string, HitlAnswer>;
       words: string;
+      /**
+       * Who answered, in the gate's own terms, which an approval records.
+       * Absent from an answer the host relayed before it kept it.
+       */
+      answeredBy?: string;
     }
   /** A message that joined the task while it was open. */
   | { kind: "join"; messageId: string; text: string }

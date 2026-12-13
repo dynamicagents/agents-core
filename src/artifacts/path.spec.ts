@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { artifactViewerUrl, parseArtifactPath } from "./path.js";
+import { artifactPath, artifactViewerUrl, parseArtifactPath } from "./path.js";
 
 /**
  * The grammar the route and the links share. What is worth pinning is the
@@ -8,34 +8,57 @@ import { artifactViewerUrl, parseArtifactPath } from "./path.js";
  */
 
 /** A compact JWS's shape; the route verifies the signature itself. */
-const TOKEN = "eyJhbGciOiJFZERTQSJ9.eyJraW5kIjoiYXJ0aWZhY3QifQ.c2ln-_x";
+const TOKEN = "eyJhbGciOiJFZERTQSJ9.eyJraW5kIjoiZG9jdW1lbnQifQ.c2ln-_x";
 
 describe("parseArtifactPath", () => {
-  it("matches the page and each route under it", () => {
-    expect(parseArtifactPath(`/a/${TOKEN}`)).toEqual({
-      token: TOKEN,
-      route: "page"
-    });
-    expect(parseArtifactPath(`/a/${TOKEN}/`)).toEqual({
-      token: TOKEN,
-      route: "page"
-    });
+  it("matches the page and each route under it, with the kind it names", () => {
+    for (const path of [`/a/document/${TOKEN}`, `/a/document/${TOKEN}/`]) {
+      expect(parseArtifactPath(path)).toEqual({
+        kind: "document",
+        token: TOKEN,
+        route: "page"
+      });
+    }
     for (const route of ["events", "raw", "versions"]) {
-      expect(parseArtifactPath(`/a/${TOKEN}/${route}`)).toEqual({
+      expect(parseArtifactPath(`/a/transcript/${TOKEN}/${route}`)).toEqual({
+        kind: "transcript",
         token: TOKEN,
         route
       });
     }
   });
 
+  /** The route sends these on to the kind the token names. */
+  it("matches a path naming no kind, or another word in its place", () => {
+    expect(parseArtifactPath(`/a/${TOKEN}`)).toEqual({
+      kind: null,
+      token: TOKEN,
+      route: "page"
+    });
+    expect(parseArtifactPath(`/a/${TOKEN}/versions`)).toEqual({
+      kind: null,
+      token: TOKEN,
+      route: "versions"
+    });
+    expect(parseArtifactPath(`/a/doc/${TOKEN}`)).toEqual({
+      kind: "doc",
+      token: TOKEN,
+      route: "page"
+    });
+  });
+
   it.each([
     ["another path entirely", "/.well-known/agent-card.json"],
     ["the prefix alone", "/a/"],
-    ["a token of two segments", "/a/abc.def"],
-    ["a token carrying punctuation", `/a/${TOKEN}=`],
+    ["a kind alone", "/a/document"],
+    ["a token of two segments", "/a/document/abc.def"],
+    ["a token carrying punctuation", `/a/document/${TOKEN}=`],
+    ["a kind that is not a word", `/a/Doc_1/${TOKEN}`],
+    ["an empty kind", `/a//${TOKEN}`],
     ["a traversal attempt", "/a/../../etc/passwd"],
-    ["a route nothing serves", `/a/${TOKEN}/edit`],
-    ["a deeper path", `/a/${TOKEN}/events/extra`]
+    ["a route nothing serves", `/a/document/${TOKEN}/edit`],
+    ["a deeper path", `/a/transcript/${TOKEN}/events/extra`],
+    ["two words before the token", `/a/x/document/${TOKEN}`]
   ])("declines %s", (_label, pathname) => {
     expect(parseArtifactPath(pathname)).toBeNull();
   });
@@ -43,11 +66,15 @@ describe("parseArtifactPath", () => {
 
 describe("artifactViewerUrl", () => {
   it("is the origin and the path the route matches", () => {
-    const url = artifactViewerUrl("https://agent.example", TOKEN);
-    expect(url).toBe(`https://agent.example/a/${TOKEN}`);
+    const url = artifactViewerUrl("https://agent.example", "document", TOKEN);
+    expect(url).toBe(`https://agent.example/a/document/${TOKEN}`);
     expect(parseArtifactPath(new URL(url).pathname)).toEqual({
+      kind: "document",
       token: TOKEN,
       route: "page"
     });
+    expect(artifactPath("transcript", TOKEN, "events")).toBe(
+      `/a/transcript/${TOKEN}/events`
+    );
   });
 });
