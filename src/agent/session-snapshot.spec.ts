@@ -75,33 +75,50 @@ describe("a session's snapshot of its identity", () => {
 
     const one = await harness.send("echo:one", { contextId });
     expect((await harness.waitForTerminal(one.id)).text).toBe("one");
+    // A server that failed or wants OAuth is removed again: the SDK registered
+    // it before trying, and would restore it at the next start.
     expect((await identity.debugMcp(contextId)).slice(1)).toEqual([
       { call: "add", id: "definition-broken", url: "https://fail.test/mcp" },
+      { call: "remove", id: "definition-broken", url: "" },
       { call: "add", id: "definition-good", url: "https://ok.test/mcp" },
       { call: "add", id: "definition-oauth", url: "https://auth.test/mcp" },
       { call: "remove", id: "definition-oauth", url: "" }
+    ]);
+    expect(await identity.debugMcpRegistered(contextId)).toEqual([
+      "definition-good",
+      "own-mine"
     ]);
 
     await identity.definitionAddMcp(
       { name: "good", url: "https://ok.test/v2", transport: "streamable-http" },
       "spec"
     );
-    await identity.definitionRemoveMcp("broken", "spec");
+    await identity.definitionAddMcp(
+      { name: "broken", url: "https://ok.test/fixed", transport: "sse" },
+      "spec"
+    );
     const two = await harness.send("echo:two", { contextId });
     expect((await harness.waitForTerminal(two.id)).text).toBe("two");
-    expect((await identity.debugMcp(contextId)).slice(5)).toEqual([
+    expect((await identity.debugMcp(contextId)).slice(6)).toEqual([
       { call: "remove", id: "definition-good", url: "" },
+      { call: "add", id: "definition-broken", url: "https://ok.test/fixed" },
       { call: "add", id: "definition-good", url: "https://ok.test/v2" },
       { call: "add", id: "definition-oauth", url: "https://auth.test/mcp" },
       { call: "remove", id: "definition-oauth", url: "" }
     ]);
 
+    await identity.definitionRemoveMcp("broken", "spec");
     const three = await harness.send("echo:three", { contextId });
     expect((await harness.waitForTerminal(three.id)).text).toBe("three");
     const calls = await identity.debugMcp(contextId);
-    expect(calls.slice(9)).toEqual([
+    expect(calls.slice(11)).toEqual([
+      { call: "remove", id: "definition-broken", url: "" },
       { call: "add", id: "definition-oauth", url: "https://auth.test/mcp" },
       { call: "remove", id: "definition-oauth", url: "" }
+    ]);
+    expect(await identity.debugMcpRegistered(contextId)).toEqual([
+      "definition-good",
+      "own-mine"
     ]);
     expect(calls.filter((c) => c.id === "own-mine")).toHaveLength(1);
   });
@@ -162,6 +179,42 @@ describe("a session's snapshot of its identity", () => {
       { call: "remove", id: "definition-stuck", url: "" },
       { call: "add", id: "definition-stuck", url: "https://ok.test/b" }
     ]);
+  });
+
+  it("removes a server that failed and would not come off, then tries it again", async () => {
+    const { harness, agent } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+    const identity = await agent();
+    const run = async (text: string) => {
+      const sent = await harness.send(`echo:${text}`, { contextId });
+      expect((await harness.waitForTerminal(sent.id)).text).toBe(text);
+    };
+    await identity.definitionAddMcp(
+      { name: "flaky", url: "https://fail.test/x", transport: "sse" },
+      "spec"
+    );
+    await run("one");
+    await identity.debugMcpStuck(contextId, "definition-flaky", true);
+    await identity.definitionAddMcp(
+      { name: "flaky", url: "https://fail.test/y", transport: "sse" },
+      "spec"
+    );
+    await run("two");
+    expect(await identity.debugMcpRegistered(contextId)).toEqual([
+      "definition-flaky"
+    ]);
+
+    // The same URL as the failed one held: removed and tried again all the
+    // same, since what is held never connected.
+    await identity.debugMcpStuck(contextId, "definition-flaky", false);
+    await run("three");
+    expect((await identity.debugMcp(contextId)).slice(4)).toEqual([
+      { call: "remove", id: "definition-flaky", url: "" },
+      { call: "add", id: "definition-flaky", url: "https://fail.test/y" },
+      { call: "remove", id: "definition-flaky", url: "" }
+    ]);
+    expect(await identity.debugMcpRegistered(contextId)).toEqual([]);
   });
 
   it("holds a soul near a row's limit beside a large server list", async () => {

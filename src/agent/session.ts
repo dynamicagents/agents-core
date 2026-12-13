@@ -63,7 +63,8 @@ import {
 import {
   MEMORY_FILE,
   type HarnessIdentity,
-  type McpServerEntry
+  type McpServerEntry,
+  type MemoryWriteResult
 } from "../contract/identity.js";
 import type { AgentPlugin, PluginContext } from "../contract/plugin.js";
 import type {
@@ -142,6 +143,25 @@ type IdentityStub = HarnessIdentity &
 interface NoteSource {
   type: string;
   ordinal: number;
+}
+
+/** What `set_context` tells the model when memory refused its write. */
+function memoryRefusal(result: MemoryWriteResult | undefined): string {
+  if (!result) return "memory did not answer this write";
+  if (result.current === undefined)
+    return result.reason ?? "memory refused this write";
+  if (result.current === null) {
+    return "another conversation removed memory after your copy of it, so this write was not applied. Write it again if your change still holds.";
+  }
+  return `another conversation changed memory after your copy of it, so this write was not applied. It now reads as below: write it again with your change made to this.\n\n${result.current.content}`;
+}
+
+/**
+ * An error as a log line, without the server URL it may embed: a URL can
+ * carry what its writer should not have put in it.
+ */
+function redacted(err: unknown, url: string): string {
+  return String(err).replaceAll(url, "<url>");
 }
 
 /** A note replay the queue retries. */
@@ -1350,7 +1370,11 @@ export abstract class ThinkSessionAgent<
     const kept: ConnectedServer[] = [];
     for (const held of this.identitySnapshot.connected()) {
       const wanted = servers.find((s) => s.name === held.name);
-      if (wanted?.url === held.url && wanted.transport === held.transport) {
+      if (
+        !held.failed &&
+        wanted?.url === held.url &&
+        wanted.transport === held.transport
+      ) {
         kept.push(held);
         continue;
       }
@@ -1360,33 +1384,39 @@ export abstract class ThinkSessionAgent<
         kept.push(held);
         console.warn("[session] an MCP server not removed", {
           name: held.name,
-          err: String(err)
+          err: redacted(err, held.url)
         });
       }
     }
     for (const server of servers) {
       if (kept.some((k) => k.name === server.name)) continue;
+      const id = `definition-${server.name}`;
+      let problem: string;
       try {
         const added = await this.addMcpServer(server.name, server.url, {
-          id: `definition-${server.name}`,
+          id,
           transport: { type: server.transport }
         });
         if (added.state === "ready") {
           kept.push({ ...server, id: added.id });
           continue;
         }
-        await this.removeMcpServer(added.id);
-        throw new Error(
-          "it asks for authorization, which a facet cannot finish"
-        );
+        problem = "it asks for authorization, which a facet cannot finish";
       } catch (err) {
-        console.warn(
-          "[session] an MCP server of the Definition not connected",
-          {
-            name: server.name,
-            err: String(err)
-          }
-        );
+        problem = redacted(err, server.url);
+      }
+      console.warn("[session] an MCP server of the Definition not connected", {
+        name: server.name,
+        err: problem
+      });
+      // The SDK registers a server before it connects it, so one that failed
+      // is still registered, under the id the next run's add would take, and
+      // would be restored at the next start. Removed now, or held as failed
+      // for the next run to remove before it tries again.
+      try {
+        await this.removeMcpServer(id);
+      } catch {
+        kept.push({ ...server, id, failed: true });
       }
     }
     this.identitySnapshot.setConnected(kept);
@@ -1394,9 +1424,11 @@ export abstract class ThinkSessionAgent<
 
   /**
    * The identity's memory, as Think's writable block: read from the run's
-   * snapshot, and written through to the identity, where the newest write
-   * wins. `remind`, so a change one conversation makes reaches another from
-   * that one's next run, rather than waiting for its next compaction.
+   * snapshot, and written through to the identity over the version that
+   * snapshot holds, so a copy another conversation has since changed is
+   * refused rather than written over it. `remind`, so a change one
+   * conversation makes reaches another from that one's next run, rather than
+   * waiting for its next compaction.
    */
   #memoryBlock(): ContextConfig {
     return {
@@ -1410,15 +1442,30 @@ export abstract class ThinkSessionAgent<
         set: async (content: string) => {
           const identity = await this.#identity();
           const [result] = await identity.memoryCommit(this.name, [
-            { path: MEMORY_FILE, content, writtenAt: Date.now() }
+            {
+              path: MEMORY_FILE,
+              content,
+              writtenAt: Date.now(),
+              basedOn: this.identitySnapshot.memoryWrittenAt()
+            }
           ]);
-          if (!result?.applied) {
-            throw new Error(
-              result?.reason ??
-                "a newer write to memory came from another conversation"
+          if (result?.applied) {
+            // Unstamped, the next write is refused and shown what is held.
+            this.identitySnapshot.setMemory(content, result.writtenAt ?? 0);
+            return;
+          }
+          if (result?.current !== undefined) {
+            const current = result.current;
+            this.identitySnapshot.setMemory(
+              current?.content ?? null,
+              current?.writtenAt ?? 0
             );
           }
-          this.identitySnapshot.setMemory(content);
+          // The SDK holds the refused text as the block's content before it
+          // calls this, and an append builds on what it holds: read the
+          // blocks back from what is stored.
+          await this.context.load();
+          throw new Error(memoryRefusal(result));
         }
       }
     };

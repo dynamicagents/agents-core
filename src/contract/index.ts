@@ -56,6 +56,7 @@ export {
   type McpTransport,
   type MemoryFile,
   type MemoryWrite,
+  type MemoryWriteResult,
   type Outcome,
   type SkillFile
 } from "./identity.js";

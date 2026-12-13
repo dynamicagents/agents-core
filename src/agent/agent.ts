@@ -34,6 +34,7 @@ import type {
   HarnessSnapshot,
   McpServerEntry,
   MemoryWrite,
+  MemoryWriteResult,
   Outcome
 } from "../contract/identity.js";
 import { sha256Hex } from "../digest.js";
@@ -43,7 +44,12 @@ import { jobEventType } from "../workflow/keys.js";
 import type { CompleteOutcome, JobEvent, StepJob } from "../workflow/types.js";
 import type { ThinkSessionAgent } from "./session.js";
 import { CredentialPool } from "./credentials.js";
-import { DefinitionStore, defaultsProblem } from "./definition.js";
+import {
+  DefinitionStore,
+  SNAPSHOT_LIMIT_BYTES,
+  defaultsProblem,
+  jsonBytes
+} from "./definition.js";
 import { MemoryStore } from "./memory.js";
 import { StepJobs, type OpKind } from "./step-jobs.js";
 import {
@@ -278,12 +284,20 @@ export abstract class StepAgent<
   async memoryCommit(
     session: string,
     writes: MemoryWrite[]
-  ): Promise<{ path: string; applied: boolean; reason?: string }[]> {
+  ): Promise<MemoryWriteResult[]> {
     if (!this.memory) {
       const reason = `${this.constructor.name} keeps no memory`;
       return writes.map((w) => ({ path: w.path, applied: false, reason }));
     }
-    return this.memoryStore.commit(session, writes, Date.now());
+    // A session reads memory and the Definition in one snapshot, so memory
+    // has what the Definition leaves of it.
+    const room = SNAPSHOT_LIMIT_BYTES - jsonBytes(await this.definitionRead());
+    return this.memoryStore.commit(session, writes, Date.now(), room);
+  }
+
+  /** What memory takes of a session's snapshot: none where it is off. */
+  #memoryBytes(): number {
+    return this.memory ? this.memoryStore.bytes() : 0;
   }
 
   async definitionRead(): Promise<Definition> {
@@ -294,7 +308,8 @@ export abstract class StepAgent<
     return this.definitionStore.setSoul(
       soul,
       by,
-      await this.definitionDefaults()
+      await this.definitionDefaults(),
+      this.#memoryBytes()
     );
   }
 
@@ -305,7 +320,8 @@ export abstract class StepAgent<
     return this.definitionStore.addSkill(
       skill,
       by,
-      await this.definitionDefaults()
+      await this.definitionDefaults(),
+      this.#memoryBytes()
     );
   }
 
@@ -321,7 +337,8 @@ export abstract class StepAgent<
     return this.definitionStore.addMcp(
       server,
       by,
-      await this.definitionDefaults()
+      await this.definitionDefaults(),
+      this.#memoryBytes()
     );
   }
 

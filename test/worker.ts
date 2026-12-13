@@ -137,6 +137,21 @@ function dropsEvent(
 }
 
 /** The text of the most recent tool result, as the model was shown it. */
+/** Each tool's result since the message that started the turn, in order. */
+function toolOutputsSinceUser(view: ModelTurnView): string[] {
+  const outputs: string[] = [];
+  for (let i = view.prompt.length - 1; i >= 0; i--) {
+    const message = view.prompt[i];
+    if (message.role === "user") break;
+    if (message.role !== "tool") continue;
+    const part = message.content.find((p) => p.type === "tool-result") as
+      { output?: { type: string; value: unknown } } | undefined;
+    const value = part?.output?.value;
+    outputs.unshift(typeof value === "string" ? value : JSON.stringify(value));
+  }
+  return outputs;
+}
+
 function lastToolOutput(view: ModelTurnView): string {
   for (let i = view.prompt.length - 1; i >= 0; i--) {
     const message = view.prompt[i];
@@ -198,6 +213,23 @@ function parentRule(view: ModelTurnView): MockStep {
     return answered
       ? { text: lastToolOutput(view) }
       : call("set_context", { label: "memory", content: remember });
+  }
+  // A write, then an append, whatever the first answered: both results.
+  const twice = after(text, "remember-then-append:");
+  if (twice !== undefined) {
+    const [first, more] = twice.split("|");
+    const outputs = toolOutputsSinceUser(view);
+    if (outputs.length === 0) {
+      return call("set_context", { label: "memory", content: first });
+    }
+    if (outputs.length === 1) {
+      return call("set_context", {
+        label: "memory",
+        content: more,
+        action: "append"
+      });
+    }
+    return { text: outputs.join("\n---\n") };
   }
   const soul = after(text, "setsoul:");
   if (soul !== undefined) {
@@ -711,7 +743,9 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
 
   /**
    * The MCP servers this session was told to connect and drop, recorded
-   * rather than reached: the pool blocks every outbound fetch. A URL on
+   * rather than reached: the pool blocks every outbound fetch. As the SDK
+   * does, a server is registered before it connects, and stays registered when
+   * it fails, so an id still registered refuses a second add. A URL on
    * `fail.test` fails to connect, and one on `auth.test` asks for OAuth.
    * `never`, because no one result type satisfies both of the SDK's overloads.
    */
@@ -722,11 +756,16 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
   ): Promise<never> {
     if (typeof url !== "string") throw new Error("by URL only, here");
     const id = (options as { id?: string } | undefined)?.id ?? `own-${name}`;
-    this
-      .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
+    this.#mcpTables();
     this.sql`INSERT INTO test_mcp VALUES ('add', ${id}, ${url})`;
+    if (this.sql`SELECT id FROM test_mcp_registered WHERE id = ${id}`.length) {
+      throw new Error(`MCP server id "${id}" is already in use`);
+    }
+    this.sql`INSERT INTO test_mcp_registered VALUES (${id}, ${url})`;
     const host = new URL(url).hostname;
-    if (host === "fail.test") throw new Error("could not connect");
+    if (host === "fail.test") {
+      throw new Error(`Failed to connect to MCP server at ${url}`);
+    }
     const result =
       host === "auth.test"
         ? { id, state: "authenticating", authUrl: "https://auth.test/go" }
@@ -736,13 +775,27 @@ export class TestSession extends ThinkSessionAgent<TestEnv> {
 
   /** Recorded, then refused for an id a spec marked stuck. */
   override async removeMcpServer(id: string): Promise<void> {
-    this
-      .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
+    this.#mcpTables();
     this.sql`INSERT INTO test_mcp VALUES ('remove', ${id}, '')`;
-    this.sql`CREATE TABLE IF NOT EXISTS test_mcp_stuck (id TEXT PRIMARY KEY)`;
     if (this.sql`SELECT id FROM test_mcp_stuck WHERE id = ${id}`.length > 0) {
       throw new Error("could not remove");
     }
+    this.sql`DELETE FROM test_mcp_registered WHERE id = ${id}`;
+  }
+
+  #mcpTables(): void {
+    this
+      .sql`CREATE TABLE IF NOT EXISTS test_mcp (call TEXT, id TEXT, url TEXT)`;
+    this.sql`CREATE TABLE IF NOT EXISTS test_mcp_stuck (id TEXT PRIMARY KEY)`;
+    this.sql`CREATE TABLE IF NOT EXISTS test_mcp_registered (
+      id TEXT PRIMARY KEY, url TEXT)`;
+  }
+
+  /** The ids registered with the SDK now, connected or not. */
+  async debugMcpRegistered(): Promise<string[]> {
+    this.#mcpTables();
+    return this.sql<{ id: string }>`
+      SELECT id FROM test_mcp_registered ORDER BY id`.map((r) => r.id);
   }
 
   /** Make removing `id` fail, or work again. */
@@ -935,24 +988,37 @@ export class TestAgent extends StepAgent<TestEnv> {
       : { soul: TEST_SOUL };
   }
 
-  #snapshotHold: { held: Promise<void>; release: () => void } | undefined;
+  #snapshotHold:
+    | { held: Promise<void>; release: () => void; afterRead: boolean }
+    | undefined;
 
   /**
    * Counted, so a spec sees how often a run's session read its identity, and
-   * held while a spec says so, so it can overlap two reads.
+   * held while a spec says so, so it can overlap two reads, or land a write
+   * between a read and the run that uses it.
    */
   override async harnessSnapshot(known?: string): Promise<HarnessSnapshot> {
     this.sql`CREATE TABLE IF NOT EXISTS test_snapshots (known TEXT)`;
+    const hold = this.#snapshotHold;
+    if (hold?.afterRead) {
+      const snapshot = await super.harnessSnapshot(known);
+      this.sql`INSERT INTO test_snapshots VALUES (${known ?? null})`;
+      await hold.held;
+      return snapshot;
+    }
     this.sql`INSERT INTO test_snapshots VALUES (${known ?? null})`;
-    await this.#snapshotHold?.held;
+    await hold?.held;
     return super.harnessSnapshot(known);
   }
 
-  /** Hold every snapshot read until {@link debugReleaseSnapshots}. */
-  async debugHoldSnapshots(): Promise<void> {
+  /**
+   * Hold every snapshot read until {@link debugReleaseSnapshots}: before it
+   * reads, or with `afterRead`, once it has read and been counted.
+   */
+  async debugHoldSnapshots(afterRead = false): Promise<void> {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
-    this.#snapshotHold = { held, release };
+    this.#snapshotHold = { held, release, afterRead };
   }
 
   async debugReleaseSnapshots(): Promise<void> {
@@ -1083,6 +1149,11 @@ export class TestAgent extends StepAgent<TestEnv> {
     contextId: string
   ): Promise<{ call: string; id: string; url: string }[]> {
     return (await this.#session(contextId)).debugMcp();
+  }
+
+  /** See {@link TestSession.debugMcpRegistered}. */
+  async debugMcpRegistered(contextId: string): Promise<string[]> {
+    return (await this.#session(contextId)).debugMcpRegistered();
   }
 
   /** See {@link TestSession.debugMcpStuck}. */

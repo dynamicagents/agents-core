@@ -21,6 +21,8 @@ import type { Sql, Transaction } from "../ledger.js";
 /** A server core connected for the Definition, under the id it chose. */
 export interface ConnectedServer extends McpServerEntry {
   id: string;
+  /** Registered with the SDK but not connected, and not yet removed. */
+  failed?: boolean;
 }
 
 interface StoredSnapshot {
@@ -78,7 +80,8 @@ export class SessionSnapshot {
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS da_session_memory (
       path TEXT PRIMARY KEY,
-      content TEXT NOT NULL
+      content TEXT NOT NULL,
+      written_at INTEGER NOT NULL
     )`;
     this.#ensured = true;
   }
@@ -188,19 +191,35 @@ export class SessionSnapshot {
 
   /** `think`'s memory: the one file its block reads. */
   memory(): string | null {
-    this.#ensure();
-    return (
-      this.sql<{ content: string }>`
-        SELECT content FROM da_session_memory WHERE path = ${MEMORY_FILE}`[0]
-        ?.content ?? null
-    );
+    return this.#memoryRow()?.content ?? null;
   }
 
-  setMemory(content: string): void {
+  /**
+   * When the identity wrote the memory held here, which a write back names
+   * as the version it was made from; `null` where none is held.
+   */
+  memoryWrittenAt(): number | null {
+    return this.#memoryRow()?.written_at ?? null;
+  }
+
+  /** Hold `content`, written at `writtenAt`; `null` holds none. */
+  setMemory(content: string | null, writtenAt: number): void {
     this.#ensure();
-    this.sql`INSERT INTO da_session_memory (path, content)
-      VALUES (${MEMORY_FILE}, ${content})
-      ON CONFLICT (path) DO UPDATE SET content = excluded.content`;
+    if (content === null) {
+      this.sql`DELETE FROM da_session_memory WHERE path = ${MEMORY_FILE}`;
+      return;
+    }
+    this.sql`INSERT INTO da_session_memory (path, content, written_at)
+      VALUES (${MEMORY_FILE}, ${content}, ${writtenAt})
+      ON CONFLICT (path) DO UPDATE SET content = excluded.content,
+        written_at = excluded.written_at`;
+  }
+
+  #memoryRow(): { content: string; written_at: number } | undefined {
+    this.#ensure();
+    return this.sql<{ content: string; written_at: number }>`
+      SELECT content, written_at FROM da_session_memory
+      WHERE path = ${MEMORY_FILE}`[0];
   }
 
   /**
@@ -244,7 +263,7 @@ export class SessionSnapshot {
       }
       this.sql`DELETE FROM da_session_memory`;
       const memory = snapshot.memory?.find((f) => f.path === MEMORY_FILE);
-      if (memory) this.setMemory(memory.content);
+      if (memory) this.setMemory(memory.content, memory.writtenAt);
     });
   }
 }

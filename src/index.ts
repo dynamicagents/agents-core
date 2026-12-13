@@ -42,6 +42,7 @@ export {
   type McpTransport,
   type MemoryFile,
   type MemoryWrite,
+  type MemoryWriteResult,
   type OperationResult,
   type Outcome,
   type PluginContext,

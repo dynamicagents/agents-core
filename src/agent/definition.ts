@@ -40,7 +40,10 @@ const ROW_OVERHEAD_BYTES = 4 * 1024;
  * What one RPC may carry, and a session reads the whole Definition in one:
  * past it, no run of any session could start.
  */
-const SNAPSHOT_LIMIT_BYTES = 32 * 1024 * 1024;
+export const SNAPSHOT_LIMIT_BYTES = 32 * 1024 * 1024;
+
+/** How a refusal names {@link SNAPSHOT_LIMIT_BYTES}. */
+export const SNAPSHOT_LIMIT = "32 MiB";
 
 const SKILL_FILE = "SKILL.md";
 
@@ -148,9 +151,18 @@ export class DefinitionStore {
     }));
   }
 
-  setSoul(soul: string, by: string, defaults: DefinitionDefaults): Outcome {
+  /**
+   * `reserved` is what memory takes of a session's snapshot, here and in the
+   * other edits: the Definition has the rest.
+   */
+  setSoul(
+    soul: string,
+    by: string,
+    defaults: DefinitionDefaults,
+    reserved: number
+  ): Outcome {
     if (!soul.trim()) return refuse("a soul cannot be empty");
-    const tooBig = this.#tooBig(defaults, (d) => ({ ...d, soul }));
+    const tooBig = this.#tooBig(defaults, reserved, (d) => ({ ...d, soul }));
     if (tooBig) return refuse(tooBig);
     return this.#write(() => this.#upsert("soul", "", "set", soul, by));
   }
@@ -159,11 +171,12 @@ export class DefinitionStore {
   addSkill(
     skill: DefinitionSkill,
     by: string,
-    defaults: DefinitionDefaults
+    defaults: DefinitionDefaults,
+    reserved: number
   ): Outcome {
     const invalid = skillProblem(skill);
     if (invalid) return refuse(invalid);
-    const tooBig = this.#tooBig(defaults, (d) => ({
+    const tooBig = this.#tooBig(defaults, reserved, (d) => ({
       ...d,
       skills: [...d.skills.filter((s) => s.name !== skill.name), skill]
     }));
@@ -190,7 +203,8 @@ export class DefinitionStore {
   addMcp(
     server: McpServerEntry,
     by: string,
-    defaults: DefinitionDefaults
+    defaults: DefinitionDefaults,
+    reserved: number
   ): Outcome {
     const invalid = mcpProblem(server);
     if (invalid) return refuse(invalid);
@@ -199,7 +213,7 @@ export class DefinitionStore {
       url: server.url,
       transport: server.transport
     };
-    const tooBig = this.#tooBig(defaults, (d) => ({
+    const tooBig = this.#tooBig(defaults, reserved, (d) => ({
       ...d,
       mcpServers: [...d.mcpServers.filter((m) => m.name !== entry.name), entry]
     }));
@@ -252,9 +266,10 @@ export class DefinitionStore {
    */
   #tooBig(
     defaults: DefinitionDefaults,
+    reserved: number,
     edit: (definition: Definition) => Definition
   ): string | null {
-    return sizeProblem(edit(this.resolve(defaults)));
+    return sizeProblem(edit(this.resolve(defaults)), reserved);
   }
 
   #upsert(
@@ -302,30 +317,40 @@ export function defaultsProblem(defaults: DefinitionDefaults): string | null {
       seen.add(item.name);
     }
   }
-  return sizeProblem({
-    soul: defaults.soul,
-    skills: defaults.skills ?? [],
-    mcpServers: defaults.mcpServers ?? []
-  });
+  return sizeProblem(
+    {
+      soul: defaults.soul,
+      skills: defaults.skills ?? [],
+      mcpServers: defaults.mcpServers ?? []
+    },
+    0
+  );
 }
 
 /**
  * Why a Definition could not reach a session, or `null`: a soul, skill file or
- * server entry past one row, or the whole past the RPC a session reads it in.
+ * server entry past one row, or the whole, beside the `reserved` bytes memory
+ * takes, past the RPC a session reads it in.
  */
-function sizeProblem(definition: Definition): string | null {
-  if (bytes(definition.soul) > ROW_LIMIT_BYTES - ROW_OVERHEAD_BYTES) {
+function sizeProblem(definition: Definition, reserved: number): string | null {
+  const row = ROW_LIMIT_BYTES - ROW_OVERHEAD_BYTES;
+  if (bytes(definition.soul) > row) {
     return `the soul is larger than ${ROW_LIMIT}`;
   }
   for (const skill of definition.skills) {
     for (const file of skill.files) {
-      if (bytes(file.content) > ROW_LIMIT_BYTES - ROW_OVERHEAD_BYTES) {
+      if (bytes(file.content) > row) {
         return `skill "${skill.name}": "${file.path}" is larger than ${ROW_LIMIT}`;
       }
     }
   }
-  if (bytes(JSON.stringify(definition)) > SNAPSHOT_LIMIT_BYTES) {
-    return "the Definition would be larger than the 32 MiB a session reads it in";
+  for (const server of definition.mcpServers) {
+    if (jsonBytes(server) > row) {
+      return `MCP server "${server.name}" is larger than ${ROW_LIMIT}`;
+    }
+  }
+  if (jsonBytes(definition) + reserved > SNAPSHOT_LIMIT_BYTES) {
+    return `the Definition would be larger than the ${SNAPSHOT_LIMIT} a session reads it in, beside its memory`;
   }
   return null;
 }
@@ -380,12 +405,13 @@ export function mcpProblem(server: McpServerEntry): string | null {
   try {
     url = new URL(server.url);
   } catch {
-    return `"${server.url}" is not a URL`;
+    return "a server's URL does not parse";
   }
   if (url.protocol !== "https:") return "a server's URL is https";
   // Every conversation of the identity reads the Definition back, so a
-  // credential in it would reach all of them. The URL is not echoed, for the
-  // same reason.
+  // credential in it would reach all of them. No refusal here echoes the URL,
+  // for the same reason. A secret elsewhere in it, a query key, cannot be told
+  // from any other value, so the tool that adds a server says not to.
   if (url.username || url.password) {
     return "a server's URL carries no username or password: the Definition holds no credentials";
   }
@@ -394,6 +420,11 @@ export function mcpProblem(server: McpServerEntry): string | null {
 
 function bytes(text: string): number {
   return new TextEncoder().encode(text).byteLength;
+}
+
+/** A value's size as JSON, the way an RPC carries it. */
+export function jsonBytes(value: unknown): number {
+  return bytes(JSON.stringify(value));
 }
 
 function refuse(reason: string): Outcome {

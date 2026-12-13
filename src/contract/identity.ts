@@ -10,7 +10,8 @@
  *   its base, and an edit is stored over them: an unedited part follows each
  *   deploy.
  * - **Memory** is one set of files for every session of the identity, kept
- *   file by file: the newest write wins.
+ *   file by file: the newest write wins, and a write that names the version
+ *   it was made from is applied only over that version.
  * - **The credential pool** holds the subscriptions people signed in with,
  *   for an agent whose auth kind is `"subscription"`.
  */
@@ -81,6 +82,28 @@ export interface MemoryWrite {
   content: string | null;
   /** When the session wrote it, in epoch ms. */
   writtenAt: number;
+  /**
+   * The `writtenAt` of the file this write was made from, or `null` for a
+   * file the writer saw absent. Given, the write applies only to that version,
+   * so one built on a copy another conversation has since changed is refused
+   * rather than erasing that change. Left out, the newest write wins.
+   */
+  basedOn?: number | null;
+}
+
+/** What became of one {@link MemoryWrite}. */
+export interface MemoryWriteResult {
+  path: string;
+  applied: boolean;
+  /** Why it was not applied. */
+  reason?: string;
+  /** The time it was stored under, capped at the identity's clock. */
+  writtenAt?: number;
+  /**
+   * What the file holds now, when the write was refused for being made from
+   * an older version: `null` for a file now absent.
+   */
+  current?: { content: string; writtenAt: number } | null;
 }
 
 /** What a session reads of its identity before a run. */
@@ -146,7 +169,7 @@ export interface HarnessIdentity extends HarnessEventSink {
   memoryCommit(
     session: string,
     writes: MemoryWrite[]
-  ): Promise<{ path: string; applied: boolean; reason?: string }[]>;
+  ): Promise<MemoryWriteResult[]>;
   credentialLead(): Promise<CredentialLead>;
   credentialSpend(id: string, resetAt: number): Promise<CredentialLead>;
   credentialReject(id: string): Promise<CredentialLead>;

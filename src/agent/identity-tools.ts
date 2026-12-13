@@ -120,12 +120,16 @@ export const IDENTITY_TOOLS: IdentityTool[] = [
   identityTool({
     name: "definition_add_mcp",
     description:
-      "Connect to an MCP server, or change the one of the same name. Its tools are yours in every conversation, from the next piece of work each one starts. A URL only: anyone talking to you can read your servers, so never put a credential in one.",
+      "Connect to an MCP server, or change the one of the same name. Its tools are yours in every conversation, from the next piece of work each one starts. A URL only: anyone talking to you can read your servers, so never put a credential in one, as a key or token in its query or path any more than as a password.",
     inputSchema: z.object({
       name: z
         .string()
         .describe("What to call it: lowercase letters, digits and hyphens."),
-      url: z.string().describe("The server's https URL."),
+      url: z
+        .string()
+        .describe(
+          "The server's https URL, carrying no key, token or password."
+        ),
       transport: z
         .enum(["streamable-http", "sse"])
         .optional()

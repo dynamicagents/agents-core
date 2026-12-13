@@ -208,6 +208,18 @@ describe("the Definition", () => {
         ]
       })
     ).toMatch(/larger than the 32 MiB/);
+    expect(
+      defaultsProblem({
+        soul: TEST_SOUL,
+        mcpServers: [
+          {
+            name: "long",
+            url: `https://long.test/?q=${"x".repeat(8 * 1024 * 1024)}`,
+            transport: "streamable-http"
+          }
+        ]
+      })
+    ).toMatch(/MCP server "long" is larger than the 8 MiB/);
     expect(defaultsProblem({ soul: TEST_SOUL, skills: [skill("fine")] })).toBe(
       null
     );

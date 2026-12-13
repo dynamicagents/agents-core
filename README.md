@@ -290,8 +290,9 @@ run starts, so an edit reaches each conversation from its next run. The step age
 the caller's, so is its Definition: one caller's edits never reach another's.
 
 **Memory and subscriptions.** With `memory` on, a caller's conversations share one
-memory, which the model reads in its context and writes with `set_context`, the newest
-write winning. With `auth: "subscription"` the agent holds a pool of credentials people
+memory, which the model reads in its context and writes with `set_context`. A write
+made from a copy another conversation has since changed is refused and shown what memory
+now reads, so neither erases the other. With `auth: "subscription"` the agent holds a pool of credentials people
 signed in with, which a CLI harness's egress leases from (`credentialLease`), and the
 model may list and remove them (`auth_list`, `auth_logout`). An agent on an API key
 holds none.
