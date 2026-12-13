@@ -376,6 +376,11 @@ export function skillProblem(skill: DefinitionSkill): string | null {
     ) {
       return `"${file.path}" has an encoding that is neither text nor base64`;
     }
+    // Checked here, once: a harness decodes it into every session's disk, and
+    // one it cannot decode fails each run that renders the skill.
+    if (file.encoding === "base64" && !decodes(file.content)) {
+      return `"${file.path}" is not base64`;
+    }
     if (file.path === SKILL_FILE) {
       if (file.encoding === "base64") return `${SKILL_FILE} must be text`;
       markdown = file.content;
@@ -391,6 +396,16 @@ export function skillProblem(skill: DefinitionSkill): string | null {
     return parsed.warnings.map((w) => w.message).join("; ");
   }
   return null;
+}
+
+/** Whether `content` decodes by `atob`, the decoder Workers and Node share. */
+function decodes(content: string): boolean {
+  try {
+    atob(content);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Why an MCP server entry cannot be stored, or `null`. */
