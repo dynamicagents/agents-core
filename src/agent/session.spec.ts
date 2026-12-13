@@ -373,14 +373,15 @@ describe("a session cut before a run's next turn", () => {
 });
 
 /**
- * A link is built from the deployment's origin, which a session learns from
- * the inputs it is given: one that has not yet been told it has no link to
- * give.
+ * The link to a run's transcript is the step agent's to post, on the run's
+ * first note (`./harness.spec.ts`), so the session writes the note alone.
  */
-describe("a sub-agent's note before the session knows its origin", () => {
-  it("goes to the thread itself, unless it carries a card", async () => {
+describe("a sub-agent's note", () => {
+  it("is the run's note and nothing else", async () => {
     await runInDurableObject(session(), async (instance: TestSession) => {
       const runId = started(instance);
+      // A sub-agent is dispatched from a turn.
+      instance.runs.takeTurn(runId);
       instance.runs.addWork({
         workId: "child-1",
         runId,
@@ -406,10 +407,10 @@ describe("a sub-agent's note before the session knows its origin", () => {
       });
 
       const events = await instance.events({ after: 0 });
-      expect(events.filter((event) => event.type === "note")).toHaveLength(2);
       expect(
-        events.flatMap((event) => (event.type === "text" ? [event.text] : []))
-      ).toEqual([expect.stringContaining("plain note")]);
+        events.flatMap((event) => (event.type === "note" ? [event.key] : []))
+      ).toEqual([expect.stringContaining("k1"), expect.stringContaining("k2")]);
+      expect(events.filter((event) => event.type === "text")).toEqual([]);
       // Their push, which outlives the spec otherwise.
       await vi.waitFor(() => expect(instance.runs.unsent(100)).toEqual([]));
     });

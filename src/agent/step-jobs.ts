@@ -180,6 +180,16 @@ export class StepJobs {
       state INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     )`;
+    // A run's start, read from its `run-start`, for the link to its transcript.
+    // A run id is its session's, so a context's.
+    this.sql`CREATE TABLE IF NOT EXISTS da_step_runs (
+      context_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      start_seq INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      linked INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (context_id, run_id)
+    )`;
     this.#ensured = true;
   }
 
@@ -846,6 +856,35 @@ export class StepJobs {
     this.sql`DELETE FROM da_step_job_cancels WHERE step_job_id = ${stepJobId}`;
   }
 
+  // --- runs ------------------------------------------------------------------
+
+  /** A run started in a context, at its `run-start` event. Idempotent. */
+  runStarted(contextId: string, runId: string, seq: number): void {
+    this.#ensure();
+    this.sql`INSERT OR IGNORE INTO da_step_runs
+      (context_id, run_id, start_seq, started_at)
+      VALUES (${contextId}, ${runId}, ${seq}, ${Date.now()})`;
+  }
+
+  /**
+   * Claim the run's transcript link at its note `seq`, once: where the run
+   * starts, or `null` for a run already linked. A run whose start was never
+   * read here starts at this note; a link already posted for it went under the
+   * same key, which the gate drops.
+   */
+  claimLink(
+    contextId: string,
+    runId: string,
+    seq: number
+  ): { startSeq: number; startedAt: number } | null {
+    this.runStarted(contextId, runId, seq);
+    const row = this.sql<{ start_seq: number; started_at: number }>`
+      UPDATE da_step_runs SET linked = 1
+      WHERE context_id = ${contextId} AND run_id = ${runId} AND linked = 0
+      RETURNING start_seq, started_at`[0];
+    return row ? { startSeq: row.start_seq, startedAt: row.started_at } : null;
+  }
+
   // --- retention -----------------------------------------------------------
 
   /** Delete settled jobs older than `before` (epoch ms), and all they owned. */
@@ -865,6 +904,7 @@ export class StepJobs {
     this.sql`DELETE FROM da_step_job_cancels
       WHERE step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
     this.sql`DELETE FROM da_step_task_hooks WHERE created_at < ${before}`;
+    this.sql`DELETE FROM da_step_runs WHERE started_at < ${before}`;
   }
 }
 

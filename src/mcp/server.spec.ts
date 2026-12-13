@@ -10,6 +10,7 @@ import {
   createAgentHarness,
   type CapturedCallback
 } from "../testing/harness.js";
+import { ARTIFACT_FILE_MAX_BYTES } from "../agent/identity-tools.js";
 import { ASKED } from "../agent/tools.js";
 import { mcpClient } from "./client.js";
 import { createToolServer, type ToolScope } from "./server.js";
@@ -231,6 +232,79 @@ describe("the tool server", () => {
         }
       ]
     });
+    await client.close();
+  });
+
+  it("takes an artifact's document from a file when the scope reads the workspace", async () => {
+    const { harness, contextId, scope, first } =
+      await conversation(THINK_TENANT);
+    using _ = harness.interceptGate();
+    const task = await harness.send(first, { contextId });
+    await harness.waitForTerminal(task.id);
+    const files: Record<string, Uint8Array> = {
+      "plan.md": new TextEncoder().encode("# The plan\n"),
+      "big.log": new Uint8Array(ARTIFACT_FILE_MAX_BYTES + 1).fill(97),
+      "image.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe])
+    };
+    const asked: [string, number][] = [];
+    const readFile = async (path: string, maxBytes: number) => {
+      asked.push([path, maxBytes]);
+      // Ignores the cap, as a reader might: the tool holds it anyway.
+      const bytes = files[path];
+      return bytes
+        ? { ok: true as const, bytes }
+        : { ok: false as const, reason: `${path} does not exist` };
+    };
+    const pathOf = async (client: Client) =>
+      (await client.listTools()).tools.find((t) => t.name === "artifact_create")
+        ?.inputSchema.properties?.path;
+
+    const plain = await connected(scope);
+    expect(await pathOf(plain)).toBeUndefined();
+    await plain.close();
+
+    const client = await connected({ ...scope, readFile });
+    expect(await pathOf(client)).toBeDefined();
+    const call = (args: Record<string, unknown>) =>
+      client.callTool({
+        name: "artifact_create",
+        arguments: { title: "Plan", ...args }
+      });
+    const error = (message: RegExp) => ({
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(message) }]
+    });
+
+    const made = JSON.parse(
+      (
+        (await call({ path: "plan.md" })) as {
+          content: { text: string }[];
+        }
+      ).content[0]!.text
+    ) as { artifact: string };
+    expect(asked).toEqual([["plan.md", ARTIFACT_FILE_MAX_BYTES]]);
+    expect(
+      await client.callTool({
+        name: "artifact_read",
+        arguments: { artifact: made.artifact }
+      })
+    ).toMatchObject({
+      content: [{ text: expect.stringContaining('"text":"# The plan\\n"') }]
+    });
+
+    expect(await call({ path: "gone.md" })).toEqual(
+      error(/^gone\.md does not exist$/)
+    );
+    expect(await call({ path: "big.log" })).toEqual(
+      error(/^big\.log is over \d+ bytes$/)
+    );
+    expect(await call({ path: "image.png" })).toEqual(
+      error(/^image\.png is not UTF-8 text$/)
+    );
+    expect(await call({ path: "plan.md", content: "both" })).toEqual(
+      error(/not both/)
+    );
+    expect(await call({})).toEqual(error(/not both/));
     await client.close();
   });
 

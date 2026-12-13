@@ -10,9 +10,11 @@ import {
 } from "@dynamicagents/g2a-protocol";
 import { SelfOrigin } from "../a2a/self-origin.js";
 import { assertArtifactsBound } from "../artifacts/binding.js";
+import { signLink } from "../artifacts/link.js";
 import { artifactViewerUrl } from "../artifacts/path.js";
 import {
   TRANSCRIPT_PAGE,
+  transcriptLinkKey,
   type TranscriptNote,
   type TranscriptPage
 } from "../artifacts/transcript.js";
@@ -975,6 +977,7 @@ export abstract class StepAgent<
     const effects: (() => Promise<void>)[] = [];
     switch (event.type) {
       case "run-start":
+        this.ledger.runStarted(contextId, event.runId, event.seq);
         for (const id of event.operations) {
           this.#fold(id, event.runId, effects);
         }
@@ -987,6 +990,17 @@ export abstract class StepAgent<
         if (op) {
           const key = event.key ?? `${op.stepJobId}:${event.seq}`;
           effects.push(() => this.#progress(op.stepJobId, event.text, key));
+        }
+        break;
+      }
+      case "note": {
+        const op = this.ledger.currentOp(contextId, event.runId);
+        if (!op) break;
+        const start = this.ledger.claimLink(contextId, event.runId, event.seq);
+        if (start) {
+          effects.push(() =>
+            this.#linkTranscript(op.stepJobId, contextId, event.runId, start)
+          );
         }
         break;
       }
@@ -1231,6 +1245,41 @@ export abstract class StepAgent<
       ns as DurableObjectNamespace<Agent>,
       job.host.name
     )) as unknown as HostStub;
+  }
+
+  /**
+   * A run's transcript link, to the thread its job's task posts to, once per
+   * run, whichever harness ran it. Signed until the run's first event may be
+   * swept: the identity reads a transcript missing its start as gone.
+   */
+  async #linkTranscript(
+    stepJobId: string,
+    contextId: string,
+    runId: string,
+    start: { startSeq: number; startedAt: number }
+  ): Promise<void> {
+    const job = this.ledger.job(stepJobId);
+    const session = this.ledger.sessionOf(contextId);
+    if (!job || !session) return;
+    this.#origin.note(job.jku);
+    const origin = this.#origin.peek();
+    if (origin === undefined) return;
+    const token = await signLink(
+      this.env.A2A_SIGNING_KEY,
+      {
+        kind: "transcript",
+        agent: job.agent,
+        session,
+        runId,
+        from: start.startSeq - 1
+      },
+      start.startedAt + TASK_RETENTION_MS
+    );
+    await this.#progress(
+      stepJobId,
+      artifactViewerUrl(origin, "transcript", token),
+      transcriptLinkKey(runId)
+    );
   }
 
   /**

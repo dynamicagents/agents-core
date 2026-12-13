@@ -21,7 +21,8 @@ import type { AskReceipt, HarnessAddress } from "../contract/harness.js";
 import type { AuthKind } from "../contract/identity.js";
 import {
   identityToolsFor,
-  type IdentityToolTarget
+  type IdentityToolTarget,
+  type ToolFileReader
 } from "../agent/identity-tools.js";
 import {
   ASK_USER_DESCRIPTION,
@@ -30,11 +31,18 @@ import {
   askUserInputSchema
 } from "../agent/tools.js";
 
+export type { ToolFileReader };
+
 /** Who a call is for: the identity, and the conversation on it. */
 export interface ToolScope {
   /** The identity's binding and name, as a session's `reportTo` names it. */
   agent: HarnessAddress;
   contextId: string;
+  /**
+   * The conversation's workspace, read as its agent would, when it has one:
+   * `artifact_create` then takes a file's `path` as well as `content`.
+   */
+  readFile?: ToolFileReader;
 }
 
 export interface ToolServerOptions {
@@ -76,7 +84,7 @@ export function createToolServer(options: ToolServerOptions = {}): ToolServer {
       // Per request: the scope is the server's, and a handler fixes its
       // context when it is built.
       const handler = createMcpHandler(
-        () => serverFor(identity, scope.contextId, known),
+        () => serverFor(identity, scope, known),
         { route: options.route ?? "/mcp" }
       );
       return handler.fetch(request);
@@ -86,7 +94,7 @@ export function createToolServer(options: ToolServerOptions = {}): ToolServer {
 
 function serverFor(
   identity: ToolIdentity,
-  contextId: string,
+  { contextId, readFile }: ToolScope,
   known: { session: string; auth: AuthKind }
 ): McpServer {
   const server = new McpServer({
@@ -107,7 +115,10 @@ function serverFor(
         return ASKED;
       })
   );
-  for (const tool of identityToolsFor(known.auth === "subscription")) {
+  for (const tool of identityToolsFor(
+    known.auth === "subscription",
+    readFile
+  )) {
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },

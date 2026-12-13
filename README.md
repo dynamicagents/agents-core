@@ -478,7 +478,9 @@ naming no kind, or another than its token's, is redirected to the one it names.
 version is a commit. The identity owns its artifacts: `artifact_create`,
 `artifact_edit` and `artifact_read` are identity tools, so a Think session and a harness
 whose model runs in a CLI both have them, and every conversation of the identity can
-edit what another one made. An edit names the version it was made from and is refused,
+edit what another one made. Where the tool server's scope reads the conversation's
+workspace (`readFile`), `artifact_create` takes a file's `path` instead of its
+`content`: UTF-8 text, up to 1 MiB. An edit names the version it was made from and is refused,
 naming the live one, when another edit landed first; each `old_text` must occur exactly
 once. A document is markdown or HTML. An HTML document's scripts run in a frame
 sandboxed to scripts alone, an opaque origin with no forms, no popups and no navigating
@@ -490,10 +492,10 @@ deletes the repository, and its links, signed to expire with it, stop opening.
 
 **A run's transcript is its session's own events.** A sub-agent's notes are the account
 of what a run did, and a thread is the wrong place for dozens of them, so each is
-recorded on the session and the run posts one link to them, once, in their place. The
-link streams the notes live and ends with the state the run ended in. Each session run
-has its own, so concurrent runs never share a page. Until the deployment has learned its
-own origin (it arrives with the first turn), a note without a card is posted as written.
+recorded on the session, and at a run's first note the step agent posts one link to them
+in their place, whatever harness ran it. The link streams the notes live and ends with
+the state the run ended in. Each session run has its own, so concurrent runs never share
+a page.
 
 **One link, two readers.** A browser gets the page. A client that did not ask for HTML
 gets the same artifact as markdown from the same URL, so `curl`, a shell inside a
@@ -573,6 +575,7 @@ test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core/artifacts`    | `handleArtifactRoute`, the viewer and the markdown it serves, the link format, the card types a note carries                                          |
 | `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                            |
 | `@dynamicagents/agents-core/mcp/server`   | `createToolServer()` — core's tools served over MCP to a harness whose model runs in a CLI                                                            |
+| `@dynamicagents/agents-core/harness`      | `SessionRuns` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session on a plain Durable Object                  |
 | `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                         |
 | `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                            |
 | `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                            |

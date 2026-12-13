@@ -1620,6 +1620,7 @@ interface FakeEventRow {
  *
  *  - `hold:<k>`: the run stays busy until {@link FakeSession.release}`(k)`;
  *  - `ask:<question>`: the run asks it, and stays busy until the next input;
+ *  - `note:<a>|<b>`: the run notes each, keyed by its text, then as below;
  *  - anything else: taken in, answering every question the run asked.
  *
  * An input to a busy session folds into its run at once. A run ends once it
@@ -1689,6 +1690,16 @@ export class FakeSession extends Agent<TestEnv> {
         (${operationId}, ${runId}, ${text}, ${Date.now()})`;
       const hold = after(text, "hold:");
       const ask = after(text, "ask:");
+      for (const note of after(text, "note:")?.split("|") ?? []) {
+        this.#event({
+          type: "note",
+          runId,
+          key: note,
+          label: "Fake",
+          text: note,
+          at: Date.now()
+        });
+      }
       if (hold !== undefined) {
         this.#setHolds(runId, [...this.#holds(runId), hold]);
       } else if (ask !== undefined) {

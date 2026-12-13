@@ -7,6 +7,7 @@ import {
   type AgentHarness,
   type CapturedCallback
 } from "../testing/harness.js";
+import { verifyLink } from "../artifacts/link.js";
 import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
 import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import worker, {
@@ -225,6 +226,58 @@ describe("a step agent's contexts", () => {
     const task = await harness.send("plain", { contextId });
     expect((await harness.waitForTerminal(task.id)).text).toBe("plain");
     expect(types(await events(contextId))).toEqual(["run-start", "run-end"]);
+  });
+});
+
+describe("a run's transcript link", () => {
+  /** What a task was told while it worked that links somewhere. */
+  const linksTo = (harness: AgentHarness, taskId: string) =>
+    harness.callbacks
+      .filter(
+        (c) =>
+          c.taskId === taskId &&
+          c.state === "TASK_STATE_WORKING" &&
+          c.text?.includes("/a/transcript/")
+      )
+      .map((c) => c.text!);
+
+  it("is posted once, at the run's first note, and opens that run whatever harness ran it", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+
+    const plain = await harness.send("plain", { contextId });
+    await harness.waitForTerminal(plain.id);
+    const noted = await harness.send("note:one|two", { contextId });
+    await harness.waitForTerminal(noted.id);
+    expect(linksTo(harness, plain.id)).toEqual([]);
+    const links = linksTo(harness, noted.id);
+    expect(links).toHaveLength(1);
+
+    const claims = await verifyLink(
+      testEnv.A2A_SIGNING_KEY,
+      links[0]!.split("/a/transcript/")[1]!
+    );
+    expect(claims).toEqual({
+      kind: "transcript",
+      agent: { binding: "FAKE_AGENT", name: scope },
+      session: fakeSessionName(scope, contextId),
+      runId: expect.any(String),
+      // The first run's start and end come before it.
+      from: 2
+    });
+    const identity = await getAgentByName(testEnv.FAKE_AGENT, scope);
+    if (claims?.kind !== "transcript") throw new Error("not a transcript");
+    const page = await identity.transcript(
+      claims.session,
+      claims.runId,
+      claims.from
+    );
+    expect(page).toMatchObject({
+      gone: false,
+      notes: [{ key: "one" }, { key: "two" }],
+      ended: { status: "done" }
+    });
   });
 });
 
