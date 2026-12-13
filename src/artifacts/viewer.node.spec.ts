@@ -317,6 +317,20 @@ describe("the viewer", () => {
     ]);
   });
 
+  /** A reconnect from before a run's end sends its last page again. */
+  it("shows an entry once when the stream sends it again", () => {
+    const { document, stream } = page();
+    const note = {
+      sequence: 7,
+      label: "child 0",
+      text: "once",
+      at: Date.now()
+    };
+    stream.emit("entry", note);
+    stream.emit("entry", note);
+    expect(document.querySelectorAll(".prose")).toHaveLength(1);
+  });
+
   /** The route closes a stream it said it would, and the browser reopens it. */
   it("takes a close the server announced as no lost connection", () => {
     const { document, stream } = page();
@@ -409,6 +423,49 @@ describe("the viewer on a document", () => {
     );
     // The frame loads it: the page itself never reads the markup.
     expect(asked.filter((url) => url.includes("/raw?"))).toEqual([]);
+  });
+
+  /** A response can land after the reader has moved on to another version. */
+  it("keeps the version the reader chose when an earlier one's text lands late", async () => {
+    let release: () => void = () => {};
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const at = `https://agent.test/a/${token({ kind: "artifact" })}`;
+    const { window, document } = load(at, async (url) => {
+      const path = new URL(url, at);
+      if (path.pathname.endsWith("/versions")) return Response.json(VERSIONS);
+      const version = path.searchParams.get("version");
+      if (version === "b2") await late;
+      return new Response(version === "b2" ? "second text" : "first text");
+    });
+    const picker = document.getElementById("versions") as unknown as {
+      value: string;
+      dispatchEvent(event: unknown): void;
+    };
+    const doc = document.getElementById("doc")!;
+    await vi.waitFor(() => expect(picker.value).toBe("b2"));
+
+    picker.value = "a1";
+    picker.dispatchEvent(new window.Event("change"));
+    await vi.waitFor(() => expect(doc.textContent).toBe("first text"));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(doc.textContent).toBe("first text");
+    expect(document.getElementById("status")?.textContent).toBe("approved");
+  });
+
+  /** As the raw and markdown routes do: the live one would be another document. */
+  it("opens nothing for a version the artifact does not have", async () => {
+    const { document, asked, status } = documentPage(
+      undefined,
+      undefined,
+      "?version=zz"
+    );
+    await vi.waitFor(() => expect(status()).toBe("not found"));
+    expect(document.getElementById("doc")?.textContent).toBe("");
+    expect(asked.filter((url) => url.includes("/raw?"))).toEqual([]);
+    expect(document.getElementById("versions")!.hasAttribute("hidden")).toBe(
+      false
+    );
   });
 
   it("says the link opens nothing once the artifact is gone", async () => {

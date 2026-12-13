@@ -263,16 +263,23 @@ async function transcriptStream(
     for (;;) {
       // Swept while streaming: the reconnect answers 404, and the page says so.
       if (page.gone) return;
+      ended ??= page.ended;
+      // Past the run's end, no frame moves the reader's last id, and `settled`
+      // carries none: a reconnect from beyond the end would never read it, so
+      // one before `settled` arrives reads the end again instead.
       for (const note of page.notes) {
         await write(
-          sseFrame(ARTIFACT_EVENTS.entry, transcriptEntry(note), note.seq)
+          sseFrame(
+            ARTIFACT_EVENTS.entry,
+            transcriptEntry(note),
+            ended ? undefined : note.seq
+          )
         );
       }
       if (page.cursor > cursor) {
         cursor = page.cursor;
-        await write(`id: ${cursor}\n\n`);
+        if (!ended) await write(`id: ${cursor}\n\n`);
       }
-      ended ??= page.ended;
       if (ended && !page.more) {
         await write(
           sseFrame(ARTIFACT_EVENTS.settled, { status: transcriptStatus(ended) })

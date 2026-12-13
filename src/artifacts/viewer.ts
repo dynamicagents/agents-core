@@ -258,6 +258,11 @@ const SCRIPT = `
   var SPOKEN = { running: "running", ok: "done", error: "failed", stopped: "stopped" };
   // Each writer's section, by its label.
   var groups = Object.create(null);
+  // Every entry shown, by its sequence: a reconnect from before a run's end
+  // sends again what this page already has.
+  var seen = Object.create(null);
+  // The version the reader last chose: a response for any other is stale.
+  var choice = null;
 
   function setStatus(state, text) {
     statusEl.dataset.state = state;
@@ -565,6 +570,8 @@ const SCRIPT = `
   }
 
   function render(entry) {
+    if (seen[entry.sequence]) return;
+    seen[entry.sequence] = true;
     noteEl.hidden = true;
     if (entry.at > lastAt) lastAt = entry.at;
     var detail = entry.detail;
@@ -623,6 +630,8 @@ const SCRIPT = `
   // --- a document -------------------------------------------------------------
 
   function showVersion(info, version) {
+    choice = version;
+    noteEl.hidden = true;
     if (version === info.approved) setStatus("approved", "approved");
     else if (version === info.live) setStatus("live", "latest");
     else setStatus("pending", "earlier version");
@@ -638,9 +647,10 @@ const SCRIPT = `
       return;
     }
     fetch(raw, { cache: "no-store" }).then(function (response) {
+      if (choice !== version) return;
       if (response.status === 404) return gone();
       return response.text().then(function (text) {
-        docEl.replaceChildren(markdown(text, 1));
+        if (choice === version) docEl.replaceChildren(markdown(text, 1));
       });
     });
   }
@@ -672,8 +682,7 @@ const SCRIPT = `
             option.value = v.version;
             versionsEl.append(option);
           });
-          versionsEl.value = known ? asked : info.live;
-          versionsEl.hidden = count < 2;
+          versionsEl.hidden = count < 2 && (known || asked === null);
           versionsEl.addEventListener("change", function () {
             window.history.replaceState(
               null,
@@ -682,6 +691,18 @@ const SCRIPT = `
             );
             showVersion(info, versionsEl.value);
           });
+          // A link that names a version this artifact does not have opens
+          // none, as its raw and markdown routes do: the live one in its place
+          // would be a different document under the same link.
+          if (asked !== null && !known) {
+            versionsEl.selectedIndex = -1;
+            setStatus("gone", "not found");
+            noteEl.hidden = false;
+            noteEl.textContent =
+              "This artifact has no such version. Choose one above.";
+            return;
+          }
+          versionsEl.value = known ? asked : info.live;
           showVersion(info, versionsEl.value);
         });
       },

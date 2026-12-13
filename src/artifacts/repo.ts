@@ -187,13 +187,38 @@ export async function createRepo(
   }
 }
 
+/** The most commits one `log` call returns: the binding's cap. */
+const LOG_PAGE = 1000;
+
+/**
+ * Every commit on `main`, newest first, read in pages from the tip as the
+ * first read found it, so an edit landing meanwhile does not shift a page.
+ */
+export async function historyOf(
+  handle: ArtifactsRepoHandle,
+  page = LOG_PAGE
+): Promise<ArtifactsCommit[]> {
+  const tip = latest(await handle.log({ ref: "main", limit: 1 }));
+  if (!tip) return [];
+  const commits: ArtifactsCommit[] = [];
+  for (;;) {
+    const read = await handle.log({
+      ref: tip,
+      limit: page,
+      offset: commits.length
+    });
+    commits.push(...read);
+    if (read.length < page) return commits;
+  }
+}
+
 /** Every version on `main`, newest first, or `null` for no repository. */
 export async function versionsOf(
   binding: ArtifactsBinding,
   repo: string
 ): Promise<ArtifactVersion[] | null> {
   return withRepo(binding, repo, async (handle) =>
-    (await handle.log({ ref: "main", limit: 1000 })).map(toVersion)
+    (await historyOf(handle)).map(toVersion)
   );
 }
 
@@ -210,9 +235,7 @@ export async function describeRepo(
   versions: ArtifactVersion[];
   approved: string | null;
 } | null> {
-  const log = await withRepo(binding, repo, (handle) =>
-    handle.log({ ref: "main", limit: 1000 })
-  );
+  const log = await withRepo(binding, repo, (handle) => historyOf(handle));
   if (!log?.length) return null;
   return {
     title: log[0]!.message.trim(),
@@ -315,9 +338,10 @@ export async function commitEdit(
 }
 
 /**
- * Move `approved` onto `version`. A version that is no longer a tip is fetched
- * first, with the history before it, so the branch can be walked from it.
- * `false` for no repository.
+ * Move `approved` onto `version`. The live version is a tip the remote
+ * advertises, so its push sends no objects and needs none here. One that is
+ * no longer a tip is fetched first, with the history before it, so the push
+ * can walk from it. `false` for no repository.
  */
 export async function approveVersion(
   binding: ArtifactsBinding,
@@ -326,18 +350,23 @@ export async function approveVersion(
 ): Promise<boolean> {
   const done = await withRepo(binding, repo, async (handle) => {
     const { remote: url } = await handle.info();
+    const tip = latest(await handle.log({ ref: "main", limit: 1 }));
     await withWriteToken(handle, async (token) => {
       const fs = memoryFs();
-      await git.clone({
-        fs,
-        http,
-        dir: DIR,
-        url,
-        ref: "main",
-        singleBranch: true,
-        noCheckout: true,
-        onAuth: auth(token)
-      });
+      if (version === tip) {
+        await git.init({ fs, dir: DIR });
+      } else {
+        await git.clone({
+          fs,
+          http,
+          dir: DIR,
+          url,
+          ref: "main",
+          singleBranch: true,
+          noCheckout: true,
+          onAuth: auth(token)
+        });
+      }
       await git.writeRef({
         fs,
         dir: DIR,

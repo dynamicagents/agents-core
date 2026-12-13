@@ -286,7 +286,7 @@ export abstract class StepAgent<
     const before = Date.now() - TASK_RETENTION_MS;
     this.ledger.sweep(before);
     this.memoryStore.sweep(before);
-    await this.artifactStore.sweep(Date.now());
+    await this.artifactStore.sweep(Date.now(), before);
   }
 
   // --- what every session shares -------------------------------------------------
@@ -616,7 +616,7 @@ export abstract class StepAgent<
    * operation of their own, which steers the run in the job's context.
    * Submitted before the request is closed and under a fixed id, so a relay run
    * again finds the request closed, or submits the same operation, and nothing
-   * twice. An answer to a request that expired meanwhile changes nothing.
+   * twice. An answer to a request answered or expired meanwhile changes nothing.
    *
    * `words` is the person's answer as the gate sent it, and is the input: see
    * {@link answerTurnText}. `answers` is what an approval records.
@@ -628,7 +628,7 @@ export abstract class StepAgent<
     words: string
   ): Promise<void> {
     const found = this.ledger.request(stepJobId, requestId);
-    if (!found || found.state === "expired") return;
+    if (!found || found.state !== "pending") return;
     const { request } = found;
     const notes: string[] = [];
     if (this.ledger.openRequests(stepJobId).some((id) => id !== requestId)) {
@@ -641,14 +641,18 @@ export abstract class StepAgent<
         : undefined;
       if (!given) continue;
       // Marked before the input is submitted, so a throw here leaves the
-      // answer to be relayed again, and a relay marks the same version again.
+      // answer to be relayed again, and a relay reads what this mark did.
       // Ownership is checked again rather than taken from the parked question:
       // the artifact may have expired since it was asked about.
       const asked = askedVersion(question.artifact.id);
       const approved = given.optionIds?.[0] === HITL_APPROVE_OPTION_ID;
       const marked =
         approved && asked !== null
-          ? await this.artifactStore.approve(asked.artifact, asked.version)
+          ? await this.artifactStore.approveOnce(
+              `${stepJobId}:${requestId}:${question.id}`,
+              asked.artifact,
+              asked.version
+            )
           : false;
       notes.push(approvalNote(question, given, asked?.version ?? null, marked));
     }

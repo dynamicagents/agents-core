@@ -1230,6 +1230,10 @@ export abstract class ThinkSessionAgent<
    * note sends the link to the thread, once; with no origin to build one from,
    * a note without a card goes to the thread itself.
    *
+   * A note's key is its writer's, so it is scoped to the work that wrote it:
+   * the finish replay files the same key again and records nothing twice,
+   * while another child's note under the same key is a note of its own.
+   *
    * The SDK calls `onProgress` without awaiting the call before it, so a child
    * that files two notes back to back has them interleave at every await here,
    * and a tool's result could be numbered before its call. Chained per run, in
@@ -1245,8 +1249,9 @@ export abstract class ThinkSessionAgent<
     const work = this.runs.work(workId);
     if (!work) return;
     const runId = work.runId;
+    const scoped = { ...note, key: `${workId}:${note.key}` };
     const write = (this.#noting.get(runId) ?? Promise.resolve()).then(() =>
-      this.#writeNote(runId, source, note)
+      this.#writeNote(runId, source, scoped)
     );
     // The next note waits for this one, not on its outcome: a failure is this
     // note's, and is thrown to whoever filed it.

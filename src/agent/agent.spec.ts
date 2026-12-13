@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { TaskState } from "@a2a-js/sdk";
@@ -864,6 +864,77 @@ describe("asking the caller to approve an artifact", () => {
   });
 
   /**
+   * A workflow relays an answer again after a cut it cannot see past. Once
+   * the request is answered, the relay changes nothing, so a later approval
+   * keeps the mark.
+   */
+  it("keeps a later approval when an earlier answer is relayed again", async () => {
+    const { harness, stub } = harnessFor("approve-relay");
+    using _ = harness.interceptGate();
+    const { artifact, version, ask } = await plan(stub);
+    const approve: Record<string, HitlAnswer> = {
+      q1: { optionIds: ["approve"] }
+    };
+
+    const first = await harness.send(`approve-artifact:${ask}`);
+    const [parked] = await asked(harness, first.id);
+    await harness.answer(first.id, questionOf(parked).requestId, approve);
+    await harness.waitForTerminal(first.id);
+
+    const edited = await stub().artifactEdit("spec", {
+      artifact,
+      base_version: version,
+      edits: [{ old_text: "the plan", new_text: "a later plan" }]
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+    const second = await harness.send(
+      `approve-artifact:${artifact}@${edited.version}`
+    );
+    const [again] = await asked(harness, second.id);
+    await harness.answer(second.id, questionOf(again).requestId, approve);
+    await harness.waitForTerminal(second.id);
+    expect(await approvedOf(stub, artifact)).toBe(edited.version);
+
+    await stub().answerStepJob(
+      `${first.id}:main`,
+      questionOf(parked).requestId,
+      approve,
+      "Approved"
+    );
+    expect(await approvedOf(stub, artifact)).toBe(edited.version);
+  });
+
+  /**
+   * An answer marked, whose input then failed to go in, is relayed while the
+   * request is still open: the relay reads the mark it made rather than
+   * making it again over an approval that landed in between.
+   */
+  it("marks an answer once, however often it is relayed", async () => {
+    const { agent, stub } = harnessFor("approve-once");
+    const { artifact, version } = await plan(stub);
+    const edited = await stub().artifactEdit("spec", {
+      artifact,
+      base_version: version,
+      edits: [{ old_text: "the plan", new_text: "a later plan" }]
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+
+    await runInDurableObject(agent, async (instance: TestAgent) => {
+      const store = instance.artifactStore;
+      expect(await store.approveOnce("job:r1:q1", artifact, version)).toBe(
+        true
+      );
+      expect(
+        await store.approveOnce("job:r2:q1", artifact, edited.version)
+      ).toBe(true);
+      expect(await store.approveOnce("job:r1:q1", artifact, version)).toBe(
+        true
+      );
+    });
+    expect(await approvedOf(stub, artifact)).toBe(edited.version);
+  });
+
+  /**
    * The model asks the way its history shows asking. An answered question
    * left there as prose (no tool, no artifact) is an example of asking in
    * prose, and a model shown enough of them stops calling the tool.
@@ -1355,6 +1426,46 @@ describe("a run's transcript", () => {
     expect(
       (await transcriptOf(two!)).entries.map((entry) => entry.text)
     ).toEqual(["working on sleep:2", "child_sleep", "child_sleep"]);
+  });
+
+  /**
+   * A reader that loses the stream reconnects from the last id it was given.
+   * Whichever that was, the reconnect still learns how the run ended.
+   */
+  it("settles a reader that reconnects from any id it was given", async () => {
+    const { harness } = harnessFor("pages-reconnect");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("delegate:sleep:3");
+    const link = await vi.waitFor(
+      () => {
+        const [found] = transcriptLinks(harness, accepted.id);
+        if (!found) throw new Error("no link yet");
+        return found;
+      },
+      { timeout: 30_000, interval: 50 }
+    );
+    // Read while the run is live, so ids go out before its end.
+    const live = await transcriptOf(link);
+    expect(live.settled).toBe("completed");
+    expect(live.ids.length).toBeGreaterThan(0);
+    for (const id of live.ids) {
+      expect((await transcriptOf(link, id)).settled).toBe("completed");
+    }
+  });
+
+  /** A writer's note key is its own: another's under the same key is another note. */
+  it("keeps the notes of two writers that share a key", async () => {
+    const { harness } = harnessFor("pages-shared-key");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("bgdelegate2:note-at|note-at");
+    await harness.waitForTerminal(accepted.id);
+    const [link] = transcriptLinks(harness, accepted.id);
+    const read = await transcriptOf(link!);
+    expect(
+      read.entries.filter((entry) => entry.text === "an earlier note")
+    ).toHaveLength(2);
   });
 
   it("resumes a reader from the last entry it had", async () => {

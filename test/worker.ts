@@ -1046,7 +1046,7 @@ export class TestAgent extends StepAgent<TestEnv> {
 
   /** Sweep the artifacts as `retainJobs` would at `now`. */
   async debugSweepArtifacts(now: number): Promise<void> {
-    await this.artifactStore.sweep(now);
+    await this.artifactStore.sweep(now, now);
   }
 
   /** The version each snapshot read was told it already held, in order. */

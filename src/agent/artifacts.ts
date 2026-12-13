@@ -96,6 +96,11 @@ export class IdentityArtifacts {
       created_by TEXT NOT NULL,
       expires_at INTEGER NOT NULL
     )`;
+    this.sql`CREATE TABLE IF NOT EXISTS da_artifact_approvals (
+      answer TEXT PRIMARY KEY,
+      marked INTEGER NOT NULL,
+      at INTEGER NOT NULL
+    )`;
     this.#ensured = true;
   }
 
@@ -265,20 +270,37 @@ export class IdentityArtifacts {
   }
 
   /**
-   * Mark `version` approved, by moving the approved branch onto it. `false`
-   * for an artifact this identity no longer holds.
+   * Mark `version` approved for the answer `answer` names, by moving the
+   * approved branch onto it, once: an answer relayed again reads what its
+   * first relay did, rather than moving the mark back over a later approval.
+   * `false` for an artifact this identity no longer holds.
    */
-  async approve(repo: string, version: string): Promise<boolean> {
-    if (!this.#own(repo)) return false;
-    return approveVersion(this.deps.binding(), repo, version);
+  async approveOnce(
+    answer: string,
+    repo: string,
+    version: string
+  ): Promise<boolean> {
+    this.#ensure();
+    const held = this.sql<{ marked: number }>`
+      SELECT marked FROM da_artifact_approvals WHERE answer = ${answer}`[0];
+    if (held) return held.marked === 1;
+    const marked =
+      this.#own(repo) !== null &&
+      (await approveVersion(this.deps.binding(), repo, version));
+    this.sql`INSERT OR IGNORE INTO da_artifact_approvals (answer, marked, at)
+      VALUES (${answer}, ${marked ? 1 : 0}, ${Date.now()})`;
+    return marked;
   }
 
   /**
-   * Delete every artifact past its expiry. A repository that does not delete
-   * keeps its row, so the next sweep tries again.
+   * Delete every artifact past its expiry, and the record of each approval
+   * answered before `answeredBefore`, which no relay reaches once its request
+   * is swept. A repository that does not delete keeps its row, so the next
+   * sweep tries again.
    */
-  async sweep(now: number): Promise<void> {
+  async sweep(now: number, answeredBefore: number): Promise<void> {
     this.#ensure();
+    this.sql`DELETE FROM da_artifact_approvals WHERE at < ${answeredBefore}`;
     const due = this.sql<{ repo: string }>`
       SELECT repo FROM da_artifacts WHERE expires_at <= ${now}`;
     for (const { repo } of due) {

@@ -8,6 +8,7 @@ import {
   commitEdit,
   createRepo,
   deleteRepo,
+  historyOf,
   readVersion,
   repositoryName,
   versionsOf
@@ -82,6 +83,35 @@ describe("an artifact's repository", () => {
     expect(await approvedVersion(binding, repo)).toBe(first);
     // Approving does not move what is live.
     expect((await versionsOf(binding, repo))?.[0]?.version).not.toBe(first);
+  });
+
+  it("marks the live version approved, then a later one over it", async () => {
+    const { repo, version: first } = await created();
+    expect(await approveVersion(binding, repo, first)).toBe(true);
+    expect(await approvedVersion(binding, repo)).toBe(first);
+
+    const second = await edit(repo, first, "two");
+    const live = second?.ok ? second.version : "";
+    expect(await approveVersion(binding, repo, live)).toBe(true);
+    expect(await approvedVersion(binding, repo)).toBe(live);
+  });
+
+  /** The binding returns at most a page of the log per call. */
+  it("lists every version, across pages of the log", async () => {
+    const { repo, version: first } = await created();
+    const second = await edit(repo, first, "two");
+    const third = await edit(repo, second?.ok ? second.version : "", "three");
+    expect(third?.ok).toBe(true);
+
+    const paged = await historyOf(await binding.get(repo), 2);
+    expect(paged.map((commit) => commit.hash)).toEqual([
+      third?.ok ? third.version : "",
+      second?.ok ? second.version : "",
+      first
+    ]);
+    expect((await versionsOf(binding, repo))?.map((v) => v.version)).toEqual(
+      paged.map((commit) => commit.hash)
+    );
   });
 
   it("reads nothing for a file or a repository that is not there", async () => {
