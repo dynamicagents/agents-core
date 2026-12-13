@@ -23,10 +23,12 @@ import type { ArtifactsEnv } from "../env.js";
 import { assertArtifactsBound, type ArtifactsBinding } from "./binding.js";
 import { ARTIFACT_EVENTS, resumeFrom, sseFrame } from "./events.js";
 import { verifyLink, type LinkClaims } from "./link.js";
-import { parseArtifactPath, type ArtifactRoute } from "./path.js";
+import { artifactPath, parseArtifactPath, type ArtifactRoute } from "./path.js";
 import { ARTIFACT_FILES, describeRepo, readVersion } from "./repo.js";
 import {
   documentMarkdown,
+  documentSummary,
+  isLinkPreview,
   markdownResponse,
   notFoundResponse,
   transcriptMarkdown,
@@ -69,20 +71,29 @@ interface TranscriptSource {
 }
 
 type TranscriptClaims = Extract<LinkClaims, { kind: "transcript" }>;
-type DocumentClaims = Extract<LinkClaims, { kind: "artifact" }>;
+type DocumentClaims = Extract<LinkClaims, { kind: "document" }>;
+
+/** What a page says of a link that opens nothing. */
+const GONE_PAGE = {
+  title: "Not found",
+  description: "This link opens nothing. It may have expired, or been mistyped."
+};
 
 /**
- * Serve `/a/<token>` and the routes under it, or `null` for anything else,
- * including a path under the prefix carrying something that is not a token.
+ * Serve `/a/<kind>/<token>` and the routes under it, or `null` for anything
+ * else, including a path under the prefix carrying something that is not a
+ * token. A path that names another kind than its token's, or none, is
+ * redirected to the one its token names.
  *
  * `null`, not a 404: a path this does not claim belongs to whatever the Worker
  * would have done with it, and answering for it would make mounting this an
  * act with consequences elsewhere.
  *
- * **One link, two representations.** `/a/<token>` answers the viewer page to a
- * client that asked for HTML and the text as markdown to one that did not, so
- * the same URL serves a person and an agent: see
- * {@link file://./text.ts wantsHtml}.
+ * **One link, two representations.** A link answers the viewer page to a
+ * client that asked for HTML, or that previews links, and the text as markdown
+ * to one that did not, so the same URL serves a person and an agent: see
+ * {@link file://./text.ts wantsHtml}. The page carries the link's own title
+ * and a line about it, for whatever shows a preview of the link.
  *
  * Throws {@link file://./binding.ts ArtifactsNotBoundError} without the
  * binding, for any request it would answer and before reading the token, so a
@@ -100,31 +111,92 @@ export async function handleArtifactRoute(
   const binding = assertArtifactsBound(env);
   const claims = await verifyLink(env.A2A_SIGNING_KEY, matched.token);
   if (claims === null) return notFoundResponse();
-
-  if (matched.route === "page" && wantsHtml(request.headers.get("accept"))) {
-    // The same bytes for every link: the page reads what it opens from the
-    // routes below, and says so when they answer 404.
-    return artifactViewerResponse();
-  }
-  if (claims.kind === "artifact") {
-    return documentRoute(
-      binding,
-      claims,
-      matched.route,
-      url.searchParams.get("version")
+  if (matched.kind !== claims.kind) {
+    return Response.redirect(
+      `${url.origin}${artifactPath(claims.kind, matched.token, matched.route)}${url.search}`,
+      301
     );
   }
+
+  const page =
+    matched.route === "page" &&
+    (wantsHtml(request.headers.get("accept")) ||
+      isLinkPreview(request.headers.get("user-agent")));
+  const asked = url.searchParams.get("version");
+  if (claims.kind === "document") {
+    return page
+      ? documentPage(binding, claims, asked)
+      : documentRoute(binding, claims, matched.route, asked);
+  }
   const ns = (env as unknown as Record<string, unknown>)[claims.agent.binding];
-  if (!ns) return notFoundResponse();
+  if (!ns)
+    return page ? artifactViewerResponse(GONE_PAGE, 404) : notFoundResponse();
   const identity = (await getAgentByName(
     ns as DurableObjectNamespace<Agent>,
     claims.agent.name
   )) as unknown as TranscriptSource;
+  if (page) return transcriptPage(identity, claims);
   if (matched.route === "events") {
     return transcriptStream(request, identity, claims);
   }
   if (matched.route === "page") return transcriptDocument(identity, claims);
   return notFoundResponse();
+}
+
+/**
+ * The viewer for a document, titled with it and summed up in a line: what it
+ * is, which version the link opens, and its approval. It reads the rest from
+ * the routes below.
+ */
+async function documentPage(
+  binding: ArtifactsBinding,
+  claims: DocumentClaims,
+  asked: string | null
+): Promise<Response> {
+  const repo = await describeRepo(binding, claims.repo);
+  if (repo === null) return artifactViewerResponse(GONE_PAGE, 404);
+  const version = asked ?? repo.versions[0]!.version;
+  const index = repo.versions.findIndex((v) => v.version === version);
+  if (index === -1) {
+    return artifactViewerResponse(
+      { title: repo.title, description: "This artifact has no such version." },
+      404
+    );
+  }
+  return artifactViewerResponse({
+    title: repo.title,
+    description: documentSummary({
+      format: claims.format,
+      version,
+      number: repo.versions.length - index,
+      count: repo.versions.length,
+      approval: repo.approvals[0] ?? null
+    })
+  });
+}
+
+/**
+ * The viewer for a transcript, summed up by how its run ended, as far as the
+ * first read of it says.
+ */
+async function transcriptPage(
+  identity: TranscriptSource,
+  claims: TranscriptClaims
+): Promise<Response> {
+  const first = await identity.transcript(
+    claims.session,
+    claims.runId,
+    claims.from
+  );
+  if (first.gone) return artifactViewerResponse(GONE_PAGE, 404);
+  return artifactViewerResponse({
+    title: "Run transcript",
+    description: first.ended
+      ? `The run ${transcriptStatus(first.ended)}.`
+      : first.more
+        ? "A run's notes, as it works."
+        : "The run is live."
+  });
 }
 
 /**
@@ -148,7 +220,8 @@ async function documentRoute(
         title: repo.title,
         format: claims.format,
         live,
-        approved: repo.approved,
+        approved: repo.approvals[0] ?? null,
+        approvals: repo.approvals,
         versions: repo.versions
       },
       { headers: UNCACHED_AND_UNINDEXED }
@@ -180,7 +253,7 @@ async function documentRoute(
       format: claims.format,
       version,
       live,
-      approved: repo.approved,
+      approval: repo.approvals[0] ?? null,
       text
     })
   );

@@ -1,11 +1,11 @@
 /**
  * A link's answer as markdown, for a reader that is not a browser.
  *
- * The page at `/a/<token>` is a script that fills itself from the routes
- * behind it ({@link file://./viewer.ts ARTIFACT_VIEWER_HTML}), served without
- * reading anything, so a client that runs no script gets markup carrying none
- * of the artifact: `curl`, a shell in a container, anything piping a link into
- * a file. The same URL answers it with the text instead. Nothing new is
+ * The page under a link is a script that fills itself from the routes behind
+ * it ({@link file://./viewer.ts artifactViewerHtml}), with no more than a title
+ * and a line about the link in its head, so a client that runs no script gets
+ * markup carrying none of the artifact: `curl`, a shell in a container,
+ * anything piping a link into a file. The same URL answers it with the text instead. Nothing new is
  * published: the routes under the link already serve all of it to whoever
  * holds the token.
  *
@@ -24,7 +24,7 @@
  * would cost every note its formatting.
  */
 
-import type { ArtifactFormat } from "./repo.js";
+import type { ArtifactApproval, ArtifactFormat } from "./repo.js";
 import type { ArtifactEntry } from "./events.js";
 
 /** What a client has to ask for to be served the viewer page. */
@@ -49,6 +49,48 @@ export function wantsHtml(accept: string | null): boolean {
   return accept
     .split(",")
     .some((range) => range.split(";")[0]!.trim().toLowerCase() === HTML);
+}
+
+/**
+ * Fetchers that show a preview of a link where it was posted, by user agent:
+ * they read the page's title and Open Graph tags, and what they send as
+ * `Accept` is undocumented, so {@link wantsHtml} cannot be relied on for them.
+ * Slack's is the one a gate posts links where.
+ */
+const LINK_PREVIEWERS = /\bSlackbot-LinkExpanding\b/;
+
+/** Whether this request is a link preview's, which is served the page. */
+export function isLinkPreview(userAgent: string | null): boolean {
+  return userAgent !== null && LINK_PREVIEWERS.test(userAgent);
+}
+
+/**
+ * A document in a line, for a preview of its link: its format, the version the
+ * link opens, and its approval: that version's, with who and when, or which
+ * version holds it, or none.
+ */
+export function documentSummary(input: {
+  format: ArtifactFormat;
+  version: string;
+  /** The version's place in the history, the first being 1. */
+  number: number;
+  count: number;
+  approval: ArtifactApproval | null;
+}): string {
+  const kind = input.format === "html" ? "HTML document" : "Markdown document";
+  const which = `version ${input.number} of ${input.count}`;
+  const approval = input.approval;
+  let state = "not approved";
+  if (approval?.version === input.version) {
+    const at = new Date(approval.at)
+      .toISOString()
+      .slice(0, 16)
+      .replace("T", " ");
+    state = `approved ${at} UTC${approval.by ? ` by ${approval.by}` : ""}`;
+  } else if (approval) {
+    state = "another version is approved";
+  }
+  return `${kind} · ${which} · ${state}`;
 }
 
 /**
@@ -163,15 +205,15 @@ export interface DocumentContents {
   /** The version written out. */
   version: string;
   live: string;
-  /** The version a person approved, or `null`. */
-  approved: string | null;
+  /** The approval that holds, on whichever version it named, or `null`. */
+  approval: ArtifactApproval | null;
   text: string;
 }
 
 /**
  * A document's version written out: its title, which version this is, and
- * whether it is the live one or the approved one, as front matter, then the
- * text. A markdown document's text follows as written; an HTML one's in a
+ * whether it is the live one or the approved one, with the approval that holds
+ * wherever it is, as front matter, then the text. A markdown document's text follows as written; an HTML one's in a
  * fence longer than any run of backticks in it, so none of it closes the
  * fence.
  */
@@ -180,7 +222,16 @@ export function documentMarkdown(contents: DocumentContents): string {
     `title: ${yamlString(contents.title)}`,
     `version: ${yamlString(contents.version)}`,
     `live: ${contents.version === contents.live}`,
-    `approved: ${contents.version === contents.approved}`
+    `approved: ${contents.version === contents.approval?.version}`,
+    ...(contents.approval
+      ? [
+          `approved_version: ${yamlString(contents.approval.version)}`,
+          ...(contents.approval.by
+            ? [`approved_by: ${yamlString(contents.approval.by)}`]
+            : []),
+          `approved_at: ${yamlString(new Date(contents.approval.at).toISOString())}`
+        ]
+      : [])
   ];
   const head = ["---", ...fields, "---"].join("\n");
   if (contents.format === "markdown") {

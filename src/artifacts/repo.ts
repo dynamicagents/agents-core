@@ -9,17 +9,17 @@ import { memoryFs } from "./memory-fs.js";
 
 /**
  * One artifact's repository: a single file on `main`, each version a commit,
- * and an `approved` branch on the version a person approved. The binding reads
- * and cannot write, so a write is a push from isomorphic-git in memory, with a
- * write token minted for it and revoked after.
+ * and an `approvals` branch with a commit for each approval a person gave. The
+ * binding reads and cannot write, so a write is a push from isomorphic-git in
+ * memory, with a write token minted for it and revoked after.
  *
- * **A write holds only what it makes.** An edit writes its blob, tree and
- * commit on the base version without fetching it, and the push sends those
- * objects alone: isomorphic-git commits on a parent it does not hold, and stops
- * its walk at a tip the remote advertises. The push is guarded by the remote's
- * `main` still being the base, so two edits from one base cannot both land.
- * Only an approval of a version that is no longer a tip fetches first, since a
- * branch moved onto a commit is walked from that commit.
+ * **A write holds only what it makes.** It writes its objects on the branch's
+ * tip without fetching it, and the push sends those objects alone:
+ * isomorphic-git commits on a parent it does not hold, and stops its walk at a
+ * tip the remote advertises. The push is guarded by the remote branch still
+ * being on that tip, so two writes from one tip cannot both land. An approval
+ * names its version in its message rather than pointing at it, so nothing ever
+ * fetches.
  */
 
 /** What an artifact's one file is called, by its format. */
@@ -30,8 +30,30 @@ export const ARTIFACT_FILES = {
 
 export type ArtifactFormat = keyof typeof ARTIFACT_FILES;
 
-/** The branch a person's approval moves onto the version they approved. */
-export const APPROVED_BRANCH = "approved";
+/**
+ * The branch each approval is a commit on, newest first: the newest is the
+ * approval that holds, and the rest are its history.
+ */
+export const APPROVALS_BRANCH = "approvals";
+
+/** One approval, as its commit on {@link APPROVALS_BRANCH} records it. */
+export interface ArtifactApproval {
+  version: string;
+  /**
+   * Who approved it, as the gate that relayed the answer names them, or
+   * `null` for an answer that came without a name.
+   */
+  by: string | null;
+  /** When it was recorded, in epoch milliseconds. */
+  at: number;
+}
+
+/** The trailers an approval's commit message carries. */
+const TRAILERS = {
+  version: "Approved-Version",
+  by: "Approved-By",
+  answer: "Answer"
+} as const;
 
 /** One version, newest first where a list is returned. */
 export interface ArtifactVersion {
@@ -44,6 +66,9 @@ export interface ArtifactVersion {
 const WRITE_TOKEN_TTL_SECONDS = 60;
 
 const DIR = "/repo";
+
+/** git's id for no commit at all. */
+const NO_COMMIT = "0".repeat(40);
 
 const AUTHOR = { name: "agent", email: "agent@dynamicagents.invalid" };
 
@@ -104,6 +129,19 @@ async function commitFile(
     dir: DIR,
     tree: [{ mode: "100644", path: input.path, oid: blob, type: "blob" }]
   });
+  return commitOn(fs, "main", {
+    tree,
+    message: input.message,
+    parent: input.parent
+  });
+}
+
+/** Write a commit of `tree` on `parent`, and point `branch` at it. */
+async function commitOn(
+  fs: ReturnType<typeof memoryFs>,
+  branch: string,
+  input: { tree: string; message: string; parent: string[] }
+): Promise<string> {
   const signature = {
     ...AUTHOR,
     timestamp: Math.floor(Date.now() / 1000),
@@ -114,7 +152,7 @@ async function commitFile(
     dir: DIR,
     commit: {
       message: input.message,
-      tree,
+      tree: input.tree,
       parent: input.parent,
       author: signature,
       committer: signature
@@ -123,7 +161,7 @@ async function commitFile(
   await git.writeRef({
     fs,
     dir: DIR,
-    ref: "refs/heads/main",
+    ref: `refs/heads/${branch}`,
     value: commit,
     force: true
   });
@@ -191,14 +229,15 @@ export async function createRepo(
 const LOG_PAGE = 1000;
 
 /**
- * Every commit on `main`, newest first, read in pages from the tip as the
- * first read found it, so an edit landing meanwhile does not shift a page.
+ * Every commit on a branch, `main` unless named, newest first, read in pages
+ * from the tip as the first read found it, so a write landing meanwhile does
+ * not shift a page.
  */
 export async function historyOf(
   handle: ArtifactsRepoHandle,
-  page = LOG_PAGE
+  { ref = "main", page = LOG_PAGE }: { ref?: string; page?: number } = {}
 ): Promise<ArtifactsCommit[]> {
-  const tip = latest(await handle.log({ ref: "main", limit: 1 }));
+  const tip = latest(await handle.log({ ref, limit: 1 }));
   if (!tip) return [];
   const commits: ArtifactsCommit[] = [];
   for (;;) {
@@ -224,8 +263,8 @@ export async function versionsOf(
 
 /**
  * What a reader of the repository is shown about it: its title, the message
- * every version is committed under, its versions newest first, and the
- * approved one. `null` for no repository.
+ * every version is committed under, its versions and its approvals, each
+ * newest first. `null` for no repository.
  */
 export async function describeRepo(
   binding: ArtifactsBinding,
@@ -233,14 +272,17 @@ export async function describeRepo(
 ): Promise<{
   title: string;
   versions: ArtifactVersion[];
-  approved: string | null;
+  approvals: ArtifactApproval[];
 } | null> {
-  const log = await withRepo(binding, repo, (handle) => historyOf(handle));
-  if (!log?.length) return null;
+  const read = await withRepo(binding, repo, async (handle) => ({
+    log: await historyOf(handle),
+    approvals: await approvalsOf(handle)
+  }));
+  if (!read?.log.length) return null;
   return {
-    title: log[0]!.message.trim(),
-    versions: log.map(toVersion),
-    approved: await approvedVersion(binding, repo)
+    title: read.log[0]!.message.trim(),
+    versions: read.log.map(toVersion),
+    approvals: read.approvals
   };
 }
 
@@ -255,17 +297,32 @@ export async function liveVersion(
 }
 
 /**
- * The approved version, or `null` when nothing was approved. The binding
- * answers a ref it cannot resolve with an empty log, so what it throws is a
- * fault, and is thrown on.
+ * Every approval, newest first. The binding answers a branch that does not
+ * exist yet with an empty log, so what it throws is a fault, and is thrown on.
  */
-export async function approvedVersion(
+async function approvalsOf(
+  handle: ArtifactsRepoHandle
+): Promise<ArtifactApproval[]> {
+  return (await historyOf(handle, { ref: APPROVALS_BRANCH })).flatMap(
+    (commit) => {
+      const approval = readApproval(commit);
+      return approval
+        ? [{ version: approval.version, by: approval.by, at: approval.at }]
+        : [];
+    }
+  );
+}
+
+/** The approval that holds, or `null` when none was given or no repository. */
+export async function currentApproval(
   binding: ArtifactsBinding,
   repo: string
-): Promise<string | null> {
+): Promise<ArtifactApproval | null> {
   return (
-    (await withRepo(binding, repo, async (handle) =>
-      latest(await handle.log({ ref: APPROVED_BRANCH, limit: 1 }))
+    (await withRepo(
+      binding,
+      repo,
+      async (handle) => (await approvalsOf(handle))[0] ?? null
     )) ?? null
   );
 }
@@ -335,68 +392,101 @@ export async function commitEdit(
 }
 
 /**
- * Move `approved` onto `version`. The live version is a tip the remote
- * advertises, so its push sends no objects and needs none here. One that is
- * no longer a tip is fetched first, with the history before it, so the push
- * can walk from it; so is the live one when an edit lands before its push.
+ * Record that `by` approved `version`, as `answer`, by a commit on
+ * {@link APPROVALS_BRANCH}: an empty tree, and a message naming all three.
+ * An answer the branch's newest commit already records is not recorded
+ * again, so a call that stopped after its push landed is safe to repeat.
  * `false` for no repository.
  */
-export async function approveVersion(
+export async function recordApproval(
   binding: ArtifactsBinding,
   repo: string,
-  version: string
+  input: { version: string; by: string | null; answer: string }
 ): Promise<boolean> {
   const done = await withRepo(binding, repo, async (handle) => {
     const { remote: url } = await handle.info();
-    const tip = latest(await handle.log({ ref: "main", limit: 1 }));
-    await withWriteToken(handle, async (token) => {
-      const mark = async (fs: ReturnType<typeof memoryFs>) => {
-        await git.writeRef({
-          fs,
-          dir: DIR,
-          ref: `refs/heads/${APPROVED_BRANCH}`,
-          value: version,
-          force: true
-        });
-        await git.push({
-          fs,
-          http,
-          dir: DIR,
-          url,
-          ref: APPROVED_BRANCH,
-          force: true,
-          onAuth: auth(token)
-        });
-      };
-      if (version === tip) {
-        const fs = memoryFs();
-        await git.init({ fs, dir: DIR });
-        try {
-          return await mark(fs);
-        } catch (err) {
-          // An edit moved `main` since it was read: the remote no longer
-          // advertises this version, so the walk needs it here.
-          if ((err as { code?: unknown } | null)?.code !== "NotFoundError") {
-            throw err;
-          }
-        }
+    for (;;) {
+      const newest = (await handle.log({ ref: APPROVALS_BRANCH, limit: 1 }))[0];
+      if (newest && readApproval(newest)?.answer === oneLine(input.answer)) {
+        return true;
       }
-      const fs = memoryFs();
-      await git.clone({
-        fs,
-        http,
-        dir: DIR,
-        url,
-        ref: "main",
-        singleBranch: true,
-        noCheckout: true,
-        onAuth: auth(token)
+      const tip = newest?.hash;
+      const fs = await scratch();
+      const tree = await git.writeTree({ fs, dir: DIR, tree: [] });
+      await commitOn(fs, APPROVALS_BRANCH, {
+        tree,
+        message: approvalMessage(input),
+        parent: tip ? [tip] : []
       });
-      await mark(fs);
-    });
-    return true;
+      const refused = await withWriteToken(handle, (token) =>
+        git
+          .push({
+            fs,
+            http,
+            dir: DIR,
+            url,
+            ref: APPROVALS_BRANCH,
+            onAuth: auth(token),
+            // isomorphic-git names a branch the remote lacks by the zero id.
+            onPrePush: ({ remoteRef }) => remoteRef?.oid === (tip ?? NO_COMMIT)
+          })
+          .then(
+            () => null,
+            (err: unknown) => {
+              if (isStalePush(err)) return err;
+              throw err;
+            }
+          )
+      );
+      if (!refused) return true;
+      // Refused with the branch still on its tip: not a race, so a fault.
+      const moved = latest(
+        await handle.log({ ref: APPROVALS_BRANCH, limit: 1 })
+      );
+      if (moved === (tip ?? null)) throw refused;
+    }
   });
   return done ?? false;
+}
+
+function approvalMessage(input: {
+  version: string;
+  by: string | null;
+  answer: string;
+}): string {
+  return [
+    `Approve ${input.version}`,
+    "",
+    `${TRAILERS.version}: ${input.version}`,
+    ...(input.by ? [`${TRAILERS.by}: ${oneLine(input.by)}`] : []),
+    `${TRAILERS.answer}: ${oneLine(input.answer)}`,
+    ""
+  ].join("\n");
+}
+
+/**
+ * A value as a trailer holds it. A trailer is one line: a name the gate sent
+ * with a line break in it would otherwise end the trailer and start another.
+ */
+function oneLine(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+/** An approval's commit read back, or `null` for one that records none. */
+function readApproval(
+  commit: ArtifactsCommit
+): (ArtifactApproval & { answer: string | null }) | null {
+  const trailer = (name: string) =>
+    new RegExp(`^${name}: (.+)$`, "m").exec(commit.message)?.[1]?.trim() ??
+    null;
+  const version = trailer(TRAILERS.version);
+  if (!version) return null;
+  return {
+    version,
+    by: trailer(TRAILERS.by),
+    at: commit.committedAt * 1000,
+    answer: trailer(TRAILERS.answer)
+  };
 }
 
 /** Delete a repository; `true` when it is gone, whether or not it was there. */

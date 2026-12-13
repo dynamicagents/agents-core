@@ -3,14 +3,15 @@ import { signLink, verifyLink } from "../artifacts/link.js";
 import { artifactViewerUrl } from "../artifacts/path.js";
 import {
   ARTIFACT_FILES,
-  approveVersion,
-  approvedVersion,
   commitEdit,
   createRepo,
+  currentApproval,
   deleteRepo,
   readVersion,
+  recordApproval,
   repositoryName,
   versionsOf,
+  type ArtifactApproval,
   type ArtifactFormat,
   type ArtifactVersion
 } from "../artifacts/repo.js";
@@ -53,7 +54,8 @@ export interface ArtifactRead {
   format: ArtifactFormat;
   version: string;
   live: string;
-  approved: string | null;
+  /** The approval that holds, on whichever version it named. */
+  approved: ArtifactApproval | null;
   versions: ArtifactVersion[];
   text: string;
 }
@@ -147,7 +149,7 @@ export class IdentityArtifacts {
     const repo = repositoryName();
     const link = await signLink(
       this.deps.signingKey(),
-      { kind: "artifact", repo, format },
+      { kind: "document", repo, format },
       expiresAt
     );
     // The row first: a create that fails after the repository exists leaves a
@@ -172,7 +174,7 @@ export class IdentityArtifacts {
       ok: true,
       artifact: repo,
       version,
-      ...(origin ? { link: artifactViewerUrl(origin, link) } : {}),
+      ...(origin ? { link: artifactViewerUrl(origin, "document", link) } : {}),
       expiresAt
     };
   }
@@ -205,7 +207,7 @@ export class IdentityArtifacts {
       format,
       version,
       live,
-      approved: await approvedVersion(binding, row.repo),
+      approved: await currentApproval(binding, row.repo),
       versions,
       text
     };
@@ -279,7 +281,7 @@ export class IdentityArtifacts {
       const link = await signLink(
         key,
         {
-          kind: "artifact",
+          kind: "document",
           repo: row.repo,
           format: row.format as ArtifactFormat
         },
@@ -291,9 +293,10 @@ export class IdentityArtifacts {
   }
 
   /**
-   * Mark `version` approved for the answer `answer` names, by moving the
-   * approved branch onto it, once: an answer relayed again reads what its
-   * first relay did, rather than moving the mark back over a later approval.
+   * Record that `by` approved `version` with the answer `answer` names, as a
+   * commit on the artifact's approvals branch, once: an answer relayed again
+   * reads what its first relay did, rather than moving the mark back over a
+   * later approval.
    * The answer is recorded before its push, so a relay whose first stopped
    * between the two pushes again only while no later answer of the artifact
    * has been relayed. `false` when its version does not hold the mark: an
@@ -302,7 +305,8 @@ export class IdentityArtifacts {
   async approveOnce(
     answer: string,
     repo: string,
-    version: string
+    version: string,
+    by: string | null
   ): Promise<boolean> {
     this.#ensure();
     const held = this.sql<{ order: number; marked: number | null }>`
@@ -323,7 +327,11 @@ export class IdentityArtifacts {
     }
     const marked =
       this.#own(repo) !== null &&
-      (await approveVersion(this.deps.binding(), repo, version));
+      (await recordApproval(this.deps.binding(), repo, {
+        version,
+        by,
+        answer
+      }));
     this.sql`UPDATE da_artifact_approvals SET marked = ${marked ? 1 : 0}
       WHERE answer = ${answer} AND marked IS NULL`;
     return marked;

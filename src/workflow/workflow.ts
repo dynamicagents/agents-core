@@ -73,7 +73,8 @@ export interface StepAgentStub {
     stepJobId: string,
     requestId: string,
     answers: StepAnswer["answers"],
-    words: string
+    words: string,
+    answeredBy?: string
   ): Promise<void>;
   joinStepJob(
     stepJobId: string,
@@ -438,7 +439,8 @@ export abstract class TaskWorkflow<
                 stepJobId,
                 input.requestId,
                 input.answers,
-                input.words
+                input.words,
+                input.answeredBy
               );
             } else if (input.kind === "join") {
               await agent.joinStepJob(stepJobId, {

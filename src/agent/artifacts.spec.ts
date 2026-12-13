@@ -216,7 +216,7 @@ describe("an identity's artifacts", () => {
       expect(await instance.artifactStore.mayAsk(artifact, version)).toBe(true);
       const link = instance.artifactStore.linkToken(artifact)!;
       expect(await verifyLink(testEnv.A2A_SIGNING_KEY, link)).toMatchObject({
-        kind: "artifact",
+        kind: "document",
         repo: artifact
       });
     });

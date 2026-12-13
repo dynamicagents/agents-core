@@ -15,11 +15,24 @@ export const ARTIFACT_PATH_PREFIX = "/a/";
  */
 const TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
+/** What a link opens, as its path names it: its token's `kind`. */
+export const ARTIFACT_KINDS = ["document", "transcript"] as const;
+
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
 /** The routes under a link, beside the page itself. */
 const SUBROUTES = ["events", "raw", "versions"] as const;
 
+/** What may stand where the kind does, before the token says which it is. */
+const WORD = /^[a-z][a-z-]*$/;
+
 /** A matched artifact URL. */
 export interface ArtifactRoute {
+  /**
+   * The kind the path names, or `null` for a path that names none. The route
+   * sends any other than its token's on to the link the token names.
+   */
+  kind: string | null;
   token: string;
   /**
    * `page` is the viewer, or the markdown for a reader that is not a browser;
@@ -30,22 +43,41 @@ export interface ArtifactRoute {
 }
 
 /**
- * Match `/a/<token>` and the routes under it, or `null` for anything else,
- * including a path whose token is not shaped as one.
+ * Match `/a/<kind>/<token>` and the routes under it, or `null` for anything
+ * else, including a path whose token is not shaped as one. A path with no
+ * kind, or a word that is not its token's, still matches, so the route can
+ * send it on rather than answer 404 for a link that opens something.
  */
 export function parseArtifactPath(pathname: string): ArtifactRoute | null {
   if (!pathname.startsWith(ARTIFACT_PATH_PREFIX)) return null;
-  const rest = pathname.slice(ARTIFACT_PATH_PREFIX.length);
-  const slash = rest.indexOf("/");
-  const token = slash === -1 ? rest : rest.slice(0, slash);
-  const tail = slash === -1 ? "" : rest.slice(slash);
-  if (!TOKEN.test(token)) return null;
-  if (tail === "" || tail === "/") return { token, route: "page" };
-  const sub = SUBROUTES.find((r) => tail === `/${r}`);
-  return sub ? { token, route: sub } : null;
+  const parts = pathname.slice(ARTIFACT_PATH_PREFIX.length).split("/");
+  if (parts.length > 1 && parts.at(-1) === "") parts.pop();
+  const at = TOKEN.test(parts[0]!) ? 0 : TOKEN.test(parts[1] ?? "") ? 1 : -1;
+  if (at === -1) return null;
+  const kind = at === 1 ? parts[0]! : null;
+  if (kind !== null && !WORD.test(kind)) return null;
+  const token = parts[at]!;
+  const tail = parts.slice(at + 1);
+  if (tail.length === 0) return { kind, token, route: "page" };
+  const sub = SUBROUTES.find((r) => tail.length === 1 && tail[0] === r);
+  return sub ? { kind, token, route: sub } : null;
+}
+
+/** The path of a link, or of a route under it, for a token of `kind`. */
+export function artifactPath(
+  kind: ArtifactKind,
+  token: string,
+  route: ArtifactRoute["route"] = "page"
+): string {
+  const path = `${ARTIFACT_PATH_PREFIX}${kind}/${token}`;
+  return route === "page" ? path : `${path}/${route}`;
 }
 
 /** The shareable link for one artifact, on the origin serving its route. */
-export function artifactViewerUrl(origin: string, token: string): string {
-  return `${origin}${ARTIFACT_PATH_PREFIX}${token}`;
+export function artifactViewerUrl(
+  origin: string,
+  kind: ArtifactKind,
+  token: string
+): string {
+  return `${origin}${artifactPath(kind, token)}`;
 }

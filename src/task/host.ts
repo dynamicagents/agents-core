@@ -293,7 +293,8 @@ export abstract class TaskHost<
         kind: "answer",
         requestId: reply.requestId,
         answers,
-        words: reply.words
+        words: reply.words,
+        answeredBy: reply.answer.answeredBy
       };
     }
     const owed = this.ctx.storage.transactionSync(() => {
