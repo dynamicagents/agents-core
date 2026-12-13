@@ -155,6 +155,26 @@ describe("the Definition", () => {
     expect(await agent.definitionRead()).toEqual(before);
   });
 
+  it("takes a binary file a harness can decode, and refuses one it could not", async () => {
+    const agent = await identity();
+    const binary = (content: string): DefinitionSkill => ({
+      ...skill("gamma"),
+      files: [
+        ...skill("gamma").files,
+        { path: "assets/logo.png", content, encoding: "base64" }
+      ]
+    });
+    for (const content of ["not base64!", "abcde"]) {
+      expect(await agent.definitionAddSkill(binary(content), "spec")).toEqual({
+        ok: false,
+        reason: '"assets/logo.png" is not base64'
+      });
+    }
+    expect(
+      await agent.definitionAddSkill(binary(btoa("\x89PNG")), "spec")
+    ).toEqual({ ok: true });
+  });
+
   it("refuses a server URL carrying a credential, without repeating it", async () => {
     const agent = await identity();
     const outcome = await agent.definitionAddMcp(
