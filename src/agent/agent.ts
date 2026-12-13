@@ -996,7 +996,7 @@ export abstract class StepAgent<
       case "note": {
         const op = this.ledger.currentOp(contextId, event.runId);
         if (!op) break;
-        const start = this.ledger.claimLink(event.runId);
+        const start = this.ledger.claimLink(contextId, event.runId, event.seq);
         if (start) {
           effects.push(() =>
             this.#linkTranscript(op.stepJobId, contextId, event.runId, start)

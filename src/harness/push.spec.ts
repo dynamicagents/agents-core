@@ -34,7 +34,7 @@ const agent = (): HarnessAddress => ({
   name: `push:${crypto.randomUUID()}`
 });
 
-/** A run reporting to `reportTo`, with one note per key. */
+/** A run started for `reportTo`, with one note per key. */
 function noted(runs: SessionRuns, reportTo: HarnessAddress, ...keys: string[]) {
   const operationId = crypto.randomUUID();
   const runId = runs.accept({
@@ -43,6 +43,7 @@ function noted(runs: SessionRuns, reportTo: HarnessAddress, ...keys: string[]) {
     metadata: { taskId: operationId },
     reportTo
   })!;
+  runs.takeTurn(runId);
   for (const key of keys) note(runs, runId, key);
   return runId;
 }
@@ -86,7 +87,6 @@ describe("a session's events", () => {
     const b = agent();
     await withRuns(async (runs) => {
       const runA = noted(runs, a, "a1", "a2");
-      runs.takeTurn(runA);
       expect(runs.endTurn(runA, 1, "done")).toBe("done");
       noted(runs, b, "b1");
       await pushSessionEvents({ runs, env: testEnv, session: "s" });
@@ -104,7 +104,7 @@ describe("a session's events", () => {
       await expect(
         pushSessionEvents({ runs, env: testEnv, session: "s" })
       ).rejects.toThrow(/no binding NOT_BOUND/);
-      expect(runs.unsent(100)).toHaveLength(1);
+      expect(runs.unsent(100)).toHaveLength(2);
 
       const { jobs, pushed } = recordedJobs();
       const outbox = new SessionEventOutbox({
@@ -132,11 +132,11 @@ describe("a session's events", () => {
       const queued = pushed.length;
       await outbox.run(due(SESSION_PUSH_RETRY.maxAttempts - 1));
       expect(pushed).toHaveLength(queued);
-      expect(runs.unsent(100)).toHaveLength(1);
+      expect(runs.unsent(100)).toHaveLength(2);
     });
   });
 
-  it("are pushed by the retry once the push can land, and wait for a session name", async () => {
+  it("are retried until the session has a name, then pushed", async () => {
     const a = agent();
     await withRuns(async (runs) => {
       noted(runs, a, "n1");
@@ -149,12 +149,15 @@ describe("a session's events", () => {
         jobs
       });
       await outbox.run(due(0));
-      expect(runs.unsent(100)).toHaveLength(1);
+      expect(runs.unsent(100)).toHaveLength(2);
+      expect(pushed).toEqual([
+        { id: "session:push", time: expect.any(Number), failures: 1 }
+      ]);
 
       named.session = "s";
-      await outbox.run(due(3));
+      await outbox.run(due(1));
       expect(runs.unsent(100)).toEqual([]);
-      expect(pushed).toEqual([]);
+      expect(pushed).toHaveLength(1);
     });
     expect(await notesAt(a)).toEqual(["n1"]);
   });

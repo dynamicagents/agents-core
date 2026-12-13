@@ -707,7 +707,7 @@ export class SessionRuns {
 
   /**
    * A note for the run's transcript, once per its `key`: a note replayed is
-   * one note.
+   * one note. Recorded only once the run has started.
    */
   note(
     runId: string,
@@ -719,7 +719,9 @@ export class SessionRuns {
     this.#ensure();
     this.transaction(() => {
       const run = this.run(runId);
-      if (!run) return;
+      // A note is of a turn, so it follows the run's start, which its
+      // transcript is read from.
+      if (!run || run.turns === 0) return;
       this.#event(run, { type: "note", runId, ...note }, `note:${note.key}`);
     });
   }

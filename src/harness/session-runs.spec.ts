@@ -271,6 +271,24 @@ describe("a run", () => {
   });
 });
 
+describe("a note", () => {
+  it("is recorded once the run has started, and once per key", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      const at = Date.now();
+      runs.note(run1, { key: "k0", label: "L", text: "early", at });
+      expect(runs.events(0, 100)).toEqual([]);
+      runs.takeTurn(run1);
+      runs.note(run1, { key: "k1", label: "L", text: "one", at });
+      runs.note(run1, { key: "k1", label: "L", text: "one", at });
+      expect(bodies(runs)).toEqual([
+        { type: "run-start", runId: run1, operations: ["a"] },
+        { type: "note", runId: run1, key: "k1", label: "L", text: "one", at }
+      ]);
+    });
+  });
+});
+
 describe("events", () => {
   it("are numbered from 1 without gaps, an ask recorded once, and each sent once", async () => {
     await withRuns((runs) => {

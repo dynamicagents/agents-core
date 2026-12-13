@@ -390,6 +390,32 @@ describe("a context", () => {
   });
 });
 
+describe("a run's transcript link", () => {
+  it("is claimed once per run of a context, from the run's start", async () => {
+    await withLedger((ledger) => {
+      ledger.runStarted("c1", "run:1", 4);
+      ledger.runStarted("c2", "run:1", 9);
+      expect(ledger.claimLink("c1", "run:1", 6)).toMatchObject({
+        startSeq: 4
+      });
+      expect(ledger.claimLink("c1", "run:1", 7)).toBeNull();
+      // Another context's run of the same id is its own.
+      expect(ledger.claimLink("c2", "run:1", 11)).toMatchObject({
+        startSeq: 9
+      });
+    });
+  });
+
+  it("starts at its first note for a run whose start was never read", async () => {
+    await withLedger((ledger) => {
+      expect(ledger.claimLink("c1", "run:2", 5)).toMatchObject({
+        startSeq: 5
+      });
+      expect(ledger.claimLink("c1", "run:2", 6)).toBeNull();
+    });
+  });
+});
+
 describe("a cancel owed to the host", () => {
   it("is owed once until it held", async () => {
     await withLedger((ledger) => {

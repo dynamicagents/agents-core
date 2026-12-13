@@ -380,6 +380,8 @@ describe("a sub-agent's note", () => {
   it("is the run's note and nothing else", async () => {
     await runInDurableObject(session(), async (instance: TestSession) => {
       const runId = started(instance);
+      // A sub-agent is dispatched from a turn.
+      instance.runs.takeTurn(runId);
       instance.runs.addWork({
         workId: "child-1",
         runId,

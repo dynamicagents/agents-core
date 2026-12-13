@@ -161,7 +161,11 @@ export class SessionEventOutbox {
   #push(): Promise<void> {
     const pushed = this.#pushes.then(async () => {
       const session = this.#options.session();
-      if (session === undefined) return;
+      if (session === undefined) {
+        // Thrown, so the retry stays queued until the session has a name.
+        if (this.#options.runs.unsent(1).length === 0) return;
+        throw new Error("events are owed, and the session has no name yet");
+      }
       await pushSessionEvents({
         runs: this.#options.runs,
         env: this.#options.env,
