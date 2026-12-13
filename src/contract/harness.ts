@@ -19,6 +19,8 @@
  * outcome.
  */
 
+import type { ArtifactEntryDetail } from "../artifacts/detail.js";
+
 /** A Durable Object a session reports to: an env binding and a name in it. */
 export interface HarnessAddress {
   binding: string;
@@ -70,8 +72,10 @@ export interface HarnessQuestion {
   header?: string;
   options?: { label: string; description?: string; example?: string }[];
   multiple?: boolean;
-  /** An approval of the artifact with this id. */
+  /** An approval of the artifact with this id, at {@link version}. */
   artifact?: string;
+  /** The version of {@link artifact} asked about. Named with it, always. */
+  version?: string;
 }
 
 /** What a run asked the person, as `ask_user` takes it. */
@@ -97,6 +101,20 @@ export type HarnessEvent = { seq: number } &
     | { type: "text"; runId: string; text: string; key?: string }
     /** The run asked the person something. `askId` is unique in the session. */
     | { type: "ask"; runId: string; askId: string; ask: HarnessAsk }
+    /**
+     * Something the run's work recorded for its transcript rather than the
+     * person: a sub-agent's narration, a tool call. Once per `key`; `label`
+     * says who wrote it, `at` when (epoch ms).
+     */
+    | {
+        type: "note";
+        runId: string;
+        key: string;
+        label: string;
+        text: string;
+        detail?: ArtifactEntryDetail;
+        at: number;
+      }
     /**
      * The run ended. `operations` it took in end with `outcome`; `withdrawn` ones
      * were accepted into it and never reached the model.
@@ -146,7 +164,11 @@ export interface Harness {
   session(contextId: string): Promise<HarnessSession>;
 }
 
-/** What a session's `reportTo` answers, under the session's name. */
+/**
+ * What a session's `reportTo` answers, under the session's name. A `note` is
+ * pushed without its `detail`: the identity has no use for a card, which is
+ * the bulk of a note, and a transcript reads it through `events`.
+ */
 export interface HarnessEventSink {
   harnessEvents(session: string, events: HarnessEvent[]): Promise<void>;
 }

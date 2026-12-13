@@ -54,7 +54,6 @@ export {
   type SubAgentPrepareContext,
   type SubAgentSettleContext,
   type SubAgentSpec,
-  type SubAgentTranscriptContext,
   type SubmitOptions
 } from "./contract/index.js";
 

@@ -145,7 +145,13 @@ describe("the tool server", () => {
       await client.close();
     }
     expect(names[THINK_TENANT]).toEqual(
-      expect.arrayContaining(["ask_user", "definition_read"])
+      expect.arrayContaining([
+        "ask_user",
+        "definition_read",
+        "artifact_create",
+        "artifact_edit",
+        "artifact_read"
+      ])
     );
     expect(names[THINK_TENANT]).not.toContain("auth_list");
     expect(names[SUBSCRIPTION_TENANT]).toEqual(
@@ -175,6 +181,57 @@ describe("the tool server", () => {
       ok: false,
       message: expect.any(String)
     });
+  });
+
+  it("makes, edits and reads an artifact, and refuses an edit from a stale version", async () => {
+    const { harness, contextId, scope, first } =
+      await conversation(THINK_TENANT);
+    using _ = harness.interceptGate();
+    const task = await harness.send(first, { contextId });
+    await harness.waitForTerminal(task.id);
+    const client = await connected(scope);
+    const text = (result: unknown) =>
+      (result as { content: { text: string }[] }).content[0]!.text;
+    const call = (name: string, args: Record<string, unknown>) =>
+      client.callTool({ name, arguments: args });
+
+    const made = JSON.parse(
+      text(
+        await call("artifact_create", { title: "Plan", content: "the plan" })
+      )
+    ) as { artifact: string; version: string; link: string };
+    expect(made).toMatchObject({
+      artifact: expect.stringMatching(/^a-[0-9a-f]+$/),
+      version: expect.stringMatching(/^[0-9a-f]{40}$/),
+      link: expect.stringMatching(/\/a\/[\w-]+\.[\w-]+\.[\w-]+$/)
+    });
+    const edit = {
+      artifact: made.artifact,
+      base_version: made.version,
+      edits: [{ old_text: "the plan", new_text: "a better plan" }]
+    };
+    expect(text(await call("artifact_edit", edit))).toMatch(
+      /^Saved as version [0-9a-f]{40}\.$/
+    );
+    expect(
+      JSON.parse(text(await call("artifact_read", { artifact: made.artifact })))
+    ).toMatchObject({
+      title: "Plan",
+      text: "a better plan",
+      approved: null,
+      versions: [expect.anything(), expect.anything()]
+    });
+    expect(await call("artifact_edit", edit)).toMatchObject({
+      isError: true,
+      content: [
+        {
+          text: expect.stringMatching(
+            /is not the live version: the live version is/
+          )
+        }
+      ]
+    });
+    await client.close();
   });
 
   it("asks the person from the busy run, and refuses with the reason when none is busy", async () => {

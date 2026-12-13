@@ -80,9 +80,13 @@ export function askUser(question: string, options?: string[]): MockStep {
   });
 }
 
-/** A step that asks the person to approve an artifact, through `ask_user`. */
-export function askApproval(question: string, artifact: string): MockStep {
-  return askForm({ questions: [{ question, artifact }] });
+/** A step that asks the person to approve a version of an artifact, through `ask_user`. */
+export function askApproval(
+  question: string,
+  artifact: string,
+  version: string
+): MockStep {
+  return askForm({ questions: [{ question, artifact, version }] });
 }
 
 /** A step that asks the person several things at once, through `ask_user`. */

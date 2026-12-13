@@ -28,7 +28,6 @@
       { "name": "TEST_STEP_B", "class_name": "TestStepB" },
       { "name": "CAPPED_AGENT", "class_name": "CappedAgent" },
       { "name": "NOPROGRESS_AGENT", "class_name": "NoProgressAgent" },
-      { "name": "ARTIFACTS", "class_name": "Artifacts" },
       // Tenants on the default workflow: one on a fake harness whose
       // sessions are objects of their own, one on the `think` harness.
       { "name": "FAKE_HOST", "class_name": "FakeHost" },
@@ -61,6 +60,10 @@
       "class_name": "NoRunTask"
     }
   ],
+
+  // Every artifact an agent writes is a repository here. Locally, miniflare's
+  // simulator, whose git remote is on 127.0.0.1.
+  "artifacts": [{ "binding": "ARTIFACTS", "namespace": "default" }],
 
   // The sub-agent facets are absent on purpose: a facet lives beneath the agent
   // that created it and needs no binding or tag in a deployment. The pool needs
@@ -95,6 +98,10 @@
     {
       "tag": "v6",
       "new_sqlite_classes": ["SubscriptionHost", "SubscriptionAgent"]
+    },
+    {
+      "tag": "v7",
+      "deleted_classes": ["Artifacts"]
     }
   ]
 }

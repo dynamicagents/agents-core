@@ -251,11 +251,13 @@ function parentRule(view: ModelTurnView): MockStep {
   if (ask !== undefined) {
     return answered ? { text: "asked" } : askUser(ask, ["Yes", "No"]);
   }
+  // `<artifact>@<version>`, as artifact_create answers them.
   const artifact = after(text, "approve-artifact:");
   if (artifact !== undefined) {
+    const [id, version] = artifact.split("@") as [string, string];
     return answered
       ? { text: lastToolOutput(view) }
-      : askApproval("Approve this?", artifact);
+      : askApproval("Approve this?", id, version);
   }
   // Several questions in one call: a choice explained, a choice of many, and
   // words. The answers come back as one message, which is echoed.
@@ -292,7 +294,11 @@ function parentRule(view: ModelTurnView): MockStep {
               question: "Which merge?",
               options: [{ label: "Squash" }, { label: "Rebase" }]
             },
-            { question: "Approve this?", artifact: approveForm }
+            {
+              question: "Approve this?",
+              artifact: approveForm.split("@")[0],
+              version: approveForm.split("@")[1]
+            }
           ]
         });
   }
@@ -399,12 +405,6 @@ function childRule(view: ModelTurnView): MockStep {
       ? { text: "child did: note-at" }
       : call("child_note_at", {}, "noting");
   }
-  // Says something, so the run files notes on the page it was given.
-  if (text.startsWith("same-page:")) {
-    return view.answered
-      ? { text: `child did: ${text}` }
-      : call("child_sleep", { seconds: 0 }, `working on ${text}`);
-  }
   const sleep = after(text, "sleep:");
   if (sleep !== undefined) {
     return view.answered
@@ -478,12 +478,8 @@ const CHILD_SPEC: SubAgentSpec<{ task: string }, TestEnv> = {
   prepare: async ({ runId, input }) => {
     // Long enough for a spec to cancel the task while it prepares.
     if (input.task === "slowprep") await sleep(2_000);
-    // `same-page:<page>` carries on whichever run wrote that page before.
-    const page = /^same-page:([^:]+)/.exec(input.task)?.[1];
-    return { lease: `lease:${runId}`, ...(page ? { page } : {}) };
+    return { lease: `lease:${runId}` };
   },
-  transcriptKey: ({ runtime }) =>
-    typeof runtime?.page === "string" ? `page:${runtime.page}` : undefined,
   /** Durable, like `onTaskSettled`: a spec reads every release. */
   settle: async ({ runId, result, parent }) => {
     parent.storage.sql.exec(
@@ -1024,6 +1020,33 @@ export class TestAgent extends StepAgent<TestEnv> {
   async debugReleaseSnapshots(): Promise<void> {
     this.#snapshotHold?.release();
     this.#snapshotHold = undefined;
+  }
+
+  /** Every note pushed here, kept as it arrived. */
+  override async harnessEvents(
+    session: string,
+    events: HarnessEvent[]
+  ): Promise<void> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_pushed_notes (event_json TEXT)`;
+    for (const event of events) {
+      if (event.type !== "note") continue;
+      this.sql`INSERT INTO test_pushed_notes VALUES (${JSON.stringify(event)})`;
+    }
+    return super.harnessEvents(session, events);
+  }
+
+  async debugPushedNotes(): Promise<Extract<HarnessEvent, { type: "note" }>[]> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_pushed_notes (event_json TEXT)`;
+    return this.sql<{ event_json: string }>`
+      SELECT event_json FROM test_pushed_notes ORDER BY rowid`.map(
+      (row) =>
+        JSON.parse(row.event_json) as Extract<HarnessEvent, { type: "note" }>
+    );
+  }
+
+  /** Sweep the artifacts as `retainJobs` would at `now`. */
+  async debugSweepArtifacts(now: number): Promise<void> {
+    await this.artifactStore.sweep(now, now);
   }
 
   /** The version each snapshot read was told it already held, in order. */
@@ -1912,9 +1935,6 @@ export class NoRunTask extends TaskWorkflow<TestEnv> {
     return { reply: "never" };
   }
 }
-
-/** Core's own class, exported unchanged. */
-export { Artifacts } from "../src/artifacts/do.js";
 
 const manifest: AgentManifest = {
   name: "da-core-test",

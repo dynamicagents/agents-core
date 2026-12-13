@@ -9,19 +9,21 @@ import {
   type HitlRequestData
 } from "@dynamicagents/g2a-protocol";
 import { SelfOrigin } from "../a2a/self-origin.js";
-import { fileApproval } from "../artifacts/approval.js";
-import {
-  assertArtifactsBound,
-  requireArtifactsStub
-} from "../artifacts/binding.js";
+import { assertArtifactsBound } from "../artifacts/binding.js";
 import { artifactViewerUrl } from "../artifacts/path.js";
+import {
+  TRANSCRIPT_PAGE,
+  type TranscriptNote,
+  type TranscriptPage
+} from "../artifacts/transcript.js";
 import {
   RUN_ABORTED,
   type AskReceipt,
   type Harness,
   type HarnessAsk,
   type HarnessEvent,
-  type HarnessSession
+  type HarnessSession,
+  type OperationResult
 } from "../contract/harness.js";
 import type {
   AuthKind,
@@ -43,6 +45,15 @@ import { isTerminalState, TASK_RETENTION_MS } from "../ledger.js";
 import { jobEventType } from "../workflow/keys.js";
 import type { CompleteOutcome, JobEvent, StepJob } from "../workflow/types.js";
 import type { ThinkSessionAgent } from "./session.js";
+import {
+  approvalId,
+  askedVersion,
+  IdentityArtifacts,
+  type ArtifactCreated,
+  type ArtifactEditInput,
+  type ArtifactRead,
+  type Refusal
+} from "./artifacts.js";
 import { CredentialPool } from "./credentials.js";
 import {
   DefinitionStore,
@@ -55,7 +66,6 @@ import { StepJobs, type OpKind } from "./step-jobs.js";
 import {
   answeredRequestNote,
   answerTurnText,
-  approvalAnswerText,
   approvalNote,
   askUserInputSchema,
   expiredRequestText,
@@ -158,6 +168,16 @@ export abstract class StepAgent<
     (fn) => this.ctx.storage.transactionSync(fn)
   );
 
+  /** The artifacts this identity wrote, in Cloudflare Artifacts. */
+  readonly artifactStore = new IdentityArtifacts(
+    (strings, ...values) => this.sql(strings, ...values),
+    {
+      binding: () => assertArtifactsBound(this.env),
+      signingKey: () => this.env.A2A_SIGNING_KEY,
+      origin: () => this.#origin.peek()
+    }
+  );
+
   /** The harness this agent's contexts run in. */
   protected abstract harness(): Harness;
 
@@ -207,8 +227,8 @@ export abstract class StepAgent<
   }
 
   override async onStart(): Promise<void> {
-    // Approvals are filed on the artifact store, so the binding is required,
-    // and this is the cheap place to say so.
+    // Artifacts are written and approved through the binding, so it is
+    // required, and this is the cheap place to say so.
     assertArtifactsBound(this.env);
     // Every session reads the Definition before a run, so a default it cannot
     // hold fails here, by name, rather than in each run.
@@ -266,6 +286,7 @@ export abstract class StepAgent<
     const before = Date.now() - TASK_RETENTION_MS;
     this.ledger.sweep(before);
     this.memoryStore.sweep(before);
+    await this.artifactStore.sweep(Date.now(), before);
   }
 
   // --- what every session shares -------------------------------------------------
@@ -452,7 +473,7 @@ export abstract class StepAgent<
     for (const question of parsed.data.questions) {
       if (
         question.artifact !== undefined &&
-        !(await this.mayAskApproval(question.artifact))
+        !(await this.mayAskApproval(question.artifact, question.version ?? ""))
       ) {
         return { asked: false, reason: UNAPPROVABLE_ARTIFACT };
       }
@@ -462,48 +483,98 @@ export abstract class StepAgent<
 
   // --- approvals -------------------------------------------------------------------
 
-  /** The artifacts of `ids` the model may not ask to approve. */
-  async harnessMayAskApproval(ids: string[]): Promise<string[]> {
-    const refused: string[] = [];
-    for (const id of ids) {
-      if (!(await this.mayAskApproval(id))) refused.push(id);
+  /** The questions of `asked` whose artifact version the model may not put to the person. */
+  async harnessMayAskApproval(
+    asked: { artifact: string; version: string }[]
+  ): Promise<{ artifact: string; version: string }[]> {
+    const refused: { artifact: string; version: string }[] = [];
+    for (const q of asked) {
+      if (!(await this.mayAskApproval(q.artifact, q.version))) refused.push(q);
     }
     return refused;
   }
 
   /**
-   * Whether the model may ask the person to approve the artifact `id`. It is
-   * asked when the model calls `ask_user`, on any harness, and a `false` fails
-   * that call.
+   * Whether the model may ask the person to approve `version` of the artifact
+   * `id`. It is asked when the model calls `ask_user`, on any harness, and a
+   * `false` fails that call.
    *
-   * By default, an artifact **this caller opened** that is still open.
-   *
-   * The id alone is not enough, and that is the whole of this check. An
-   * artifact's token is authority to *read* it: somebody was handed the link,
-   * which is what the link is for. Approving is a write and a lock, so a token
-   * that reached a second party cannot also carry the authority to append to
-   * that page, to close it, or to decide what status it ends in. Every
-   * artifact of a deployment lives in one object (see
-   * {@link file://../artifacts/binding.ts ARTIFACTS_OBJECT_NAME}), so without
-   * the owner there is nothing between one caller's page and another's.
-   *
-   * An artifact with no recorded owner is approvable by nobody, which is the
-   * safe direction for one opened by a writer that names no owner.
-   *
-   * Open rather than unlocked, because a settled artifact's link has stopped
-   * streaming (an answer filed on it would not reach a page already showing
-   * it) and a lock settles. An agent that should ask about less narrows this,
-   * as one that genuinely needs to ask about more widens it; the write is
-   * checked again on its own terms either way, in
-   * {@link file://../artifacts/approval.ts fileApproval}.
+   * By default, an artifact **this identity wrote**, unexpired, and a version
+   * it has. The id alone is not enough: a link carries it to whoever was handed
+   * one, and approving moves the approved mark, which only its writer may. An
+   * agent that should ask about less narrows this. Widening it admits nothing
+   * more: the question's form and the approval each read this identity's own
+   * artifacts again.
    */
-  protected async mayAskApproval(id: string): Promise<boolean> {
-    const artifact = await requireArtifactsStub(this.env).artifactState(id);
-    return (
-      artifact !== null &&
-      artifact.status === null &&
-      artifact.owner === this.callerKey()
-    );
+  protected async mayAskApproval(
+    id: string,
+    version: string
+  ): Promise<boolean> {
+    return this.artifactStore.mayAsk(id, version);
+  }
+
+  // --- artifacts -------------------------------------------------------------------
+
+  /**
+   * Create an artifact and its first version. `by` names the conversation, and
+   * every conversation of this identity may then edit it.
+   */
+  async artifactCreate(
+    by: string,
+    input: {
+      title: string;
+      content: string;
+      format?: "markdown" | "html";
+      expiresInDays?: number;
+    }
+  ): Promise<ArtifactCreated | Refusal> {
+    return this.artifactStore.create(by, input);
+  }
+
+  async artifactEdit(
+    _by: string,
+    input: ArtifactEditInput
+  ): Promise<{ ok: true; version: string } | Refusal> {
+    return this.artifactStore.edit(input);
+  }
+
+  async artifactRead(
+    _by: string,
+    input: { artifact: string; version?: string }
+  ): Promise<ArtifactRead | Refusal> {
+    return this.artifactStore.read(input);
+  }
+
+  /**
+   * A page of a run's transcript: its notes after `after`, and whether the run
+   * has ended, read from the session `session` names. `gone` for a session this
+   * identity does not hold, or one whose events from `after` were swept.
+   */
+  async transcript(
+    session: string,
+    runId: string,
+    after: number
+  ): Promise<TranscriptPage> {
+    const context = this.ledger.contextOf(session);
+    if (!context) return { gone: true };
+    const events = await (
+      await this.#session(context.contextId)
+    ).events({ after, limit: TRANSCRIPT_PAGE });
+    if (events.length > 0 && events[0]!.seq > after + 1) return { gone: true };
+    const notes: TranscriptNote[] = [];
+    let ended: OperationResult | null = null;
+    for (const event of events) {
+      if (event.runId !== runId) continue;
+      if (event.type === "note") notes.push(event);
+      if (event.type === "run-end") ended = event.outcome;
+    }
+    return {
+      gone: false,
+      notes,
+      cursor: events.at(-1)?.seq ?? after,
+      more: events.length === TRANSCRIPT_PAGE,
+      ended
+    };
   }
 
   // --- step jobs: the surface a task workflow calls ----------------------------
@@ -546,7 +617,7 @@ export abstract class StepAgent<
    * operation of their own, which steers the run in the job's context.
    * Submitted before the request is closed and under a fixed id, so a relay run
    * again finds the request closed, or submits the same operation, and nothing
-   * twice. An answer to a request that expired meanwhile changes nothing.
+   * twice. An answer to a request answered or expired meanwhile changes nothing.
    *
    * `words` is the person's answer as the gate sent it, and is the input: see
    * {@link answerTurnText}. `answers` is what an approval records.
@@ -558,7 +629,7 @@ export abstract class StepAgent<
     words: string
   ): Promise<void> {
     const found = this.ledger.request(stepJobId, requestId);
-    if (!found || found.state === "expired") return;
+    if (!found || found.state !== "pending") return;
     const { request } = found;
     const notes: string[] = [];
     if (this.ledger.openRequests(stepJobId).some((id) => id !== requestId)) {
@@ -570,22 +641,21 @@ export abstract class StepAgent<
         ? answers[question.id]
         : undefined;
       if (!given) continue;
-      // Filed before the input is submitted, so an answer the workflow relays
-      // again finds its note by the key and reads as filed, and a throw here
-      // leaves the answer to be relayed again.
-      //
-      // The owner goes with the write rather than being taken as settled by
-      // the parked question: the artifact id in that question is what the
-      // model named, and the session's `mayAskApproval` admitting it once is
-      // not authority for a write landing turns later. See
-      // {@link file://../artifacts/approval.ts fileApproval}.
-      const filed = await fileApproval(this.env, question.artifact.id, {
-        key: `${request.requestId}:${question.id}`,
-        text: approvalAnswerText(given),
-        approved: given.optionIds?.[0] === HITL_APPROVE_OPTION_ID,
-        owner: this.callerKey()
-      });
-      notes.push(approvalNote(question, given, filed));
+      // Marked before the input is submitted, so a throw here leaves the
+      // answer to be relayed again, and a relay reads what this mark did.
+      // Ownership is checked again rather than taken from the parked question:
+      // the artifact may have expired since it was asked about.
+      const asked = askedVersion(question.artifact.id);
+      const approved = given.optionIds?.[0] === HITL_APPROVE_OPTION_ID;
+      const marked =
+        approved && asked !== null
+          ? await this.artifactStore.approveOnce(
+              `${stepJobId}:${requestId}:${question.id}`,
+              asked.artifact,
+              asked.version
+            )
+          : false;
+      notes.push(approvalNote(question, given, asked?.version ?? null, marked));
     }
     await this.#input(
       stepJobId,
@@ -1016,9 +1086,11 @@ export abstract class StepAgent<
    * `q1`, and `q1.o1` for its options — so the model never invents one, and an
    * option's id is unique across the whole request.
    *
-   * A question naming an artifact is its approval. The artifact was checked
-   * when the model named it, in the session's `mayAskApproval`, and the origin
-   * is known while a job is open: `onStart` notes each open job's.
+   * A question naming an artifact is its approval, of the version it names,
+   * and the artifact's id carries that version. The artifact was checked when
+   * the model named it, in `mayAskApproval`, and the origin is known while a
+   * job is open: `onStart` notes each open job's. One expired since asks in
+   * words.
    */
   #form(requestId: string, ask: HarnessAsk): HitlRequestData {
     const questions = ask.questions.map((q, i): HitlQuestion => {
@@ -1028,9 +1100,20 @@ export abstract class StepAgent<
         prompt: q.question,
         ...(q.header ? { header: q.header } : {})
       };
-      if (q.artifact !== undefined) {
-        const url = artifactViewerUrl(this.#origin.require(), q.artifact);
-        return { ...base, kind: "approval", artifact: { id: q.artifact, url } };
+      // Read rather than signed: this runs inside the transaction that took
+      // the event, which cannot wait on a signature, so the link minted at
+      // the artifact's creation is what it gives.
+      const token =
+        q.artifact !== undefined && q.version !== undefined
+          ? this.artifactStore.linkToken(q.artifact)
+          : null;
+      if (token !== null) {
+        const url = `${artifactViewerUrl(this.#origin.require(), token)}?version=${q.version}`;
+        return {
+          ...base,
+          kind: "approval",
+          artifact: { id: approvalId(q.artifact!, q.version!), url }
+        };
       }
       if (q.options) {
         return {

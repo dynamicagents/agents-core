@@ -63,7 +63,12 @@ const askQuestionSchema = z.object({
   artifact: nonBlank("artifact")
     .optional()
     .describe(
-      "The id of something you made for them to approve, such as a plan. They get its link with your question, and answer Approve, Reject, or with a comment, so leave `options` out. Approving it locks it, so it cannot change afterwards."
+      "The id of an artifact you made for them to approve, such as a plan, with the version they approve in `version`. They get its link with your question, and answer Approve, Reject, or with a comment, so leave `options` out. Approving marks that version approved; an edit after it makes a new version, which needs approving again."
+    ),
+  version: nonBlank("version")
+    .optional()
+    .describe(
+      "The version of `artifact` to approve: the one artifact_create or artifact_edit gave you last, so they approve what you mean them to."
     )
 });
 
@@ -84,6 +89,18 @@ export const askUserInputSchema = z
   .superRefine(({ questions }, ctx) => {
     const seen = new Set<string>();
     questions.forEach((q, i) => {
+      if ((q.artifact === undefined) !== (q.version === undefined)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [
+            "questions",
+            i,
+            q.artifact === undefined ? "artifact" : "version"
+          ],
+          message:
+            "An approval names its artifact and the version of it to approve, both."
+        });
+      }
       if (q.artifact === undefined) return;
       if (q.options) {
         ctx.addIssue({
@@ -136,52 +153,41 @@ function approvalVerdict(
 }
 
 /**
- * What an approval files on its artifact: which way the person went, and
- * anything they typed.
- */
-export function approvalAnswerText(answer: HitlAnswer): string {
-  const verdict = approvalVerdict(answer);
-  if (verdict === "comment") return `Comment: ${answer.text ?? ""}`.trim();
-  const said = verdict === "approved" ? "Approved." : "Rejected.";
-  return answer.text ? `${said}\n\n${answer.text}` : said;
-}
-
-/**
- * What the model reads of an approval after the person's words: what this
- * agent recorded, from the option ids, which is what took effect whatever the
- * words say.
+ * What the model reads of an approval after the person's words: what took
+ * effect, from the option ids, whatever the words say. An approval marks the
+ * version asked about; a rejection or a comment marks nothing.
  *
- * One that did not reach its artifact had settled or been locked first (by
- * another answer, or by whatever else ends it), is not this caller's to write
- * on, or is gone. The person's answer stands, but it changed nothing, and the
- * model is not told otherwise. Which of those it was goes unsaid, for the
- * reason {@link UNAPPROVABLE_ARTIFACT} says nothing either.
+ * One whose version does not hold the mark says why only as far as the agent
+ * can tell, as {@link UNAPPROVABLE_ARTIFACT} does: the artifact is gone or not
+ * this identity's, the question named no version, or a later approval of the
+ * artifact holds the mark.
  */
 export function approvalNote(
   question: HitlApprovalQuestion,
   answer: HitlAnswer,
-  recorded: boolean
+  version: string | null,
+  marked: boolean
 ): string {
   const which = `The answer to "${question.prompt}"`;
-  if (!recorded) {
-    return `${which} was not recorded, so it changed nothing: the artifact is closed, not yours to write on, or gone.`;
+  const verdict = approvalVerdict(answer);
+  if (verdict === "rejected") {
+    return `${which} was a rejection: no version is marked approved by it.`;
   }
-  const as = {
-    approved: "an approval",
-    rejected: "a rejection",
-    comment: "a comment, neither approving nor rejecting"
-  }[approvalVerdict(answer)];
-  return `${which} was recorded as ${as}.`;
+  if (verdict === "comment") {
+    return `${which} was a comment, neither approving nor rejecting: no version is marked approved by it.`;
+  }
+  if (!marked || version === null) {
+    return `${which} was an approval, but its version does not hold the mark: the artifact is gone or not yours, or a later approval of it holds the mark.`;
+  }
+  return `${which} marked version ${version} approved. An edit after it makes a new version, which needs approving again.`;
 }
 
 /**
- * What the model reads when it names an artifact the agent will not put to the
- * person. It says why only as far as the agent can know: a closed artifact may
- * have been approved, failed or finished, and saying which would invite the
- * model to act on a decision nobody made.
+ * What the model reads when it names an artifact version the agent will not
+ * put to the person. It says why only as far as the agent can know.
  */
 export const UNAPPROVABLE_ARTIFACT =
-  "Not an artifact you can ask the person to approve: it is unknown here, not one you may ask about, or no longer open. Ask with the id you were given for it, or ask without one.";
+  "Not an artifact version you can ask the person to approve: the artifact is unknown here, not yours, expired, or has no such version. Ask with the id and a version artifact_create or artifact_edit gave you, or ask without one.";
 
 /**
  * What the model reads of an answer, with other requests still open: which one
@@ -223,7 +229,7 @@ function requestTitle(request: HitlRequestData): string {
  * which holds the run.
  */
 export function askUserToolFor(
-  mayAskApproval: (id: string) => Promise<boolean>,
+  mayAskApproval: (artifact: string, version: string) => Promise<boolean>,
   ask: (input: AskUserInput, toolCallId: string) => Promise<void>
 ): typeof askUserTool {
   return {
@@ -234,7 +240,9 @@ export function askUserToolFor(
     },
     inputSchema: askUserInputSchema.superRefine(async ({ questions }, ctx) => {
       for (const [i, q] of questions.entries()) {
-        if (q.artifact !== undefined && !(await mayAskApproval(q.artifact))) {
+        // A version left out is the schema's own refusal, above.
+        if (q.artifact === undefined || q.version === undefined) continue;
+        if (!(await mayAskApproval(q.artifact, q.version))) {
           ctx.addIssue({
             code: "custom",
             path: ["questions", i, "artifact"],

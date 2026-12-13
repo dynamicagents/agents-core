@@ -669,6 +669,60 @@ export class SessionRuns {
   }
 
   /**
+   * Something the run said once, whatever repeats it: `key` is the event's
+   * own, so a second call records nothing. Answers whether this one did.
+   */
+  textOnce(runId: string, text: string, key: string): boolean {
+    this.#ensure();
+    return this.transaction(() => {
+      const run = this.run(runId);
+      if (!run) return false;
+      return this.#event(run, { type: "text", runId, text, key }, key) !== null;
+    });
+  }
+
+  /** Whether an event of `key` was recorded. */
+  hasEvent(key: string): boolean {
+    this.#ensure();
+    return (
+      this.sql`SELECT 1 FROM da_harness_events WHERE key = ${key}`.length > 0
+    );
+  }
+
+  /**
+   * A note for the run's transcript, once per its `key`: a note replayed is
+   * one note.
+   */
+  note(
+    runId: string,
+    note: Omit<
+      Extract<HarnessEvent, { type: "note" }>,
+      "seq" | "type" | "runId"
+    >
+  ): void {
+    this.#ensure();
+    this.transaction(() => {
+      const run = this.run(runId);
+      if (!run) return;
+      this.#event(run, { type: "note", runId, ...note }, `note:${note.key}`);
+    });
+  }
+
+  /**
+   * Where the run's transcript starts: the number before its first event, and
+   * when that event was written, from which {@link sweep} may delete it.
+   */
+  start(runId: string): { before: number; at: number } {
+    this.#ensure();
+    const first = this.sql<{ seq: number; created_at: number }>`
+      SELECT seq, created_at FROM da_harness_events WHERE run_id = ${runId}
+      ORDER BY seq LIMIT 1`[0];
+    return first
+      ? { before: first.seq - 1, at: first.created_at }
+      : { before: 0, at: Date.now() };
+  }
+
+  /**
    * What the run asked, once per `askId`: the call that asked is settled again
    * after an eviction, and asks nothing twice. Answers whether this call
    * recorded it.
@@ -706,7 +760,10 @@ export class SessionRuns {
       WHERE seq > ${after} ORDER BY seq LIMIT ${limit}`.map(projectEvent);
   }
 
-  /** The oldest unsent events, with where each goes. */
+  /**
+   * The oldest unsent events, with where each goes. A note goes without its
+   * card, as {@link file://../contract/harness.ts HarnessEventSink} says.
+   */
   unsent(limit: number): { reportTo: HarnessAddress; event: HarnessEvent }[] {
     this.#ensure();
     return this.sql<{
@@ -717,7 +774,7 @@ export class SessionRuns {
       SELECT seq, event_json, report_to_json FROM da_harness_events
       WHERE sent = 0 ORDER BY seq LIMIT ${limit}`.map((r) => ({
       reportTo: JSON.parse(r.report_to_json) as HarnessAddress,
-      event: projectEvent(r)
+      event: withoutDetail(projectEvent(r))
     }));
   }
 
@@ -747,6 +804,12 @@ export class SessionRuns {
       WHERE sent = 1 AND created_at < ${before}`;
     this.sql`DELETE FROM da_harness_refused WHERE created_at < ${before}`;
   }
+}
+
+function withoutDetail(event: HarnessEvent): HarnessEvent {
+  if (event.type !== "note" || !event.detail) return event;
+  const { detail: _, ...rest } = event;
+  return rest;
 }
 
 function projectRun(row: StoredRun): SessionRun {

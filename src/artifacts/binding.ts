@@ -1,94 +1,90 @@
 /**
- * How core reaches the artifacts store.
+ * How core reaches Cloudflare Artifacts, where every artifact is a git
+ * repository of its own.
  *
- * **The binding is required**, and that is the property to preserve when
- * editing anything below. A deployment that has not declared `ARTIFACTS` is
- * misconfigured, not configured differently: every sub-agent run files its
- * notes here, so the alternative to "the binding is there" is not a second
- * behaviour worth having — it is a thread full of the notes the link exists to
- * replace, chosen by nobody, reached by forgetting a line of `wrangler.jsonc`.
- *
- * So the absence is a fault with a name and a fix, raised once at DO start by
- * {@link assertArtifactsBound}, rather than a branch every writer carries.
+ * **The binding is required.** An agent's tools write artifacts and its
+ * approvals mark them, so a deployment without it is misconfigured rather than
+ * configured differently, and {@link assertArtifactsBound} says so at start,
+ * with the lines it is missing, rather than at the first tool call.
  */
 
 import type { ArtifactsEnv } from "../env.js";
-import type { Artifacts } from "./do.js";
 
 /** The name the binding is read from. */
 export const ARTIFACTS_BINDING = "ARTIFACTS";
 
-/**
- * The name the artifacts object is addressed by.
- *
- * **One object for the deployment, not one per task**, and the read path is
- * what forces it: `GET /a/<token>` arrives holding a token and nothing else, so
- * the object it must reach has to be addressable from the token alone — and a
- * token cannot double as a Durable Object name, because whoever writes the
- * *first* note has to find the object before any token exists.
- *
- * So the artifacts of one deployment share an object and are keyed inside it,
- * which is also what makes the retention sweep a single cheap delete rather
- * than a visit to every task that ever ran. What it costs is that every ingest
- * serializes through one object; the writes are a row apiece, so the bound that
- * matters is how much a deployment writes at once, and sharding on a prefix the
- * token carries is the change to make if that bound is ever the problem.
- */
-export const ARTIFACTS_OBJECT_NAME = "artifacts";
+/** One version of an artifact, as the binding's `log` lists it. */
+export interface ArtifactsCommit {
+  hash: string;
+  message: string;
+  /** Seconds since the epoch, git's own unit. */
+  committedAt: number;
+}
 
 /**
- * Thrown when `ARTIFACTS` is not bound — the wiring fault, named.
- *
- * Carries the fix rather than the symptom: what reaches a person is a Durable
- * Object that would not start, and the only useful thing to say at that moment
- * is which lines are missing and which files they go in.
+ * The repository handle: the part of workerd's `ArtifactsRepo` core calls.
+ * Structural, so a consumer's generated runtime types need not carry the
+ * binding's own declarations for core's to compile against them.
+ */
+export interface ArtifactsRepoHandle {
+  createToken(
+    scope?: "write" | "read",
+    ttl?: number
+  ): Promise<{ plaintext: string }>;
+  revokeToken(tokenOrId: string): Promise<boolean>;
+  /** Only `remote` is read: the binding hands it out at creation and here. */
+  info(): Promise<{ remote: string }>;
+  readFile(args: { ref: string; path: string }): Promise<Blob | null>;
+  log(options?: {
+    ref?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ArtifactsCommit[]>;
+  [Symbol.dispose]?(): void;
+}
+
+/** The binding: the part of workerd's `Artifacts` core calls. */
+export interface ArtifactsBinding {
+  create(
+    name: string,
+    options?: { description?: string }
+  ): Promise<{ remote: string; token: string }>;
+  get(name: string): Promise<ArtifactsRepoHandle>;
+  delete(name: string): Promise<boolean>;
+}
+
+/**
+ * Thrown when `ARTIFACTS` is not bound: the wiring fault, named with its fix.
  */
 export class ArtifactsNotBoundError extends Error {
   constructor() {
     super(
-      `${ARTIFACTS_BINDING} is not bound. @dynamicagents/agents-core records every subagent ` +
-        "note on its run's transcript and posts a link, so the binding is required. " +
-        "In wrangler.jsonc, add " +
-        `{ "name": "${ARTIFACTS_BINDING}", "class_name": "Artifacts" } to ` +
-        'durable_objects.bindings and { "new_sqlite_classes": ["Artifacts"] } as the ' +
-        "next migration tag. In the Worker entry, add " +
-        '`export { Artifacts } from "@dynamicagents/agents-core/artifacts";`, and serve ' +
+      `${ARTIFACTS_BINDING} is not bound. @dynamicagents/agents-core keeps every ` +
+        "artifact an agent writes in Cloudflare Artifacts, so the binding is " +
+        "required. In wrangler.jsonc, add " +
+        `"artifacts": [{ "binding": "${ARTIFACTS_BINDING}", "namespace": "default" }]. ` +
+        "A Worker that exported an Artifacts Durable Object from core deletes the " +
+        'class with a migration tag carrying { "deleted_classes": ["Artifacts"] }. Serve ' +
         "the links from your fetch handler: `return (await " +
-        "handleArtifactRoute(request, env)) ?? yourRouter(request, env);` — " +
-        "without that delegation the object starts and every /a/<token> link " +
-        "falls through to routes that know nothing about it."
+        "handleArtifactRoute(request, env)) ?? yourRouter(request, env);`."
     );
     this.name = "ArtifactsNotBoundError";
   }
 }
 
 /**
- * The binding, or {@link ArtifactsNotBoundError}.
- *
- * Called at DO start — see `TaskHost.onStart` and `StepAgent.onStart` — so a
- * deployment that forgot
- * the binding fails before any request reaches a writer. The
- * runtime check survives the required type because `ArtifactsEnv` describes
- * what a consumer *declared*, and a `wrangler.jsonc` that never grew the
- * binding still typechecks against an `Env` that claims it.
+ * The binding, or {@link ArtifactsNotBoundError}. Checked at start
+ * (`StepAgent.onStart`) and again where it is used: `ArtifactsEnv` describes
+ * what a consumer declared, and a `wrangler.jsonc` that never grew the binding
+ * still typechecks against an `Env` that claims it.
  */
-export function assertArtifactsBound(
-  env: ArtifactsEnv
-): DurableObjectNamespace<Artifacts> {
-  const namespace = env.ARTIFACTS as
-    DurableObjectNamespace<Artifacts> | undefined;
-  if (!namespace) throw new ArtifactsNotBoundError();
-  return namespace;
-}
-
-/**
- * The stub for this deployment's artifacts object. See
- * {@link ARTIFACTS_OBJECT_NAME} for why there is only one, and
- * {@link assertArtifactsBound} for what an unbound namespace does here.
- */
-export function requireArtifactsStub(
-  env: ArtifactsEnv
-): DurableObjectStub<Artifacts> {
-  const namespace = assertArtifactsBound(env);
-  return namespace.get(namespace.idFromName(ARTIFACTS_OBJECT_NAME));
+export function assertArtifactsBound(env: ArtifactsEnv): ArtifactsBinding {
+  const binding = env.ARTIFACTS as Partial<ArtifactsBinding> | undefined;
+  if (
+    typeof binding?.create !== "function" ||
+    typeof binding.get !== "function"
+  ) {
+    throw new ArtifactsNotBoundError();
+  }
+  return binding as ArtifactsBinding;
 }

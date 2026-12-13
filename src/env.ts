@@ -27,7 +27,7 @@
  * that is simply misconfigured.
  */
 
-import type { Artifacts } from "./artifacts/do.js";
+import type { ArtifactsBinding } from "./artifacts/binding.js";
 
 /**
  * Workers AI, backing the chat loop (and whatever a plugin runs on it).
@@ -80,22 +80,16 @@ export interface A2ASecretsEnv {
 }
 
 /**
- * The artifacts object, holding what a run had to say.
- *
- * **Required**, because every sub-agent run writes to it: a labelled note
- * goes on the run's transcript and the thread gets a link, and there is no
- * per-deployment switch that turns that back into a thread full of notes. The
- * binding is therefore a structural assumption of core, checked once where a
- * missing one is cheap to say something useful about — see
- * {@link file://./artifacts/binding.ts assertArtifactsBound} — rather than an
- * `if` at each of the sites that writes.
- *
- * The class behind it is core's own and ships whole:
- * {@link file://./artifacts/do.ts Artifacts}, exported from the consumer's
- * Worker unchanged.
+ * Cloudflare Artifacts, where every artifact an agent writes is a repository.
+ * **Required**: an agent's tools and approvals use it, so a missing binding is
+ * a fault named at start, in
+ * {@link file://./artifacts/binding.ts assertArtifactsBound}, rather than an
+ * `if` at each site that writes.
  */
 export interface ArtifactsEnv {
-  ARTIFACTS: DurableObjectNamespace<Artifacts>;
+  ARTIFACTS: ArtifactsBinding;
+  /** Signs and verifies an artifact link: see `A2ASecretsEnv`. */
+  A2A_SIGNING_KEY: string;
 }
 
 /** The minimum an agent Worker must bind for core to function. */

@@ -23,8 +23,7 @@ import { isTerminalState, type Sql, type Transaction } from "../ledger.js";
  * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: a caller's host
  * keeps these rows across every version of this code. So the schema may only
  * grow in ways that statement already covers — a changed or added column needs
- * a versioned migration, as the Artifacts store keeps one
- * (`CURRENT_SCHEMA_VERSION` in `src/artifacts/store.ts`).
+ * a versioned migration.
  */
 
 /** The states a task can still move out of. */

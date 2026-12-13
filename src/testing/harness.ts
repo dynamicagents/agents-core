@@ -152,7 +152,8 @@ export interface AgentHarness {
    * captured instead of leaving the isolate.
    *
    * Returns a disposable — `using _ = harness.interceptGate()` — that restores
-   * the global on scope exit. Anything neither the JWKS nor the webhook 404s, so
+   * the global on scope exit. A call to `127.0.0.1`, a local simulator's, goes
+   * through; anything else that is neither the JWKS nor the webhook 404s, so
    * an unexpected outbound call fails loudly rather than hanging.
    */
   interceptGate(): Disposable;
@@ -421,7 +422,12 @@ export function createAgentHarness<TEnv>(
         input: RequestInfo | URL,
         init?: RequestInit
       ): Promise<Response> => {
-        const url = typeof input === "string" ? input : String(input);
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof Request
+              ? input.url
+              : String(input);
 
         // A gate's public JWKS. Without it every token fails to verify, and
         // every spec below it reports a 401 that has nothing to do with its subject.
@@ -441,6 +447,13 @@ export function createAgentHarness<TEnv>(
             )
           );
           return new Response(null, { status: 202 });
+        }
+
+        // A local simulator's, such as the Artifacts binding's git remote under
+        // miniflare: loopback is not the network. By address, since the
+        // agent's own test origin is `localhost`.
+        if (URL.parse(url)?.hostname === "127.0.0.1") {
+          return original(input, init);
         }
 
         // Anything else is a call this harness did not expect. 404 rather than

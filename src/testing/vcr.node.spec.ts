@@ -266,6 +266,30 @@ describe("routing", () => {
     const res = await vcr.outboundService(request("https://live.test/x"));
     expect(await res.text()).toBe("live");
   });
+
+  it("matches a host named without a port on any port, and one with a port on that port only", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("live"))
+    );
+    const vcr = playback({
+      allowNetworkHosts: ["127.0.0.1"],
+      handlers: {
+        "stub.test:8080": () => new Response("stub"),
+        "plain.test": () => new Response("plain")
+      }
+    });
+    const live = await vcr.outboundService(request("http://127.0.0.1:49152/x"));
+    expect(await live.text()).toBe("live");
+    const stub = await vcr.outboundService(request("http://stub.test:8080/x"));
+    expect(await stub.text()).toBe("stub");
+    const plain = await vcr.outboundService(
+      request("http://plain.test:7000/x")
+    );
+    expect(await plain.text()).toBe("plain");
+    const other = await vcr.outboundService(request("http://stub.test:9090/x"));
+    expect(other.status).not.toBe(200);
+  });
 });
 
 describe("recording", () => {

@@ -1,41 +1,37 @@
 /**
- * The two URLs an artifact has, and the one parser both sides read them with.
+ * The URLs under an artifact link, and the one parser that reads them.
  *
  * Dependency-free on purpose: the Worker edge matches these paths before it has
- * a binding in hand ({@link file://./route.ts handleArtifactRoute}), the Durable
- * Object matches the same pathname again when the request reaches it
- * ({@link file://./do.ts Artifacts}), and the emission helpers build the link a
- * thread is given ({@link file://./transcript.ts transcribeNote}). Three
- * readers, one grammar.
+ * verified anything ({@link file://./route.ts handleArtifactRoute}), and the
+ * agent builds the links a thread is given from the same prefix.
  */
 
 /** Path prefix every artifact URL sits under. */
 export const ARTIFACT_PATH_PREFIX = "/a/";
 
 /**
- * What a token is allowed to look like, applied at the edge before anything is
- * addressed by it.
- *
- * A token is the read secret and nothing else routes on it, so the grammar can
- * be as narrow as the minter makes it — see
- * {@link file://./store.ts mintArtifactToken}. Narrow is the point: a pathname
- * segment reaches `idFromName` unaltered, and refusing everything that is not
- * what this package mints means no request can address an object on a name it
- * chose.
+ * What a token is allowed to look like before it is verified: a compact JWS,
+ * three base64url segments (see {@link file://./link.ts verifyLink}).
  */
-const TOKEN = /^[0-9A-Za-z]{32,128}$/;
+const TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
-/** A matched artifact URL: the viewer page, or the event stream behind it. */
+/** The routes under a link, beside the page itself. */
+const SUBROUTES = ["events", "raw", "versions"] as const;
+
+/** A matched artifact URL. */
 export interface ArtifactRoute {
   token: string;
-  /** `page` is the viewer; `events` is its SSE stream. */
-  route: "page" | "events";
+  /**
+   * `page` is the viewer, or the markdown for a reader that is not a browser;
+   * `events` a transcript's stream; `raw` a document's file; `versions` a
+   * document's versions.
+   */
+  route: "page" | (typeof SUBROUTES)[number];
 }
 
 /**
- * Match `/a/<token>` and `/a/<token>/events`, or `null` for anything else —
- * including a well-formed path carrying a token this package could not have
- * minted.
+ * Match `/a/<token>` and the routes under it, or `null` for anything else,
+ * including a path whose token is not shaped as one.
  */
 export function parseArtifactPath(pathname: string): ArtifactRoute | null {
   if (!pathname.startsWith(ARTIFACT_PATH_PREFIX)) return null;
@@ -45,8 +41,8 @@ export function parseArtifactPath(pathname: string): ArtifactRoute | null {
   const tail = slash === -1 ? "" : rest.slice(slash);
   if (!TOKEN.test(token)) return null;
   if (tail === "" || tail === "/") return { token, route: "page" };
-  if (tail === "/events") return { token, route: "events" };
-  return null;
+  const sub = SUBROUTES.find((r) => tail === `/${r}`);
+  return sub ? { token, route: sub } : null;
 }
 
 /** The shareable link for one artifact, on the origin serving its route. */

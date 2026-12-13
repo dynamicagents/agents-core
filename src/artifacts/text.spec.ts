@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
-import type { ArtifactContents } from "./do.js";
 import {
-  artifactMarkdown,
-  artifactMarkdownResponse,
-  wantsHtml
+  documentMarkdown,
+  markdownResponse,
+  notFoundResponse,
+  transcriptMarkdown,
+  wantsHtml,
+  type DocumentContents,
+  type TranscriptContents
 } from "./text.js";
 
 /**
@@ -13,12 +16,24 @@ import {
  * to show that the route reaches it.
  */
 
-const contents = (over: Partial<ArtifactContents> = {}): ArtifactContents => ({
-  kind: "discovery-report",
-  owner: "custom:1:someone",
+const contents = (
+  over: Partial<TranscriptContents> = {}
+): TranscriptContents => ({
   status: null,
-  locked: false,
   entries: [],
+  ...over
+});
+
+const V1 = "1".repeat(40);
+const V2 = "2".repeat(40);
+
+const document = (over: Partial<DocumentContents> = {}): DocumentContents => ({
+  title: "Plan",
+  format: "markdown",
+  version: V2,
+  live: V2,
+  approved: null,
+  text: "# The plan\n\nShip it.",
   ...over
 });
 
@@ -54,55 +69,30 @@ describe("wantsHtml", () => {
   });
 });
 
-describe("artifactMarkdown", () => {
-  it("opens with the kind in front matter, and no status key for a status it has not got", () => {
-    expect(artifactMarkdown(contents())).toMatch(
-      /^---\nartifact: "discovery-report"\n---\n/
+describe("transcriptMarkdown", () => {
+  it("opens with what it is in front matter, and no status key for a status it has not got", () => {
+    expect(transcriptMarkdown(contents())).toMatch(
+      /^---\nartifact: "transcript"\n---\n/
     );
-    expect(artifactMarkdown(contents())).not.toContain("status:");
+    expect(transcriptMarkdown(contents())).not.toContain("status:");
   });
 
-  it("names the status an artifact finished in", () => {
-    expect(artifactMarkdown(contents({ status: "filed" }))).toContain(
-      'status: "filed"'
+  it("names the status a run settled in", () => {
+    expect(transcriptMarkdown(contents({ status: "completed" }))).toContain(
+      'status: "completed"'
     );
-  });
-
-  it("says nothing about the owner, which is a writer's business and not a reader's", () => {
-    // A reader holds the link and nothing else, and the owner is the caller key
-    // of whoever opened the page. The document is what anybody holding the link
-    // gets, so the one field that is about authorization stays out of it.
-    const markdown = artifactMarkdown(
-      contents({ owner: "custom:7:analytics" })
-    );
-
-    expect(markdown).not.toContain("custom:7:analytics");
-    expect(markdown).not.toContain("owner");
-  });
-
-  it("quotes and escapes both fields, since each is a writer's string", () => {
-    // `artifact: a: b` is not YAML, and nothing validates a kind or a status,
-    // so the quoting is what keeps the block parseable rather than a style.
-    const markdown = artifactMarkdown(
-      contents({ kind: 'a "kind": \\x', status: "filed: 3\nof 4\u0007" })
-    );
-
-    expect(markdown).toContain('artifact: "a \\"kind\\": \\\\x"');
-    // A break cannot stay a break inside a scalar, and a control character is
-    // outside YAML's printable set, so each goes in as an escape.
-    expect(markdown).toContain('status: "filed: 3\\nof 4\\x07"');
   });
 
   it("says when nothing has been recorded", () => {
     // A real state, and front matter with nothing under it reads as the
     // reader's own mistake.
-    expect(artifactMarkdown(contents())).toContain(
-      "Nothing has been recorded on this artifact."
+    expect(transcriptMarkdown(contents())).toContain(
+      "Nothing has been recorded on this transcript."
     );
   });
 
   it("writes each note under a frame line naming who wrote it and when, with its text as recorded", () => {
-    const markdown = artifactMarkdown(
+    const markdown = transcriptMarkdown(
       contents({
         entries: [
           {
@@ -120,7 +110,7 @@ describe("artifactMarkdown", () => {
     expect(markdown).toContain("# The run\n\nIt ran.");
     expect(markdown).toContain("**coder 1** · 2026-10-22T09:30:00.000Z");
     expect(markdown).not.toContain(
-      "Nothing has been recorded on this artifact."
+      "Nothing has been recorded on this transcript."
     );
   });
 
@@ -128,7 +118,7 @@ describe("artifactMarkdown", () => {
     // The property the whole shape exists for: a reader needs no rule about
     // levels, because the document's own words are front matter, a rule and a
     // bold line. A note that writes `#` is therefore safe to write it.
-    const markdown = artifactMarkdown(
+    const markdown = transcriptMarkdown(
       contents({
         status: "filed",
         entries: [
@@ -155,7 +145,7 @@ describe("artifactMarkdown", () => {
   });
 
   it("takes a card's title and status, and leaves its sections out", () => {
-    const markdown = artifactMarkdown(
+    const markdown = transcriptMarkdown(
       contents({
         entries: [
           {
@@ -185,7 +175,7 @@ describe("artifactMarkdown", () => {
     // A result half need not carry a title: core's sub-agent repeats the tool's
     // name on both halves, and plugins' `claude-code` completes a card with
     // `{ ref, status, sections }` alone.
-    const markdown = artifactMarkdown(
+    const markdown = transcriptMarkdown(
       contents({
         entries: [
           {
@@ -211,7 +201,7 @@ describe("artifactMarkdown", () => {
     // matter's own closing delimiter, that the notes are in the order recorded,
     // and that a document somebody pipes into a file ends the way a file does.
     expect(
-      artifactMarkdown(
+      transcriptMarkdown(
         contents({
           status: "filed",
           entries: [
@@ -228,7 +218,7 @@ describe("artifactMarkdown", () => {
       )
     ).toBe(
       [
-        '---\nartifact: "discovery-report"\nstatus: "filed"\n---',
+        '---\nartifact: "transcript"\nstatus: "filed"\n---',
         "**report** · 2026-10-22T09:30:00.000Z",
         "It ran.",
         "---",
@@ -239,9 +229,49 @@ describe("artifactMarkdown", () => {
   });
 });
 
-describe("artifactMarkdownResponse", () => {
+describe("documentMarkdown", () => {
+  it("says which version it is, and whether it is the live one or the approved one", () => {
+    expect(documentMarkdown(document({ approved: V2 }))).toBe(
+      [
+        "---",
+        'title: "Plan"',
+        `version: "${V2}"`,
+        "live: true",
+        "approved: true",
+        "---",
+        "",
+        "# The plan",
+        "",
+        "Ship it.",
+        ""
+      ].join("\n")
+    );
+    const earlier = documentMarkdown(
+      document({ version: V1, approved: V2, text: "the first" })
+    );
+    expect(earlier).toContain("live: false\napproved: false");
+    expect(earlier).toContain("the first");
+  });
+
+  it("quotes and escapes the title, since it is a writer's string", () => {
+    // `title: Plan: v2` is not YAML, and nothing validates a title, so the
+    // quoting is what keeps the block parseable rather than a style.
+    expect(
+      documentMarkdown(document({ title: 'a "plan": v2\nof 4\u0007' }))
+    ).toContain('title: "a \\"plan\\": v2\\nof 4\\x07"');
+  });
+
+  it("fences an HTML document past any run of backticks in it", () => {
+    const markdown = documentMarkdown(
+      document({ format: "html", text: "<pre>````</pre>" })
+    );
+    expect(markdown).toContain("\n`````html\n<pre>````</pre>\n`````\n");
+  });
+});
+
+describe("the responses", () => {
   it("answers markdown, uncached and unindexed", async () => {
-    const response = artifactMarkdownResponse(contents({ status: "filed" }));
+    const response = markdownResponse("# hi\n");
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe(
@@ -249,17 +279,15 @@ describe("artifactMarkdownResponse", () => {
     );
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
-    expect(await response.text()).toContain('status: "filed"');
+    expect(await response.text()).toBe("# hi\n");
   });
 
-  it("names both reasons a token holds nothing", async () => {
-    // A reader cannot tell them apart and they lead opposite places, so the
-    // one branch where a browser would have been told something says it too.
-    const response = artifactMarkdownResponse(null);
+  it("names both reasons a link opens nothing", async () => {
+    // A reader cannot tell them apart and they lead opposite places.
+    const response = notFoundResponse();
 
     expect(response.status).toBe(404);
-    // Plain, since a sentence is not a document, and otherwise what the
-    // artifact itself answers with.
+    // Plain, since a sentence is not a document.
     expect(response.headers.get("content-type")).toBe(
       "text/plain; charset=utf-8"
     );
@@ -267,6 +295,6 @@ describe("artifactMarkdownResponse", () => {
     expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
     const said = await response.text();
     expect(said).toContain("the link is wrong");
-    expect(said).toContain("retention");
+    expect(said).toContain("expired");
   });
 });

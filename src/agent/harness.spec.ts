@@ -298,9 +298,23 @@ describe("an ask from a tool the session's loop does not hold", () => {
     });
     expect(
       await agent.toolAsk(contextId, "d", {
-        questions: [{ question: "Approve?", artifact: "no-such-artifact" }]
+        questions: [
+          {
+            question: "Approve?",
+            artifact: "no-such-artifact",
+            version: "0".repeat(40)
+          }
+        ]
       })
     ).toEqual({ asked: false, reason: UNAPPROVABLE_ARTIFACT });
+    expect(
+      await agent.toolAsk(contextId, "e", {
+        questions: [{ question: "Approve?", artifact: "no-such-artifact" }]
+      })
+    ).toEqual({
+      asked: false,
+      reason: expect.stringMatching(/names its artifact and the version/)
+    });
   });
 });
 
