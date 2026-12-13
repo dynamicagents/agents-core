@@ -504,18 +504,22 @@ and whether that version is live and approved; `/a/<token>/versions` lists them 
 **A link is a token signed with `A2A_SIGNING_KEY`.** It names what it opens and when it
 stops, and anyone holding it can read that. It carries a `typ` of its own and none of
 the `jku`, `aud` or `iss` a caller's token carries, so it never passes as one. Rotating
-the key ends every link signed with the old one.
+the key ends every link signed with the old one, the link `artifact_create` returned
+included; an approval asked after it carries a link signed with the new key.
 
 **Every agent binds `ARTIFACTS`**, and serves the links from its fetch handler. A step
 agent that starts without the binding throws `ArtifactsNotBoundError` naming both,
 because without the delegation every link falls through to your own routes. A Worker
 that exports an `Artifacts` Durable Object from core deletes the class with a migration,
-which deletes the transcripts it held, so their links stop opening.
+which deletes the transcripts it held, so their links stop opening, and removes the
+Durable Object binding it held under the same name, since two bindings cannot share one.
 
 ```jsonc
 // wrangler.jsonc
 "artifacts": [{ "binding": "ARTIFACTS", "namespace": "default" }],
 // Only where the Worker exported core's Artifacts object; the tag is your next one.
+// Its { "name": "ARTIFACTS", "class_name": "Artifacts" } entry under
+// durable_objects.bindings goes too.
 "migrations": [{ "tag": "v5", "deleted_classes": ["Artifacts"] }]
 ```
 

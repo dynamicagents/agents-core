@@ -157,9 +157,10 @@ function approvalVerdict(
  * effect, from the option ids, whatever the words say. An approval marks the
  * version asked about; a rejection or a comment marks nothing.
  *
- * One that did not mark its version names no reason, for the one
- * {@link UNAPPROVABLE_ARTIFACT} gives none: the artifact expired, or the
- * question was asked before approvals named versions.
+ * One whose version does not hold the mark says why only as far as the agent
+ * can tell, as {@link UNAPPROVABLE_ARTIFACT} does: the artifact is gone or not
+ * this identity's, the question named no version, or a later approval of the
+ * artifact holds the mark.
  */
 export function approvalNote(
   question: HitlApprovalQuestion,
@@ -176,7 +177,7 @@ export function approvalNote(
     return `${which} was a comment, neither approving nor rejecting: no version is marked approved by it.`;
   }
   if (!marked || version === null) {
-    return `${which} was an approval, but it marked nothing: the artifact is gone, or not yours.`;
+    return `${which} was an approval, but its version does not hold the mark: the artifact is gone or not yours, or a later approval of it holds the mark.`;
   }
   return `${which} marked version ${version} approved. An edit after it makes a new version, which needs approving again.`;
 }

@@ -14,6 +14,7 @@ import {
   repositoryName
 } from "./repo.js";
 import { handleArtifactRoute } from "./route.js";
+import type { TranscriptNote, TranscriptPage } from "./transcript.js";
 
 /**
  * The delegation a Worker's `fetch` makes, driven directly rather than
@@ -21,7 +22,8 @@ import { handleArtifactRoute } from "./route.js";
  * the difference between a helper a router can sit in front of and a mount
  * that changes what that router answers. The real binding is passed, so a
  * document is served end to end from the simulator. A transcript's routes are
- * driven through a real run in `../agent/agent.spec.ts`.
+ * driven through a real run in `../agent/agent.spec.ts`, and below over pages
+ * a spec writes.
  */
 
 const artifactsEnv = env as unknown as ArtifactsEnv;
@@ -129,6 +131,57 @@ describe("a document's link", () => {
     const { repo, url } = await twoVersions();
     await binding.delete(repo);
     expect((await serve(`${url}/versions`))?.status).toBe(404);
+  });
+});
+
+/**
+ * A transcript's stream over an identity whose pages a spec writes, for what a
+ * real run is too short to show: a session read across more than one page.
+ */
+describe("a transcript's stream", () => {
+  it("opens a run that already ended as ended, while it reads the rest of the session", async () => {
+    const note = {
+      type: "note",
+      runId: "run-1",
+      key: "k",
+      label: "child 0",
+      text: "done it",
+      at: Date.now(),
+      seq: 5
+    } as TranscriptNote;
+    const pages: TranscriptPage[] = [
+      {
+        gone: false,
+        notes: [note],
+        cursor: 100,
+        more: true,
+        ended: { status: "done", text: "done" }
+      },
+      { gone: false, notes: [], cursor: 150, more: false, ended: null }
+    ];
+    const identity = {
+      __unsafe_ensureInitialized: async () => {},
+      transcript: async () => pages.shift() ?? pages[0]
+    };
+    const ns = { idFromName: (name: string) => name, get: () => identity };
+    const token = await link({
+      kind: "transcript",
+      agent: { binding: "PAGED_IDENTITY", name: "identity" },
+      session: "session",
+      runId: "run-1",
+      from: 0
+    });
+
+    const response = await handleArtifactRoute(
+      new Request(`${ORIGIN}/a/${token}/events`),
+      { ...artifactsEnv, PAGED_IDENTITY: ns } as unknown as ArtifactsEnv
+    );
+    const frames = (await response!.text()).split("\n\n");
+    const ready = frames.find((frame) => frame.startsWith("event: ready"));
+    expect(ready).toContain('"status":"completed"');
+    expect(frames.some((frame) => frame.startsWith("event: settled"))).toBe(
+      true
+    );
   });
 });
 

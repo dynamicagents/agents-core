@@ -18,9 +18,11 @@ interface Frame {
 }
 
 class FakeEventSource {
+  static readonly CLOSED = 2;
   static last: FakeEventSource | undefined;
   readonly listeners = new Map<string, ((frame: Frame) => void)[]>();
   onerror: (() => void) | null = null;
+  readyState = 0;
   closed = false;
 
   constructor(readonly url: string) {
@@ -63,6 +65,7 @@ function load(
   const document = window.document;
   document.body.innerHTML = BODY;
   const timers: (() => void)[] = [];
+  const later: (() => void)[] = [];
   new Function(
     "document",
     "window",
@@ -71,6 +74,7 @@ function load(
     "navigator",
     "fetch",
     "setInterval",
+    "setTimeout",
     SCRIPT
   )(
     document,
@@ -79,15 +83,23 @@ function load(
     FakeEventSource,
     window.navigator,
     fetch,
-    (fn: () => void) => timers.push(fn)
+    (fn: () => void) => timers.push(fn),
+    (fn: () => void) => later.push(fn)
   );
-  return { window, document, timers };
+  return { window, document, timers, later };
 }
 
-/** A page on a fresh DOM, its stream opened and ready on a live transcript. */
-function page(status: string | null = null) {
-  const { document, timers } = load(
-    `https://agent.test/a/${token({ kind: "transcript" })}`
+/**
+ * A page on a fresh DOM, its stream opened and ready on a transcript, live
+ * unless `status` says how its run ended, its probes answered by `fetch`.
+ */
+function page(
+  status: string | null = null,
+  fetch?: (url: string) => Promise<Response>
+) {
+  const { document, timers, later } = load(
+    `https://agent.test/a/${token({ kind: "transcript" })}`,
+    fetch
   );
   const stream = FakeEventSource.last!;
   stream.emit("ready", { kind: "transcript", status, now: Date.now() });
@@ -109,6 +121,8 @@ function page(status: string | null = null) {
     document,
     stream,
     entry,
+    later,
+    status: () => document.getElementById("status")!.textContent,
     tick: () => timers.forEach((fn) => fn()),
     cards: () => [...document.querySelectorAll(".card")]
   };
@@ -342,6 +356,54 @@ describe("the viewer", () => {
     stream.emit("ready", { kind: "transcript", status: null, now: Date.now() });
     stream.onerror!();
     expect(status()).toBe("reconnecting");
+  });
+
+  /**
+   * A reconnect answered with anything but the stream is one the browser never
+   * tries again, announced close or not: only a probe tells a transcript gone
+   * from a fault.
+   */
+  it("says the link opens nothing when the browser gives up on a reconnect", async () => {
+    const { stream, status } = page(null, () =>
+      Promise.resolve(new Response(null, { status: 404 }))
+    );
+    stream.emit("resume", {});
+    stream.readyState = FakeEventSource.CLOSED;
+    stream.onerror!();
+    await vi.waitFor(() => expect(status()).toBe("not found"));
+  });
+
+  it("opens a new stream after a failed reconnect, showing nothing twice", async () => {
+    const { document, stream, entry, later } = page(null, () =>
+      Promise.resolve(new Response(null, { status: 503 }))
+    );
+    entry("one");
+    stream.readyState = FakeEventSource.CLOSED;
+    stream.onerror!();
+    await vi.waitFor(() => expect(later).toHaveLength(1));
+
+    later[0]!();
+    const reopened = FakeEventSource.last!;
+    expect(reopened).not.toBe(stream);
+    reopened.emit("ready", {
+      kind: "transcript",
+      status: null,
+      now: Date.now()
+    });
+    reopened.emit("entry", {
+      sequence: 1,
+      label: "child 0",
+      text: "one",
+      at: Date.now()
+    });
+    expect(document.querySelectorAll(".prose")).toHaveLength(1);
+    expect(document.getElementById("status")!.textContent).toBe("live");
+  });
+
+  it("opens a run that already ended as ended, before it settles", () => {
+    const { status, entry } = page("completed");
+    entry("late");
+    expect(status()).toBe("completed");
   });
 
   it("says how long the stream has been quiet while live, and nothing once settled", () => {

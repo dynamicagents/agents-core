@@ -724,35 +724,51 @@ const SCRIPT = `
   // transient failure throws away the native reconnect and the Last-Event-ID
   // replay behind it, under the words "not found".
   var probing = false;
+  // What to do once the probe finds the transcript there.
+  var otherwise = null;
+  // How long before a stream the browser gave up on is opened again, doubled
+  // on each failure until one opens, so a lasting fault is not asked every
+  // second.
+  var reopenMs = 1000;
 
-  function probeGone() {
+  function probeGone(then) {
+    if (then) otherwise = then;
     if (probing) return;
     probing = true;
+    function settle(status) {
+      probing = false;
+      var next = otherwise;
+      otherwise = null;
+      if (status === 404) gone();
+      else if (next) next();
+    }
     fetch(eventsUrl, { cache: "no-store" }).then(
       function (response) {
-        probing = false;
         // A probe that found the stream must not hold it open.
         if (response.body) response.body.cancel();
-        if (response.status === 404) gone();
+        settle(response.status);
       },
       function () {
-        probing = false;
+        settle(0);
       }
     );
   }
 
   function transcriptMode() {
+    resuming = false;
     stream = new EventSource(eventsUrl);
 
     stream.addEventListener("${ARTIFACT_EVENTS.ready}", function (event) {
       var data = JSON.parse(event.data);
       ready = true;
       resuming = false;
+      reopenMs = 1000;
       if (typeof data.now === "number") skew = Date.now() - data.now;
       live = !data.status;
       kindEl.textContent = data.kind.replace(/-/g, " ");
       document.title = kindEl.textContent;
-      if (!data.status) setStatus("live", "live");
+      if (data.status) setStatus(data.status, data.status);
+      else setStatus("live", "live");
     });
 
     stream.addEventListener("${ARTIFACT_EVENTS.entry}", function (event) {
@@ -782,6 +798,17 @@ const SCRIPT = `
     });
 
     stream.onerror = function () {
+      // The browser gave up: a reconnect was answered with something other
+      // than the stream, which it never tries again. Gone is a 404; anything
+      // else opens a new stream, which reads from the start what this page
+      // then shows once.
+      if (stream.readyState === EventSource.CLOSED) {
+        setStatus(ready ? "live" : "pending", "reconnecting");
+        return probeGone(function () {
+          setTimeout(transcriptMode, reopenMs);
+          reopenMs = Math.min(reopenMs * 2, 30000);
+        });
+      }
       // A close the server announced: the reconnect is already on its way.
       if (resuming) return;
       // Past "ready" the transcript is known to exist, so there is nothing to

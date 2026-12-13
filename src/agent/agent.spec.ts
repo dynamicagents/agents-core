@@ -17,7 +17,10 @@ import {
 } from "../testing/harness.js";
 import { TEST_TENANT } from "../testing/auth.js";
 import type { ArtifactEntry } from "../artifacts/events.js";
+import { decodeJwt } from "jose";
 import { handleArtifactRoute } from "../artifacts/route.js";
+import { signLink, type LinkClaims } from "../artifacts/link.js";
+import { artifactViewerUrl } from "../artifacts/path.js";
 import type { ArtifactsEnv } from "../env.js";
 import { askedVersion } from "./artifacts.js";
 import { ASKED, UNAPPROVABLE_ARTIFACT } from "./tools.js";
@@ -218,7 +221,6 @@ async function cancel(harness: AgentHarness, taskId: string) {
   if (body.error) throw new Error(body.error.message);
 }
 
-/** The note entries on a transcript — a run's id, by default — oldest first. */
 /** The links a task's thread was given to its runs' transcripts. */
 function transcriptLinks(harness: AgentHarness, taskId: string): string[] {
   return working(harness, taskId).filter((text) => text.includes("/a/"));
@@ -233,6 +235,7 @@ async function transcriptOf(
   link: string,
   lastEventId?: string
 ): Promise<{
+  status: number | undefined;
   entries: ArtifactEntry[];
   settled: string | null;
   ids: string[];
@@ -243,10 +246,11 @@ async function transcriptOf(
     }),
     testEnv as unknown as ArtifactsEnv
   );
-  const read = { entries: [] as ArtifactEntry[], settled: null, ids: [] } as {
-    entries: ArtifactEntry[];
-    settled: string | null;
-    ids: string[];
+  const read = {
+    status: response?.status,
+    entries: [] as ArtifactEntry[],
+    settled: null as string | null,
+    ids: [] as string[]
   };
   if (response?.status !== 200) return read;
   for (const frame of (await response.text()).split("\n\n")) {
@@ -935,6 +939,37 @@ describe("asking the caller to approve an artifact", () => {
   });
 
   /**
+   * A first relay that pushed and stopped before recording it, relayed again
+   * after a later answer marked the artifact: the later mark stands.
+   */
+  it("keeps a later approval when an interrupted one is relayed again", async () => {
+    const { agent, stub } = harnessFor("approve-interrupted");
+    const { artifact, version } = await plan(stub);
+    const edited = await stub().artifactEdit("spec", {
+      artifact,
+      base_version: version,
+      edits: [{ old_text: "the plan", new_text: "a later plan" }]
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+
+    await runInDurableObject(agent, async (instance: TestAgent) => {
+      const store = instance.artifactStore;
+      expect(await store.approveOnce("job:r0:q1", artifact, version)).toBe(
+        true
+      );
+      instance.sql`INSERT INTO da_artifact_approvals (answer, repo, marked, at)
+        VALUES ('job:r1:q1', ${artifact}, NULL, ${Date.now()})`;
+      expect(
+        await store.approveOnce("job:r2:q1", artifact, edited.version)
+      ).toBe(true);
+      expect(await store.approveOnce("job:r1:q1", artifact, version)).toBe(
+        false
+      );
+    });
+    expect(await approvedOf(stub, artifact)).toBe(edited.version);
+  });
+
+  /**
    * The model asks the way its history shows asking. An answered question
    * left there as prose (no tool, no artifact) is an example of asking in
    * prose, and a model shown enough of them stops calling the tool.
@@ -1092,10 +1127,7 @@ describe("asking the caller to approve an artifact", () => {
     expect(await approvedOf(owner.stub, artifact)).toBeNull();
   });
 
-  /**
-   * An id asked before approvals named versions has no version to mark, so
-   * its answer is delivered and marks nothing.
-   */
+  /** An approval's id is `<artifact>@<version>`: anything else marks nothing. */
   it("reads no version from an id that names none", () => {
     expect(askedVersion("a-1@abc")).toEqual({
       artifact: "a-1",
@@ -1420,12 +1452,60 @@ describe("a run's transcript", () => {
     const [one] = transcriptLinks(harness, first.id);
     const [two] = transcriptLinks(harness, second.id);
     expect(one).not.toBe(two);
-    expect((await transcriptOf(one!)).entries[0]?.text).toBe(
-      "working on sleep:1"
-    );
+    // The first run's page reads on through the second's events, and keeps
+    // none of them.
+    expect(
+      (await transcriptOf(one!)).entries.map((entry) => entry.text)
+    ).toEqual(["working on sleep:1", "child_sleep", "child_sleep"]);
     expect(
       (await transcriptOf(two!)).entries.map((entry) => entry.text)
     ).toEqual(["working on sleep:2", "child_sleep", "child_sleep"]);
+  });
+
+  it("is the run's notes as markdown to a reader that did not ask for HTML", async () => {
+    const { harness } = harnessFor("pages-markdown");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("delegate:sleep:1");
+    await harness.waitForTerminal(accepted.id);
+    const [link] = transcriptLinks(harness, accepted.id);
+    const response = await handleArtifactRoute(
+      new Request(link!, { headers: { accept: "text/markdown" } }),
+      testEnv as unknown as ArtifactsEnv
+    );
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toMatch(/^text\/markdown/);
+    const text = await response!.text();
+    expect(text).toContain("working on sleep:1");
+    expect(text).toContain("completed");
+  });
+
+  /** A link names its session, which the identity may no longer hold. */
+  it("opens nothing for a session its identity does not hold", async () => {
+    const { harness } = harnessFor("pages-gone");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("delegate:sleep:1");
+    await harness.waitForTerminal(accepted.id);
+    const [link] = transcriptLinks(harness, accepted.id);
+    const origin = link!.slice(0, link!.lastIndexOf("/a/"));
+    const { exp, iat: _iat, ...claims } = decodeJwt(link!.split("/a/")[1]!);
+    const elsewhere = artifactViewerUrl(
+      origin,
+      await signLink(
+        testEnv.A2A_SIGNING_KEY,
+        { ...claims, session: "a-session-never-held" } as LinkClaims,
+        exp! * 1000
+      )
+    );
+
+    expect((await transcriptOf(link!)).status).toBe(200);
+    expect((await transcriptOf(elsewhere)).status).toBe(404);
+    const page = await handleArtifactRoute(
+      new Request(elsewhere, { headers: { accept: "text/markdown" } }),
+      testEnv as unknown as ArtifactsEnv
+    );
+    expect(page?.status).toBe(404);
   });
 
   /**

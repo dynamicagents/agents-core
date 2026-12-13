@@ -1287,8 +1287,9 @@ export abstract class ThinkSessionAgent<
         this.runs.text(runId, labelSubagentNote(note.text, source), note.key);
       }
     } else if (run && !this.runs.hasEvent(linkKey)) {
-      // Signed to when the session's events are swept, which takes the
-      // transcript with them.
+      // Signed to when the run's first event may be swept: the identity reads
+      // a transcript missing its start as gone.
+      const start = this.runs.start(runId);
       const token = await signLink(
         this.env.A2A_SIGNING_KEY,
         {
@@ -1296,9 +1297,9 @@ export abstract class ThinkSessionAgent<
           agent: run.reportTo,
           session: this.name,
           runId,
-          from: this.runs.before(runId)
+          from: start.before
         },
-        Date.now() + TASK_RETENTION_MS
+        start.at + TASK_RETENTION_MS
       );
       this.runs.textOnce(runId, artifactViewerUrl(origin, token), linkKey);
     }

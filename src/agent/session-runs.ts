@@ -708,13 +708,18 @@ export class SessionRuns {
     });
   }
 
-  /** The number before the run's first event: where its transcript starts. */
-  before(runId: string): number {
+  /**
+   * Where the run's transcript starts: the number before its first event, and
+   * when that event was written, from which {@link sweep} may delete it.
+   */
+  start(runId: string): { before: number; at: number } {
     this.#ensure();
-    const first = this.sql<{ seq: number | null }>`
-      SELECT MIN(seq) AS seq FROM da_harness_events WHERE run_id = ${runId}`[0]
-      ?.seq;
-    return first === null || first === undefined ? 0 : first - 1;
+    const first = this.sql<{ seq: number; created_at: number }>`
+      SELECT seq, created_at FROM da_harness_events WHERE run_id = ${runId}
+      ORDER BY seq LIMIT 1`[0];
+    return first
+      ? { before: first.seq - 1, at: first.created_at }
+      : { before: 0, at: Date.now() };
   }
 
   /**
@@ -757,9 +762,7 @@ export class SessionRuns {
 
   /**
    * The oldest unsent events, with where each goes. A note goes without its
-   * card: its receiver does nothing with one, and a card is as large as
-   * {@link file://../artifacts/detail.ts ENTRY_DETAIL_MAX_CHARS} allows. The
-   * transcript reads the whole note through {@link events}.
+   * card, as {@link file://../contract/harness.ts HarnessEventSink} says.
    */
   unsent(limit: number): { reportTo: HarnessAddress; event: HarnessEvent }[] {
     this.#ensure();

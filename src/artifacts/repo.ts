@@ -254,20 +254,19 @@ export async function liveVersion(
   );
 }
 
-/** The approved version, or `null` when nothing was approved. */
+/**
+ * The approved version, or `null` when nothing was approved. The binding
+ * answers a ref it cannot resolve with an empty log, so what it throws is a
+ * fault, and is thrown on.
+ */
 export async function approvedVersion(
   binding: ArtifactsBinding,
   repo: string
 ): Promise<string | null> {
   return (
-    (await withRepo(binding, repo, async (handle) => {
-      try {
-        return latest(await handle.log({ ref: APPROVED_BRANCH, limit: 1 }));
-      } catch {
-        // No such branch yet: nothing approved.
-        return null;
-      }
-    })) ?? null
+    (await withRepo(binding, repo, async (handle) =>
+      latest(await handle.log({ ref: APPROVED_BRANCH, limit: 1 }))
+    )) ?? null
   );
 }
 
@@ -280,12 +279,10 @@ export async function readVersion(
 ): Promise<string | null> {
   return (
     (await withRepo(binding, repo, async (handle) => {
-      try {
-        const blob = await handle.readFile({ ref: version, path });
-        return blob ? await blob.text() : null;
-      } catch {
-        return null;
-      }
+      // `null` from the binding is a ref or path that does not resolve: what
+      // it throws is a fault, which must not read as a deleted artifact.
+      const blob = await handle.readFile({ ref: version, path });
+      return blob ? await blob.text() : null;
     })) ?? null
   );
 }
@@ -341,7 +338,8 @@ export async function commitEdit(
  * Move `approved` onto `version`. The live version is a tip the remote
  * advertises, so its push sends no objects and needs none here. One that is
  * no longer a tip is fetched first, with the history before it, so the push
- * can walk from it. `false` for no repository.
+ * can walk from it; so is the live one when an edit lands before its push.
+ * `false` for no repository.
  */
 export async function approveVersion(
   binding: ArtifactsBinding,
@@ -352,37 +350,49 @@ export async function approveVersion(
     const { remote: url } = await handle.info();
     const tip = latest(await handle.log({ ref: "main", limit: 1 }));
     await withWriteToken(handle, async (token) => {
-      const fs = memoryFs();
-      if (version === tip) {
-        await git.init({ fs, dir: DIR });
-      } else {
-        await git.clone({
+      const mark = async (fs: ReturnType<typeof memoryFs>) => {
+        await git.writeRef({
+          fs,
+          dir: DIR,
+          ref: `refs/heads/${APPROVED_BRANCH}`,
+          value: version,
+          force: true
+        });
+        await git.push({
           fs,
           http,
           dir: DIR,
           url,
-          ref: "main",
-          singleBranch: true,
-          noCheckout: true,
+          ref: APPROVED_BRANCH,
+          force: true,
           onAuth: auth(token)
         });
+      };
+      if (version === tip) {
+        const fs = memoryFs();
+        await git.init({ fs, dir: DIR });
+        try {
+          return await mark(fs);
+        } catch (err) {
+          // An edit moved `main` since it was read: the remote no longer
+          // advertises this version, so the walk needs it here.
+          if ((err as { code?: unknown } | null)?.code !== "NotFoundError") {
+            throw err;
+          }
+        }
       }
-      await git.writeRef({
-        fs,
-        dir: DIR,
-        ref: `refs/heads/${APPROVED_BRANCH}`,
-        value: version,
-        force: true
-      });
-      await git.push({
+      const fs = memoryFs();
+      await git.clone({
         fs,
         http,
         dir: DIR,
         url,
-        ref: APPROVED_BRANCH,
-        force: true,
+        ref: "main",
+        singleBranch: true,
+        noCheckout: true,
         onAuth: auth(token)
       });
+      await mark(fs);
     });
     return true;
   });

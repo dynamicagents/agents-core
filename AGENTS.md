@@ -351,11 +351,10 @@ nowhere else.
 612 tests on 4.1.12, the run reports 31 files passed and 1 failed of 40, and 438
 passed and 1 failed of the 439 tests it counts at all: eight files report no
 assertion whatever, taking 173 tests with them uncounted, and workerd logs the
-1009 reason above once for each. Six of the eight are
+1009 reason above once for each. Among them are
 `src/a2a/cross-gate.spec.ts`, `src/agent/step-jobs.spec.ts`,
 `src/alarm/index.spec.ts`, `src/artifacts/boot.spec.ts`,
-`src/task/tasks.spec.ts` and `src/workflow/workflow.spec.ts`; the other two
-drove an artifact Durable Object this package no longer has. **Why those, and
+`src/task/tasks.spec.ts` and `src/workflow/workflow.spec.ts`. **Why those, and
 not others, is still not established**, though every one of them drives a
 Durable Object through many round trips, which is the shape the reason suggests.
 

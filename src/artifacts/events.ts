@@ -13,7 +13,10 @@ import type { ArtifactEntryDetail } from "./detail.js";
 
 /** One note on a transcript, as the stream and the markdown carry it. */
 export interface ArtifactEntry {
-  /** The session event's number, and the SSE event id. */
+  /**
+   * The session event's number, by which the page keeps a note once however
+   * often it is sent.
+   */
   sequence: number;
   /** Who wrote it, as the viewer prints it beside the text. */
   label: string;
@@ -33,9 +36,12 @@ export interface ArtifactEntry {
  * and the two then cannot be told apart.
  */
 export const ARTIFACT_EVENTS = {
-  /** The transcript itself: its kind, and its status if it has already settled. */
+  /** The transcript itself: its kind, and its status if the run has already ended. */
   ready: "ready",
-  /** One appended note. Carries the sequence as the SSE event id. */
+  /**
+   * One appended note. Carries the sequence as the SSE event id until the
+   * run's end is read: see {@link file://./route.ts transcriptStream}.
+   */
   entry: "entry",
   /** The status the transcript finished in. The last frame on the stream. */
   settled: "settled",

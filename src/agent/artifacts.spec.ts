@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { env } from "cloudflare:workers";
-import type { TestEnv } from "../../test/worker.js";
+import { runInDurableObject } from "cloudflare:test";
+import type { TestAgent, TestEnv } from "../../test/worker.js";
+import { verifyLink } from "../artifacts/link.js";
 import { versionsOf } from "../artifacts/repo.js";
 import type { ArtifactsBinding } from "../artifacts/binding.js";
 import { ARTIFACT_DEFAULT_DAYS, ARTIFACT_MAX_DAYS } from "./artifacts.js";
@@ -137,7 +139,7 @@ describe("an identity's artifacts", () => {
   });
 
   /** A link carries an artifact's id to whoever was handed it. */
-  it("is another identity's to read and edit, never this one's", async () => {
+  it("is its writer's to read and edit, never another identity's", async () => {
     const owner = identity();
     const stranger = identity();
     const { artifact, version } = await made(owner);
@@ -160,7 +162,7 @@ describe("an identity's artifacts", () => {
     });
   });
 
-  it("is deleted once it expires, and an edit or a read past that refused", async () => {
+  it("is deleted once it expires, and a read past that refused", async () => {
     const agent = identity();
     const short = await made(agent, "x", { expiresInDays: 1 });
     const long = await made(agent, "y", { expiresInDays: 3 });
@@ -170,7 +172,53 @@ describe("an identity's artifacts", () => {
     expect(await versionsOf(binding, short.artifact)).toBeNull();
     expect(
       await agent.artifactRead("spec", { artifact: short.artifact })
-    ).toEqual({ ok: false, reason: expect.stringMatching(/expired/) });
+    ).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/no artifact of yours/)
+    });
     expect(await versionsOf(binding, long.artifact)).toHaveLength(1);
+  });
+
+  /** The sweep runs weekly: expiry is read at every use, not left to it. */
+  it("is refused the moment it expires, before the sweep deletes it", async () => {
+    const agent = identity();
+    const { artifact, version } = await made(agent);
+    await runInDurableObject(agent, async (instance: TestAgent) => {
+      instance.sql`UPDATE da_artifacts SET expires_at = ${Date.now() - 1}
+        WHERE repo = ${artifact}`;
+      expect(await instance.artifactStore.mayAsk(artifact, version)).toBe(
+        false
+      );
+    });
+
+    const refused = {
+      ok: false,
+      reason: expect.stringMatching(/no artifact of yours/)
+    };
+    expect(await agent.artifactRead("spec", { artifact })).toEqual(refused);
+    expect(
+      await agent.artifactEdit("spec", {
+        artifact,
+        base_version: version,
+        edits: [{ old_text: "alpha", new_text: "late" }]
+      })
+    ).toEqual(refused);
+    expect(await versionsOf(binding, artifact)).toHaveLength(1);
+  });
+
+  /** A link signed with a key since rotated opens nothing. */
+  it("signs its link again for an approval asked after the key changed", async () => {
+    const agent = identity();
+    const { artifact, version } = await made(agent);
+    await runInDurableObject(agent, async (instance: TestAgent) => {
+      instance.sql`UPDATE da_artifacts SET link = 'e30.e30.c2ln'
+        WHERE repo = ${artifact}`;
+      expect(await instance.artifactStore.mayAsk(artifact, version)).toBe(true);
+      const link = instance.artifactStore.linkToken(artifact)!;
+      expect(await verifyLink(testEnv.A2A_SIGNING_KEY, link)).toMatchObject({
+        kind: "artifact",
+        repo: artifact
+      });
+    });
   });
 });

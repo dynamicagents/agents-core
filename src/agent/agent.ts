@@ -502,8 +502,9 @@ export abstract class StepAgent<
    * By default, an artifact **this identity wrote**, unexpired, and a version
    * it has. The id alone is not enough: a link carries it to whoever was handed
    * one, and approving moves the approved mark, which only its writer may. An
-   * agent that should ask about less narrows this; one that genuinely needs to
-   * ask about more widens it.
+   * agent that should ask about less narrows this. Widening it admits nothing
+   * more: the question's form and the approval each read this identity's own
+   * artifacts again.
    */
   protected async mayAskApproval(
     id: string,

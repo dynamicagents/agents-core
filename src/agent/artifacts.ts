@@ -1,5 +1,5 @@
 import type { ArtifactsBinding } from "../artifacts/binding.js";
-import { signLink } from "../artifacts/link.js";
+import { signLink, verifyLink } from "../artifacts/link.js";
 import { artifactViewerUrl } from "../artifacts/path.js";
 import {
   ARTIFACT_FILES,
@@ -96,9 +96,12 @@ export class IdentityArtifacts {
       created_by TEXT NOT NULL,
       expires_at INTEGER NOT NULL
     )`;
+    // `marked` is null from before an answer's push until its outcome is
+    // recorded; the rowid orders answers by their first relay.
     this.sql`CREATE TABLE IF NOT EXISTS da_artifact_approvals (
       answer TEXT PRIMARY KEY,
-      marked INTEGER NOT NULL,
+      repo TEXT NOT NULL,
+      marked INTEGER,
       at INTEGER NOT NULL
     )`;
     this.#ensured = true;
@@ -261,19 +264,40 @@ export class IdentityArtifacts {
     return { ok: true, version: committed.version };
   }
 
-  /** Whether `version` of `repo` is this identity's to ask approval of. */
+  /**
+   * Whether `version` of `repo` is this identity's to ask approval of. One
+   * that is has its link signed again when the key has changed since, so the
+   * question carries a link that opens.
+   */
   async mayAsk(repo: string, version: string): Promise<boolean> {
     const row = this.#own(repo);
     if (!row) return false;
     const versions = await versionsOf(this.deps.binding(), row.repo);
-    return versions?.some((v) => v.version === version) ?? false;
+    if (!versions?.some((v) => v.version === version)) return false;
+    const key = this.deps.signingKey();
+    if ((await verifyLink(key, row.link)) === null) {
+      const link = await signLink(
+        key,
+        {
+          kind: "artifact",
+          repo: row.repo,
+          format: row.format as ArtifactFormat
+        },
+        row.expires_at
+      );
+      this.sql`UPDATE da_artifacts SET link = ${link} WHERE repo = ${row.repo}`;
+    }
+    return true;
   }
 
   /**
    * Mark `version` approved for the answer `answer` names, by moving the
    * approved branch onto it, once: an answer relayed again reads what its
    * first relay did, rather than moving the mark back over a later approval.
-   * `false` for an artifact this identity no longer holds.
+   * The answer is recorded before its push, so a relay whose first stopped
+   * between the two pushes again only while no later answer of the artifact
+   * has been relayed. `false` when its version does not hold the mark: an
+   * artifact this identity no longer holds, or a later approval's.
    */
   async approveOnce(
     answer: string,
@@ -281,14 +305,27 @@ export class IdentityArtifacts {
     version: string
   ): Promise<boolean> {
     this.#ensure();
-    const held = this.sql<{ marked: number }>`
-      SELECT marked FROM da_artifact_approvals WHERE answer = ${answer}`[0];
-    if (held) return held.marked === 1;
+    const held = this.sql<{ order: number; marked: number | null }>`
+      SELECT rowid AS "order", marked FROM da_artifact_approvals
+      WHERE answer = ${answer}`[0];
+    if (held && held.marked !== null) return held.marked === 1;
+    if (!held) {
+      this.sql`INSERT INTO da_artifact_approvals (answer, repo, marked, at)
+        VALUES (${answer}, ${repo}, NULL, ${Date.now()})`;
+    } else if (
+      this.sql<{ order: number }>`SELECT rowid AS "order"
+        FROM da_artifact_approvals
+        WHERE repo = ${repo} AND rowid > ${held.order} LIMIT 1`.length > 0
+    ) {
+      this.sql`UPDATE da_artifact_approvals SET marked = 0
+        WHERE answer = ${answer}`;
+      return false;
+    }
     const marked =
       this.#own(repo) !== null &&
       (await approveVersion(this.deps.binding(), repo, version));
-    this.sql`INSERT OR IGNORE INTO da_artifact_approvals (answer, marked, at)
-      VALUES (${answer}, ${marked ? 1 : 0}, ${Date.now()})`;
+    this.sql`UPDATE da_artifact_approvals SET marked = ${marked ? 1 : 0}
+      WHERE answer = ${answer} AND marked IS NULL`;
     return marked;
   }
 

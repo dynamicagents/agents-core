@@ -85,8 +85,9 @@ type DocumentClaims = Extract<LinkClaims, { kind: "artifact" }>;
  * {@link file://./text.ts wantsHtml}.
  *
  * Throws {@link file://./binding.ts ArtifactsNotBoundError} without the
- * binding, before anything else, so a deployment that mounted the helper and
- * wired nothing answers 500 rather than a page that blames the link.
+ * binding, for any request it would answer and before reading the token, so a
+ * deployment that mounted the helper and wired nothing answers 500 rather than
+ * a page that blames the link.
  */
 export async function handleArtifactRoute(
   request: Request,
@@ -250,12 +251,13 @@ async function transcriptStream(
   const stream = async () => {
     let page: TranscriptPage = first;
     let ended = first.ended;
-    const settledNow = ended !== null && !first.more;
     await write(`retry: ${RECONNECT_MS}\n\n`);
+    // A run already ended opens as ended, though `settled` waits for the rest
+    // of the session, where a late note of the run may still be.
     await write(
       sseFrame(ARTIFACT_EVENTS.ready, {
         kind: "transcript",
-        status: settledNow ? transcriptStatus(ended!) : null,
+        status: ended ? transcriptStatus(ended) : null,
         now: Date.now()
       })
     );

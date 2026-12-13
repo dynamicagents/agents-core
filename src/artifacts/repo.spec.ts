@@ -96,6 +96,53 @@ describe("an artifact's repository", () => {
     expect(await approvedVersion(binding, repo)).toBe(live);
   });
 
+  /** An edit moving `main` between the approval reading the tip and pushing. */
+  it("marks the live version approved when an edit lands before its push", async () => {
+    const { repo, version: first } = await created();
+    let landed: string | undefined;
+    const racing: ArtifactsBinding = {
+      create: (name, options) => binding.create(name, options),
+      delete: (name) => binding.delete(name),
+      get: async (name) => {
+        const handle = await binding.get(name);
+        return {
+          info: () => handle.info(),
+          log: (options) => handle.log(options),
+          readFile: (args) => handle.readFile(args),
+          revokeToken: (token) => handle.revokeToken(token),
+          [Symbol.dispose]: () => handle[Symbol.dispose]?.(),
+          createToken: async (scope, ttl) => {
+            const second = await edit(repo, first, "two");
+            landed = second?.ok ? second.version : undefined;
+            return handle.createToken(scope, ttl);
+          }
+        };
+      }
+    };
+
+    expect(await approveVersion(racing, repo, first)).toBe(true);
+    expect(landed).toBeDefined();
+    expect(await approvedVersion(binding, repo)).toBe(first);
+    expect((await versionsOf(binding, repo))?.[0]?.version).toBe(landed);
+  });
+
+  it("leaves no token live once its writes are done, refused or not", async () => {
+    const { repo, version: first } = await created();
+    const second = await edit(repo, first, "two");
+    expect(await edit(repo, first, "stale")).toMatchObject({ ok: false });
+    await approveVersion(binding, repo, first);
+    await approveVersion(binding, repo, second?.ok ? second.version : "");
+
+    const handle = (await binding.get(repo)) as unknown as {
+      listTokens(): Promise<{ tokens: { state: string }[] }>;
+      [Symbol.dispose](): void;
+    };
+    const { tokens } = await handle.listTokens();
+    handle[Symbol.dispose]();
+    expect(tokens.length).toBeGreaterThan(0);
+    expect(tokens.filter((t) => t.state === "active")).toEqual([]);
+  });
+
   /** The binding returns at most a page of the log per call. */
   it("lists every version, across pages of the log", async () => {
     const { repo, version: first } = await created();

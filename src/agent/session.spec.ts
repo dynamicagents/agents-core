@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type {
@@ -369,5 +369,49 @@ describe("a session cut before a run's next turn", () => {
         outcome: { status: "done", text: "two" }
       })
     );
+  });
+});
+
+/**
+ * A link is built from the deployment's origin, which a session learns from
+ * the inputs it is given: one that has not yet been told it has no link to
+ * give.
+ */
+describe("a sub-agent's note before the session knows its origin", () => {
+  it("goes to the thread itself, unless it carries a card", async () => {
+    await runInDurableObject(session(), async (instance: TestSession) => {
+      const runId = started(instance);
+      instance.runs.addWork({
+        workId: "child-1",
+        runId,
+        taskId: "task-1",
+        kind: "awaited",
+        name: "child"
+      });
+      const child = {
+        runId: "child-1",
+        agentType: "child",
+        displayOrder: 0
+      } as unknown as Parameters<TestSession["onProgress"]>[0];
+      const note = (data: object) =>
+        instance.onProgress(child, {
+          milestone: "note",
+          data
+        } as unknown as Parameters<TestSession["onProgress"]>[1]);
+      await note({ key: "k1", text: "plain note" });
+      await note({
+        key: "k2",
+        text: "Bash",
+        detail: { title: "Bash", status: "running" }
+      });
+
+      const events = await instance.events({ after: 0 });
+      expect(events.filter((event) => event.type === "note")).toHaveLength(2);
+      expect(
+        events.flatMap((event) => (event.type === "text" ? [event.text] : []))
+      ).toEqual([expect.stringContaining("plain note")]);
+      // Their push, which outlives the spec otherwise.
+      await vi.waitFor(() => expect(instance.runs.unsent(100)).toEqual([]));
+    });
   });
 });
