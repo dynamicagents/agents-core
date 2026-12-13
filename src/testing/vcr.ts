@@ -86,12 +86,19 @@ export interface VcrOptions {
    * false → replay, and no request ever leaves the machine.
    */
   record: boolean;
-  /** Hosts answered by a stub instead of a cassette (e.g. a gate JWKS). */
+  /**
+   * Hosts answered by a stub instead of a cassette (e.g. a gate JWKS). A key
+   * with a port matches that port; one without matches its hostname on any
+   * port, for a local service whose port is chosen when it starts.
+   */
   handlers?: Record<
     string,
     (request: VcrRequest) => Response | Promise<Response>
   >;
-  /** Hosts that always reach the real network, recorded or not. */
+  /**
+   * Hosts that always reach the real network, recorded or not, matched as
+   * {@link VcrOptions.handlers} keys are.
+   */
   allowNetworkHosts?: string[];
   /** Request *and* response headers never written to a cassette (API keys, auth). */
   excludeHeaders?: string[];
@@ -193,12 +200,17 @@ class Recorder {
     const url = new URL(request.url);
     if (url.host === CONTROL_HOST) return this.#control(url);
 
-    const handler = this.#handlers[url.host];
+    const handler = this.#handlers[url.host] ?? this.#handlers[url.hostname];
     if (handler) return handler(request);
 
     // Read once: the body is needed to key the cassette *and* to forward.
     const bytes = Buffer.from(await request.arrayBuffer());
-    if (this.#allowNetwork.has(url.host)) return this.#live(request, bytes);
+    if (
+      this.#allowNetwork.has(url.host) ||
+      this.#allowNetwork.has(url.hostname)
+    ) {
+      return this.#live(request, bytes);
+    }
 
     const body = bytes.toString("utf8");
     const what = `${request.method} ${request.url}`;
