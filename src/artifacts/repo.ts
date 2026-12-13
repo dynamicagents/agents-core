@@ -305,26 +305,35 @@ async function approvalsOf(
 ): Promise<ArtifactApproval[]> {
   return (await historyOf(handle, { ref: APPROVALS_BRANCH })).flatMap(
     (commit) => {
-      const approval = readApproval(commit);
-      return approval
-        ? [{ version: approval.version, by: approval.by, at: approval.at }]
-        : [];
+      const approval = approvalOf(commit);
+      return approval ? [approval] : [];
     }
   );
 }
 
-/** The approval that holds, or `null` when none was given or no repository. */
+/**
+ * The approval that holds, or `null` when none was given or no repository.
+ * It reads the branch's newest commit alone: every commit on it is one
+ * {@link recordApproval} wrote.
+ */
 export async function currentApproval(
   binding: ArtifactsBinding,
   repo: string
 ): Promise<ArtifactApproval | null> {
   return (
-    (await withRepo(
-      binding,
-      repo,
-      async (handle) => (await approvalsOf(handle))[0] ?? null
-    )) ?? null
+    (await withRepo(binding, repo, async (handle) => {
+      const [newest] = await handle.log({ ref: APPROVALS_BRANCH, limit: 1 });
+      return newest ? approvalOf(newest) : null;
+    })) ?? null
   );
+}
+
+/** An approval's commit as a reader is given it, without its answer. */
+function approvalOf(commit: ArtifactsCommit): ArtifactApproval | null {
+  const approval = readApproval(commit);
+  return approval
+    ? { version: approval.version, by: approval.by, at: approval.at }
+    : null;
 }
 
 /** The file at `version`, or `null` when the repository or version is not. */

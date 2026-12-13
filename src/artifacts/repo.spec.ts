@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import type { ArtifactsEnv } from "../env.js";
 import type { ArtifactsBinding } from "./binding.js";
 import {
+  APPROVALS_BRANCH,
   commitEdit,
   createRepo,
   currentApproval,
@@ -121,6 +122,35 @@ describe("an artifact's repository", () => {
       [live, null],
       [first, "U01"]
     ]);
+  });
+
+  /** An artifact's read gives the approval that holds, not its history. */
+  it("reads the approval that holds in one read, however many came before", async () => {
+    const { repo, version } = await created();
+    for (const answer of ["a1", "a2", "a3"]) {
+      await approve(repo, version, "U01", answer);
+    }
+    const reads: unknown[] = [];
+    const counting: ArtifactsBinding = {
+      create: (name, options) => binding.create(name, options),
+      delete: (name) => binding.delete(name),
+      get: async (name) => {
+        const handle = await binding.get(name);
+        return {
+          info: () => handle.info(),
+          readFile: (args) => handle.readFile(args),
+          createToken: (scope, ttl) => handle.createToken(scope, ttl),
+          revokeToken: (token) => handle.revokeToken(token),
+          [Symbol.dispose]: () => handle[Symbol.dispose]?.(),
+          log: (options) => {
+            reads.push(options);
+            return handle.log(options);
+          }
+        };
+      }
+    };
+    expect(await currentApproval(counting, repo)).toMatchObject({ version });
+    expect(reads).toEqual([{ ref: APPROVALS_BRANCH, limit: 1 }]);
   });
 
   /** A caller that stopped after its push landed repeats it. */

@@ -19,6 +19,7 @@
  */
 
 import { getAgentByName, type Agent } from "agents";
+import type { OperationResult } from "../contract/harness.js";
 import type { ArtifactsEnv } from "../env.js";
 import { assertArtifactsBound, type ArtifactsBinding } from "./binding.js";
 import { ARTIFACT_EVENTS, resumeFrom, sseFrame } from "./events.js";
@@ -38,6 +39,7 @@ import {
 import {
   transcriptEntry,
   transcriptStatus,
+  type TranscriptNote,
   type TranscriptPage
 } from "./transcript.js";
 import { artifactViewerResponse } from "./viewer.js";
@@ -56,10 +58,11 @@ const STREAM_WINDOW_MS = 60_000;
 const RECONNECT_MS = 1_000;
 
 /**
- * The most a markdown transcript reads: past it, the document ends where it
- * stopped. Each read is a subrequest, and a paid plan allows ten thousand.
+ * The most a transcript's markdown, or its page's summary, reads: past it, the
+ * document ends where it stopped. Each read is a subrequest, and a paid plan
+ * allows ten thousand.
  */
-const MARKDOWN_READS = 200;
+const TRANSCRIPT_READS = 200;
 
 /** The identity a transcript link names, as the route calls it. */
 interface TranscriptSource {
@@ -175,25 +178,18 @@ async function documentPage(
   });
 }
 
-/**
- * The viewer for a transcript, summed up by how its run ended, as far as the
- * first read of it says.
- */
+/** The viewer for a transcript, summed up by how its run ended. */
 async function transcriptPage(
   identity: TranscriptSource,
   claims: TranscriptClaims
 ): Promise<Response> {
-  const first = await identity.transcript(
-    claims.session,
-    claims.runId,
-    claims.from
-  );
-  if (first.gone) return artifactViewerResponse(GONE_PAGE, 404);
+  const read = await readTranscript(identity, claims);
+  if (read === null) return artifactViewerResponse(GONE_PAGE, 404);
   return artifactViewerResponse({
     title: "Run transcript",
-    description: first.ended
-      ? `The run ${transcriptStatus(first.ended)}.`
-      : first.more
+    description: read.ended
+      ? `The run ${transcriptStatus(read.ended)}.`
+      : read.more
         ? "A run's notes, as it works."
         : "The run is live."
   });
@@ -264,30 +260,49 @@ async function transcriptDocument(
   identity: TranscriptSource,
   claims: TranscriptClaims
 ): Promise<Response> {
-  const entries = [];
-  let ended = null;
+  const read = await readTranscript(identity, claims);
+  if (read === null) return notFoundResponse();
+  return markdownResponse(
+    transcriptMarkdown({
+      status: read.ended ? transcriptStatus(read.ended) : null,
+      entries: read.notes.map(transcriptEntry)
+    })
+  );
+}
+
+/**
+ * A transcript from its start, read page by page up to
+ * {@link TRANSCRIPT_READS}: its notes, how its run ended if that was read, and
+ * whether more was left. `null` when its session is gone.
+ */
+async function readTranscript(
+  identity: TranscriptSource,
+  claims: TranscriptClaims
+): Promise<{
+  notes: TranscriptNote[];
+  ended: OperationResult | null;
+  more: boolean;
+} | null> {
+  const notes: TranscriptNote[] = [];
+  let ended: OperationResult | null = null;
+  let more = true;
   let cursor = claims.from;
-  for (let read = 0; read < MARKDOWN_READS; read++) {
+  for (let read = 0; read < TRANSCRIPT_READS && more; read++) {
     const page = await identity.transcript(
       claims.session,
       claims.runId,
       cursor
     );
     if (page.gone) {
-      if (read === 0) return notFoundResponse();
+      if (read === 0) return null;
       break;
     }
-    entries.push(...page.notes.map(transcriptEntry));
+    notes.push(...page.notes);
     ended ??= page.ended;
     cursor = page.cursor;
-    if (!page.more) break;
+    more = page.more;
   }
-  return markdownResponse(
-    transcriptMarkdown({
-      status: ended ? transcriptStatus(ended) : null,
-      entries
-    })
-  );
+  return { notes, ended, more };
 }
 
 /**

@@ -280,16 +280,20 @@ describe("a transcript's stream", () => {
     );
   });
 
-  it("sums up a run that ended in its page", async () => {
-    const identity = {
-      __unsafe_ensureInitialized: async () => {},
-      transcript: async (): Promise<TranscriptPage> => ({
+  it("sums up a run that ended in its page, however far on its end is", async () => {
+    const pages: TranscriptPage[] = [
+      { gone: false, notes: [], cursor: 100, more: true, ended: null },
+      {
         gone: false,
         notes: [],
-        cursor: 10,
+        cursor: 120,
         more: false,
         ended: { status: "done", text: "done" }
-      })
+      }
+    ];
+    const identity = {
+      __unsafe_ensureInitialized: async () => {},
+      transcript: async () => pages.shift()!
     };
     const ns = { idFromName: (name: string) => name, get: () => identity };
     const token = await link({

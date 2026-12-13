@@ -76,6 +76,12 @@ interface Row {
 
 export class IdentityArtifacts {
   #ensured = false;
+  /**
+   * Each artifact's approvals, recorded one at a time in the order their
+   * answers were relayed, so a later answer's commit always lands on an
+   * earlier one's. Only this identity writes its artifacts' approvals.
+   */
+  readonly #approving = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly sql: Sql,
@@ -302,39 +308,62 @@ export class IdentityArtifacts {
    * has been relayed. `false` when its version does not hold the mark: an
    * artifact this identity no longer holds, or a later approval's.
    */
-  async approveOnce(
+  approveOnce(
     answer: string,
     repo: string,
     version: string,
     by: string | null
   ): Promise<boolean> {
     this.#ensure();
-    const held = this.sql<{ order: number; marked: number | null }>`
-      SELECT rowid AS "order", marked FROM da_artifact_approvals
-      WHERE answer = ${answer}`[0];
-    if (held && held.marked !== null) return held.marked === 1;
+    const held = this.sql<{ marked: number | null }>`
+      SELECT marked FROM da_artifact_approvals WHERE answer = ${answer}`[0];
+    if (held && held.marked !== null) return Promise.resolve(held.marked === 1);
+    // Recorded and queued with nothing awaited between, so its turn is its
+    // place in the table.
     if (!held) {
       this.sql`INSERT INTO da_artifact_approvals (answer, repo, marked, at)
         VALUES (${answer}, ${repo}, NULL, ${Date.now()})`;
-    } else if (
-      this.sql<{ order: number }>`SELECT rowid AS "order"
-        FROM da_artifact_approvals
-        WHERE repo = ${repo} AND rowid > ${held.order} LIMIT 1`.length > 0
-    ) {
-      this.sql`UPDATE da_artifact_approvals SET marked = 0
-        WHERE answer = ${answer}`;
-      return false;
     }
-    const marked =
-      this.#own(repo) !== null &&
-      (await recordApproval(this.deps.binding(), repo, {
-        version,
-        by,
-        answer
-      }));
-    this.sql`UPDATE da_artifact_approvals SET marked = ${marked ? 1 : 0}
-      WHERE answer = ${answer} AND marked IS NULL`;
-    return marked;
+    return this.#inTurn(repo, async () => {
+      // Read again in its turn: a relay of the same answer may have taken
+      // the turn before it.
+      const row = this.sql<{ order: number; marked: number | null }>`
+        SELECT rowid AS "order", marked FROM da_artifact_approvals
+        WHERE answer = ${answer}`[0];
+      if (!row) return false;
+      if (row.marked !== null) return row.marked === 1;
+      if (
+        held &&
+        this.sql<{ order: number }>`SELECT rowid AS "order"
+          FROM da_artifact_approvals
+          WHERE repo = ${repo} AND rowid > ${row.order} LIMIT 1`.length > 0
+      ) {
+        this.sql`UPDATE da_artifact_approvals SET marked = 0
+          WHERE answer = ${answer}`;
+        return false;
+      }
+      const marked =
+        this.#own(repo) !== null &&
+        (await recordApproval(this.deps.binding(), repo, {
+          version,
+          by,
+          answer
+        }));
+      this.sql`UPDATE da_artifact_approvals SET marked = ${marked ? 1 : 0}
+        WHERE answer = ${answer} AND marked IS NULL`;
+      return marked;
+    });
+  }
+
+  /** Run `work` once every approval of `repo` queued before it is done. */
+  #inTurn<T>(repo: string, work: () => Promise<T>): Promise<T> {
+    const turn = (this.#approving.get(repo) ?? Promise.resolve()).then(work);
+    const done = turn.catch(() => {});
+    this.#approving.set(repo, done);
+    void done.then(() => {
+      if (this.#approving.get(repo) === done) this.#approving.delete(repo);
+    });
+    return turn;
   }
 
   /**
