@@ -6,20 +6,20 @@ import type {
 import type { Sql, Transaction } from "../ledger.js";
 
 /**
- * A `think` session's ledger, on the facet's own SQLite: the operations it
- * accepted, the runs they landed in, the work that keeps a run open across
- * turns, and the numbered events that report all of it.
+ * A harness session's ledger, on the session object's own SQLite: the
+ * operations it accepted, the runs they landed in, the work that keeps a run
+ * open across turns, and the numbered events that report all of it. Core's
+ * `think` session keeps it, and `/harness` exports it for a session another
+ * package hosts.
  *
  * These rules hold it together:
  *
  *  - **One run at a time.** A run is `running`, then `ending` while what it
  *    started is stopped, then `ended`. An operation that arrives while a run is
  *    ending waits in a `queued` run, which starts once that one has ended.
- *  - **An input steers, at a step boundary.** An operation accepted into a
- *    running run waits in its inbox until the run's next turn takes it in, and
- *    a turn ends at its next step boundary while the inbox holds one. Taking it
- *    in mid-turn stores it ahead of the assistant message the model already
- *    answered it after.
+ *  - **An input steers.** An operation accepted into a running run waits in its
+ *    inbox until the harness takes it in: at the run's next turn, or into the
+ *    turn that is open, where the harness can steer one mid-turn.
  *  - **Every transition writes its event in the same write.** Events are
  *    numbered from 1 without gaps, and nothing about a run is reported any
  *    other way.
@@ -128,7 +128,7 @@ export class SessionRuns {
     private readonly transaction: Transaction
   ) {}
 
-  /** Before the first statement: a facet builds this before its storage is usable. */
+  /** Before the first statement: an object builds this before its storage is usable. */
   #ensure(): void {
     if (this.#ensured) return;
     this.sql`CREATE TABLE IF NOT EXISTS da_harness_runs (
@@ -346,19 +346,29 @@ export class SessionRuns {
    * takes in, in arrival order, or `null` when the run takes no turn now:
    * not running, a turn already open, or nothing waiting. The first turn
    * reports the run's start; each later one, the operations it folds in.
+   *
+   * `only` narrows it to those operations, for a harness that starts a turn
+   * with the input it was handed and leaves the rest waiting.
    */
-  takeTurn(runId: string): { turn: number; ops: SessionOp[] } | null {
+  takeTurn(
+    runId: string,
+    only?: readonly string[]
+  ): { turn: number; ops: SessionOp[] } | null {
     this.#ensure();
     return this.transaction(() => {
       const run = this.run(runId);
       if (!run || run.state !== "running" || run.turnOpen) return null;
-      const queued = this.#queued(runId);
+      const queued = this.#queued(runId).filter(
+        (op) => !only || only.includes(op.operationId)
+      );
       if (queued.length === 0) return null;
       const turn = run.turns + 1;
       this.sql`UPDATE da_harness_runs SET turns = ${turn}, turn_open = 1
         WHERE run_id = ${runId}`;
-      this.sql`UPDATE da_harness_ops SET state = 'folded', turn = ${turn}
-        WHERE run_id = ${runId} AND state = 'queued'`;
+      for (const op of queued) {
+        this.sql`UPDATE da_harness_ops SET state = 'folded', turn = ${turn}
+          WHERE operation_id = ${op.operationId}`;
+      }
       const external = queued.filter((op) => !op.internal);
       if (turn === 1) {
         this.#event(run, {
@@ -379,6 +389,27 @@ export class SessionRuns {
     });
   }
 
+  /**
+   * Take one waiting operation into the turn that is open, reporting it as a
+   * `fold`: a harness that hands input to a turn already running. `false` when
+   * no turn is open, or the operation is not waiting in this run.
+   */
+  foldIn(runId: string, operationId: string): boolean {
+    this.#ensure();
+    return this.transaction(() => {
+      const run = this.run(runId);
+      if (!run || run.state !== "running" || !run.turnOpen) return false;
+      const op = this.op(operationId);
+      if (op?.runId !== runId || op.state !== "queued") return false;
+      this.sql`UPDATE da_harness_ops SET state = 'folded', turn = ${run.turns}
+        WHERE operation_id = ${operationId}`;
+      if (!op.internal) {
+        this.#event(run, { type: "fold", runId, operationId });
+      }
+      return true;
+    });
+  }
+
   /** What one turn took in, in arrival order: a turn submitted again is the same. */
   turnOps(runId: string, turn: number): SessionOp[] {
     this.#ensure();
@@ -390,8 +421,9 @@ export class SessionRuns {
 
   /**
    * A turn of a running run ended: what comes next. The run ends `done` here,
-   * in the same write, when nothing is left for it. `null` for a turn that is
-   * not the run's open one: a status heard twice, or a run that has ended.
+   * in the same write, when nothing is left for it, on `reply`. A turn that is
+   * not the last says `reply` now, as `text`. `null` for a turn that is not the
+   * run's open one: a status heard twice, or a run that has ended.
    */
   endTurn(runId: string, turn: number, reply: string): TurnEnd | null {
     this.#ensure();
@@ -407,10 +439,15 @@ export class SessionRuns {
       }
       this.sql`UPDATE da_harness_runs SET turn_open = 0
         WHERE run_id = ${runId}`;
-      if (this.#queued(runId).length > 0) return "next";
-      if (this.openDetached(runId) > 0) return "wait";
-      this.#end(run, { status: "done", text: reply });
-      return "done";
+      const next: TurnEnd =
+        this.#queued(runId).length > 0
+          ? "next"
+          : this.openDetached(runId) > 0
+            ? "wait"
+            : "done";
+      if (next === "done") this.#end(run, { status: "done", text: reply });
+      else if (reply) this.#event(run, { type: "text", runId, text: reply });
+      return next;
     });
   }
 
@@ -669,27 +706,6 @@ export class SessionRuns {
   }
 
   /**
-   * Something the run said once, whatever repeats it: `key` is the event's
-   * own, so a second call records nothing. Answers whether this one did.
-   */
-  textOnce(runId: string, text: string, key: string): boolean {
-    this.#ensure();
-    return this.transaction(() => {
-      const run = this.run(runId);
-      if (!run) return false;
-      return this.#event(run, { type: "text", runId, text, key }, key) !== null;
-    });
-  }
-
-  /** Whether an event of `key` was recorded. */
-  hasEvent(key: string): boolean {
-    this.#ensure();
-    return (
-      this.sql`SELECT 1 FROM da_harness_events WHERE key = ${key}`.length > 0
-    );
-  }
-
-  /**
    * A note for the run's transcript, once per its `key`: a note replayed is
    * one note.
    */
@@ -706,20 +722,6 @@ export class SessionRuns {
       if (!run) return;
       this.#event(run, { type: "note", runId, ...note }, `note:${note.key}`);
     });
-  }
-
-  /**
-   * Where the run's transcript starts: the number before its first event, and
-   * when that event was written, from which {@link sweep} may delete it.
-   */
-  start(runId: string): { before: number; at: number } {
-    this.#ensure();
-    const first = this.sql<{ seq: number; created_at: number }>`
-      SELECT seq, created_at FROM da_harness_events WHERE run_id = ${runId}
-      ORDER BY seq LIMIT 1`[0];
-    return first
-      ? { before: first.seq - 1, at: first.created_at }
-      : { before: 0, at: Date.now() };
   }
 
   /**

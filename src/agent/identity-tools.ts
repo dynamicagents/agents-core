@@ -55,6 +55,24 @@ export interface IdentityToolTarget {
   ): Promise<ArtifactRead | Refusal>;
 }
 
+/**
+ * Reads a file of the conversation's workspace as its agent would: the bytes,
+ * or why not (missing, a directory, outside the workspace, over `maxBytes`).
+ */
+export type ToolFileReader = (
+  path: string,
+  maxBytes: number
+) => Promise<{ ok: true; bytes: Uint8Array } | Refusal>;
+
+/**
+ * The most a file given to `artifact_create` may hold. A document a person
+ * reads, and the read crosses the workspace's RPC whole, so a build output or
+ * a log named by mistake is refused rather than carried.
+ */
+export const ARTIFACT_FILE_MAX_BYTES = 1024 * 1024;
+
+const ARTIFACT_CREATE = "artifact_create";
+
 export interface IdentityTool<Input = unknown> {
   name: string;
   description: string;
@@ -88,6 +106,113 @@ function held<T extends { ok: true }>(result: T | Refusal): Omit<T, "ok"> {
 
 function identityTool<Input>(tool: IdentityTool<Input>): IdentityTool {
   return tool as IdentityTool;
+}
+
+const artifactFormat = z
+  .enum(["markdown", "html"])
+  .optional()
+  .describe("markdown, the default, or html.");
+
+const artifactExpiry = z
+  .number()
+  .int()
+  .min(1)
+  .max(ARTIFACT_MAX_DAYS)
+  .optional()
+  .describe(
+    `How many days to keep it, ${ARTIFACT_DEFAULT_DAYS} unless the person needs it longer.`
+  );
+
+const ARTIFACT_CREATE_DESCRIPTION = `Make a document for the person, such as a plan or a report: you get its id, its first version and a link to give them. Markdown unless you say html; an HTML document's scripts run sandboxed, with no access to the page or the person's session. It is kept ${ARTIFACT_DEFAULT_DAYS} days unless you say otherwise, up to ${ARTIFACT_MAX_DAYS}, counted from now: edits do not extend it.`;
+
+/**
+ * `artifact_create`, whose document is `content`; with `files`, it is
+ * `content` or the `path` of a file in the workspace, exactly one of them.
+ */
+function artifactCreate(files?: ToolFileReader): IdentityTool {
+  const create = async (
+    target: IdentityToolTarget,
+    by: string,
+    input: {
+      title: string;
+      content: string;
+      format?: "markdown" | "html";
+      expires_in_days?: number;
+    }
+  ) => {
+    const created = held(
+      await target.artifactCreate(by, {
+        title: input.title,
+        content: input.content,
+        ...(input.format ? { format: input.format } : {}),
+        ...(input.expires_in_days !== undefined
+          ? { expiresInDays: input.expires_in_days }
+          : {})
+      })
+    );
+    return JSON.stringify({
+      ...created,
+      expiresAt: new Date(created.expiresAt).toISOString()
+    });
+  };
+  if (!files) {
+    return identityTool({
+      name: ARTIFACT_CREATE,
+      description: ARTIFACT_CREATE_DESCRIPTION,
+      inputSchema: z.object({
+        title: nonBlank.describe("What it is, in a few words."),
+        content: nonBlank.describe("The whole document."),
+        format: artifactFormat,
+        expires_in_days: artifactExpiry
+      }),
+      run: create
+    });
+  }
+  return identityTool({
+    name: ARTIFACT_CREATE,
+    description: `${ARTIFACT_CREATE_DESCRIPTION} Give the document as content, or as the path of a file in your workspace that holds it.`,
+    inputSchema: z.object({
+      title: nonBlank.describe("What it is, in a few words."),
+      content: nonBlank
+        .optional()
+        .describe("The whole document. Give this or path."),
+      path: nonBlank
+        .optional()
+        .describe(
+          `A file in your workspace holding the whole document, as UTF-8 text of at most ${ARTIFACT_FILE_MAX_BYTES} bytes. Give this or content.`
+        ),
+      format: artifactFormat,
+      expires_in_days: artifactExpiry
+    }),
+    run: async (target, by, { content, path, ...rest }) => {
+      if ((content === undefined) === (path === undefined)) {
+        throw new Error("give the document as content or as path, not both");
+      }
+      return create(target, by, {
+        ...rest,
+        content: content ?? (await fileText(files, path!))
+      });
+    }
+  });
+}
+
+/** The file's text, or why it cannot be a document. */
+async function fileText(files: ToolFileReader, path: string): Promise<string> {
+  const read = await files(path, ARTIFACT_FILE_MAX_BYTES);
+  if (!read.ok) throw new Error(read.reason);
+  if (read.bytes.byteLength > ARTIFACT_FILE_MAX_BYTES) {
+    throw new Error(`${path} is over ${ARTIFACT_FILE_MAX_BYTES} bytes`);
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+      read.bytes
+    );
+  } catch {
+    throw new Error(`${path} is not UTF-8 text`);
+  }
+  if (!/\S/.test(text)) throw new Error(`${path} is empty`);
+  return text;
 }
 
 export const IDENTITY_TOOLS: IdentityTool[] = [
@@ -187,43 +312,7 @@ export const IDENTITY_TOOLS: IdentityTool[] = [
         `The MCP server "${name}" is removed.`
       )
   }),
-  identityTool({
-    name: "artifact_create",
-    description: `Make a document for the person, such as a plan or a report: you get its id, its first version and a link to give them. Markdown unless you say html; an HTML document's scripts run sandboxed, with no access to the page or the person's session. It is kept ${ARTIFACT_DEFAULT_DAYS} days unless you say otherwise, up to ${ARTIFACT_MAX_DAYS}, counted from now: edits do not extend it.`,
-    inputSchema: z.object({
-      title: nonBlank.describe("What it is, in a few words."),
-      content: nonBlank.describe("The whole document."),
-      format: z
-        .enum(["markdown", "html"])
-        .optional()
-        .describe("markdown, the default, or html."),
-      expires_in_days: z
-        .number()
-        .int()
-        .min(1)
-        .max(ARTIFACT_MAX_DAYS)
-        .optional()
-        .describe(
-          `How many days to keep it, ${ARTIFACT_DEFAULT_DAYS} unless the person needs it longer.`
-        )
-    }),
-    run: async (target, by, { title, content, format, expires_in_days }) => {
-      const created = held(
-        await target.artifactCreate(by, {
-          title,
-          content,
-          ...(format ? { format } : {}),
-          ...(expires_in_days !== undefined
-            ? { expiresInDays: expires_in_days }
-            : {})
-        })
-      );
-      return JSON.stringify({
-        ...created,
-        expiresAt: new Date(created.expiresAt).toISOString()
-      });
-    }
-  }),
+  artifactCreate(),
   identityTool({
     name: "artifact_edit",
     description:
@@ -290,7 +379,15 @@ export const IDENTITY_TOOLS: IdentityTool[] = [
   })
 ];
 
-/** The tools an agent of this auth kind is offered. */
-export function identityToolsFor(subscription: boolean): IdentityTool[] {
-  return IDENTITY_TOOLS.filter((t) => subscription || !t.subscriptionOnly);
+/**
+ * The tools an agent of this auth kind is offered. With `files`, the
+ * conversation has a workspace, and `artifact_create` may take a file from it.
+ */
+export function identityToolsFor(
+  subscription: boolean,
+  files?: ToolFileReader
+): IdentityTool[] {
+  return IDENTITY_TOOLS.filter((t) => subscription || !t.subscriptionOnly).map(
+    (t) => (files && t.name === ARTIFACT_CREATE ? artifactCreate(files) : t)
+  );
 }

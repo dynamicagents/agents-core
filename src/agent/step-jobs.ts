@@ -180,6 +180,14 @@ export class StepJobs {
       state INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     )`;
+    // A run's start, read from its `run-start`, for the link to its transcript.
+    this.sql`CREATE TABLE IF NOT EXISTS da_step_runs (
+      run_id TEXT PRIMARY KEY,
+      context_id TEXT NOT NULL,
+      start_seq INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      linked INTEGER NOT NULL DEFAULT 0
+    )`;
     this.#ensured = true;
   }
 
@@ -846,6 +854,29 @@ export class StepJobs {
     this.sql`DELETE FROM da_step_job_cancels WHERE step_job_id = ${stepJobId}`;
   }
 
+  // --- runs ------------------------------------------------------------------
+
+  /** A run started in a context, at its `run-start` event. Idempotent. */
+  runStarted(contextId: string, runId: string, seq: number): void {
+    this.#ensure();
+    this.sql`INSERT OR IGNORE INTO da_step_runs
+      (run_id, context_id, start_seq, started_at)
+      VALUES (${runId}, ${contextId}, ${seq}, ${Date.now()})`;
+  }
+
+  /**
+   * Claim the run's transcript link, once: where the run starts, or `null` for
+   * a run already linked, or one whose start was never read.
+   */
+  claimLink(runId: string): { startSeq: number; startedAt: number } | null {
+    this.#ensure();
+    const row = this.sql<{ start_seq: number; started_at: number }>`
+      UPDATE da_step_runs SET linked = 1
+      WHERE run_id = ${runId} AND linked = 0
+      RETURNING start_seq, started_at`[0];
+    return row ? { startSeq: row.start_seq, startedAt: row.started_at } : null;
+  }
+
   // --- retention -----------------------------------------------------------
 
   /** Delete settled jobs older than `before` (epoch ms), and all they owned. */
@@ -865,6 +896,7 @@ export class StepJobs {
     this.sql`DELETE FROM da_step_job_cancels
       WHERE step_job_id NOT IN (SELECT step_job_id FROM da_step_jobs)`;
     this.sql`DELETE FROM da_step_task_hooks WHERE created_at < ${before}`;
+    this.sql`DELETE FROM da_step_runs WHERE started_at < ${before}`;
   }
 }
 

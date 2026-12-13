@@ -11,13 +11,11 @@ import {
   type TurnConfig,
   type TurnContext
 } from "@cloudflare/think";
-import {
-  getAgentByName,
-  type Agent,
-  type AgentToolLifecycleResult,
-  type AgentToolMilestone,
-  type AgentToolProgressSnapshot,
-  type AgentToolRunInfo
+import type {
+  AgentToolLifecycleResult,
+  AgentToolMilestone,
+  AgentToolProgressSnapshot,
+  AgentToolRunInfo
 } from "agents";
 import type { ContextConfig } from "agents/context";
 import {
@@ -38,10 +36,7 @@ import {
 } from "ai";
 import { SelfOrigin } from "../a2a/self-origin.js";
 import { readEntryDetail } from "../artifacts/detail.js";
-import { labelSubagentNote, subagentNoteLabel } from "../artifacts/label.js";
-import { signLink } from "../artifacts/link.js";
-import { artifactViewerUrl } from "../artifacts/path.js";
-import { transcriptLinkKey } from "../artifacts/transcript.js";
+import { subagentNoteLabel } from "../artifacts/label.js";
 import {
   PluginSetupError,
   assemblePlugins,
@@ -53,7 +48,6 @@ import {
   type HarnessAddress,
   type HarnessAsk,
   type HarnessEvent,
-  type HarnessEventSink,
   type HarnessInput,
   type Receipt,
   type SubmitOptions
@@ -84,7 +78,12 @@ import {
   type IdentityToolTarget
 } from "./identity-tools.js";
 import { latestRunId, readTurn } from "./outcome.js";
-import { SessionRuns } from "./session-runs.js";
+import {
+  pushSessionEvents,
+  reportToStub,
+  SESSION_EVENT_PAGE
+} from "../harness/push.js";
+import { SessionRuns } from "../harness/session-runs.js";
 import { SessionSnapshot, type ConnectedServer } from "./session-snapshot.js";
 import {
   ASKED,
@@ -121,9 +120,6 @@ const DELIVERY_RETRY = {
   baseDelayMs: 2_000,
   maxDelayMs: 300_000
 };
-
-/** The most events one push or one pull carries. */
-const EVENT_PAGE = 100;
 
 /** The context block the identity's shared memory is read and written through. */
 const MEMORY_BLOCK = "memory";
@@ -177,11 +173,15 @@ interface NotesJob {
  * step jobs: what an input is for rides in its metadata, and what a run did
  * goes back to the operation's `reportTo` as numbered events.
  *
- * These rules hold it, beside the run ledger's own (`./session-runs.ts`):
+ * These rules hold it, beside the run ledger's own (`../harness/session-runs.ts`):
  *
  *  - **A run outlives its turns.** Its first turn takes the input that started
  *    it, each later one takes the inbox, and a detached sub-agent's result is a
  *    later one's input. The run ends on a turn that leaves nothing behind.
+ *  - **An input steers at a step boundary.** A turn ends at its next step
+ *    boundary while the inbox holds one, and the next turn takes it in. Taking
+ *    it in mid-turn would store it ahead of the assistant message the model
+ *    already answered it after.
  *  - **`onSubmissionStatus` is not a delivery channel.** It fires inside the
  *    turn slot and its errors are only logged, so it does the guarded write,
  *    which writes the event in the same write, and hands the push to a durable
@@ -692,7 +692,7 @@ export abstract class ThinkSessionAgent<
   }): Promise<HarnessEvent[]> {
     return this.runs.events(
       query.after,
-      Math.min(query.limit ?? EVENT_PAGE, EVENT_PAGE)
+      Math.min(query.limit ?? SESSION_EVENT_PAGE, SESSION_EVENT_PAGE)
     );
   }
 
@@ -820,7 +820,6 @@ export abstract class ThinkSessionAgent<
     const { reply } = readTurn(await this.getMessages(), runId, turn);
     const next = this.runs.endTurn(runId, turn, reply);
     if (next === null) return;
-    if (next !== "done" && reply) this.runs.text(runId, reply);
     await this.#queuePush();
     if (next === "next") await this.#advance(runId);
     if (next === "done") await this.#ended();
@@ -938,29 +937,11 @@ export abstract class ThinkSessionAgent<
    * pulls one it has not.
    */
   async pushHarnessEvents(): Promise<void> {
-    for (;;) {
-      const owed = this.runs.unsent(EVENT_PAGE);
-      if (owed.length === 0) return;
-      const to = owed[0].reportTo;
-      const batch = owed.filter(
-        (o) => o.reportTo.binding === to.binding && o.reportTo.name === to.name
-      );
-      const sink = await this.#sink(to);
-      await sink.harnessEvents(
-        this.name,
-        batch.map((o) => o.event)
-      );
-      this.runs.markSent(batch.map((o) => o.event.seq));
-    }
-  }
-
-  async #sink(address: HarnessAddress): Promise<HarnessEventSink> {
-    const ns = (this.env as Record<string, unknown>)[address.binding];
-    if (!ns) throw new Error(`no binding ${address.binding}`);
-    return (await getAgentByName(
-      ns as DurableObjectNamespace<Agent>,
-      address.name
-    )) as unknown as HarnessEventSink;
+    await pushSessionEvents({
+      runs: this.runs,
+      env: this.env,
+      session: this.name
+    });
   }
 
   // --- delegation --------------------------------------------------------------
@@ -1226,9 +1207,8 @@ export abstract class ThinkSessionAgent<
 
   /**
    * A sub-agent run's note, as a `note` event of the run it works for: that
-   * run's transcript is its notes, read back behind a link. The run's first
-   * note sends the link to the thread, once; with no origin to build one from,
-   * a note without a card goes to the thread itself.
+   * run's transcript is its notes, read back behind the link the step agent
+   * posts on the run's first note.
    *
    * A note's key is its writer's, so it is scoped to the work that wrote it:
    * the finish replay files the same key again and records nothing twice,
@@ -1279,34 +1259,6 @@ export abstract class ThinkSessionAgent<
       ...(note.detail ? { detail: note.detail } : {}),
       at: note.at ?? Date.now()
     });
-    const origin = this.#origin.peek();
-    const run = this.runs.run(runId);
-    const linkKey = transcriptLinkKey(runId);
-    if (origin === undefined) {
-      if (!note.detail) {
-        this.runs.text(runId, labelSubagentNote(note.text, source), note.key);
-      }
-    } else if (run && !this.runs.hasEvent(linkKey)) {
-      // Signed to when the run's first event may be swept: the identity reads
-      // a transcript missing its start as gone.
-      const start = this.runs.start(runId);
-      const token = await signLink(
-        this.env.A2A_SIGNING_KEY,
-        {
-          kind: "transcript",
-          agent: run.reportTo,
-          session: this.name,
-          runId,
-          from: start.before
-        },
-        start.at + TASK_RETENTION_MS
-      );
-      this.runs.textOnce(
-        runId,
-        artifactViewerUrl(origin, "transcript", token),
-        linkKey
-      );
-    }
     await this.#queuePush();
   }
 
@@ -1538,7 +1490,7 @@ export abstract class ThinkSessionAgent<
   }
 
   async #identityAt(address: HarnessAddress): Promise<IdentityStub> {
-    return (await this.#sink(address)) as unknown as IdentityStub;
+    return reportToStub<IdentityStub>(this.env, address);
   }
 
   // --- identity and helpers ------------------------------------------------------

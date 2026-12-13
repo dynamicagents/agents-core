@@ -79,8 +79,44 @@ describe("an input", () => {
       expect(runs.hasQueued(run1)).toBe(false);
       expect(bodies(runs)).toEqual([
         { type: "run-start", runId: run1, operations: ["a"] },
+        // A turn that is not the last says its reply now.
+        { type: "text", runId: run1, text: "first" },
         { type: "fold", runId: run1, operationId: "b" },
         { type: "fold", runId: run1, operationId: "c" }
+      ]);
+    });
+  });
+
+  it("starts a turn alone when the harness names it, and folds into the open turn once", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      accept(runs, "b");
+      expect(runs.takeTurn(run1, ["a"])?.ops.map((o) => o.operationId)).toEqual(
+        ["a"]
+      );
+      expect(runs.op("b")?.state).toBe("queued");
+
+      expect(runs.foldIn(run1, "b")).toBe(true);
+      expect(runs.op("b")).toMatchObject({ state: "folded", turn: 1 });
+      expect(runs.foldIn(run1, "b")).toBe(false);
+
+      accept(runs, "c");
+      expect(runs.endTurn(run1, 1, "")).toBe("next");
+      // No turn is open, so it waits for the next one.
+      expect(runs.foldIn(run1, "c")).toBe(false);
+      expect(runs.takeTurn(run1, ["c"])?.turn).toBe(2);
+      expect(runs.endTurn(run1, 2, "all")).toBe("done");
+      expect(bodies(runs)).toEqual([
+        { type: "run-start", runId: run1, operations: ["a"] },
+        { type: "fold", runId: run1, operationId: "b" },
+        { type: "fold", runId: run1, operationId: "c" },
+        {
+          type: "run-end",
+          runId: run1,
+          operations: ["a", "b", "c"],
+          withdrawn: [],
+          outcome: { status: "done", text: "all" }
+        }
       ]);
     });
   });
@@ -184,6 +220,7 @@ describe("a run", () => {
       // A detached result is the run's own: never reported as an input.
       expect(bodies(runs)).toEqual([
         { type: "run-start", runId: run1, operations: ["a"] },
+        { type: "text", runId: run1, text: "started it" },
         {
           type: "run-end",
           runId: run1,
