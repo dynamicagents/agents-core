@@ -203,12 +203,12 @@ authorization of its own; nothing here reads one.
 A task is a pipeline of steps, and these roles run it, each the only owner of its
 state:
 
-| role                | core's class                   | owns                                                                                                                                |
-| ------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **task host**       | `TaskHost` (`/task`)           | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                       |
-| **task workflow**   | `TaskWorkflow` (`/workflow`)   | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                      |
-| **step agent**      | `StepAgent` (`/agent`)         | one caller's step jobs: it hands each job's input to the session of the job's A2A context, and reports what that session's runs did |
-| **harness session** | `ThinkSessionAgent` (`/agent`) | one A2A context's conversation: a Think agent, a facet of the step agent, that runs the input it is given and reports each run      |
+| role                | core's class                   | owns                                                                                                                                                                                       |
+| ------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **task host**       | `TaskHost` (`/task`)           | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                                                                              |
+| **task workflow**   | `TaskWorkflow` (`/workflow`)   | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                                                                             |
+| **step agent**      | `StepAgent` (`/agent`)         | one caller's agent: its step jobs, handed to the session of each job's A2A context and reported from its runs, and what every session of it shares (the Definition, memory, subscriptions) |
+| **harness session** | `ThinkSessionAgent` (`/agent`) | one A2A context's conversation: a Think agent, a facet of the step agent, that runs the input it is given and reports each run                                                             |
 
 `SendMessage` reaches the host, which records the task and starts its workflow. Every
 word the gate hears comes from the host; a step agent speaks no A2A. A tenant with one
@@ -241,6 +241,16 @@ export class MyAgentTasks extends TaskHost<Env> {
 }
 
 export class MyAgent extends StepAgent<Env> {
+  // Whether this agent's conversations share a memory, and whether its model
+  // runs on an API key or on subscriptions people sign in with.
+  protected readonly memory = true;
+  protected readonly auth = "api";
+
+  // What this agent is until someone edits it: read as each run starts.
+  protected definitionDefaults() {
+    return { soul: "You help the team plan its releases." };
+  }
+
   protected harness() {
     return this.thinkHarness(MySession);
   }
@@ -257,10 +267,6 @@ export class MySession extends ThinkSessionAgent<Env> {
       ...gatewayLogFields({ agent: "my-agent", taskId: this.turnTaskId() })
     });
   }
-
-  configureContext() {
-    return [soulBlock, ...super.configureContext()];
-  }
 }
 ```
 
@@ -270,6 +276,26 @@ turns: each is a facet of the caller's step agent, and their turns run one at a 
 on its job loop, so while one thread's turn runs, the caller's other threads wait for
 it. Two callers never wait on each other. A gate that sends no `contextId` gets a new
 one per message, and a new session with it.
+
+**An agent is its Definition.** The soul the model works by, its skills (Agent Skills
+folders) and the MCP servers it connects to. `definitionDefaults()` is the base, and the
+model edits the rest with core's tools: `definition_read`, `definition_set_soul`,
+`definition_add_skill`, `definition_remove_skill`, `definition_add_mcp` and
+`definition_remove_mcp`. Each edit is kept over the defaults, so an unedited soul or
+default skill follows every deploy, an edited one keeps its edit, and a removed default
+stays removed; nothing turns an edit back into the default. An edit the Definition
+could not serve is refused with the reason: a skill whose `SKILL.md` fails the Agent
+Skills checks, an MCP server that is not `https`. A session reads the Definition as a
+run starts, so an edit reaches each conversation from its next run. The step agent is
+the caller's, so is its Definition: one caller's edits never reach another's.
+
+**Memory and subscriptions.** With `memory` on, a caller's conversations share one
+memory, which the model reads in its context and writes with `set_context`. A write
+made from a copy another conversation has since changed is refused and shown what memory
+now reads, so neither erases the other. With `auth: "subscription"` the agent holds a pool of credentials people
+signed in with, which a CLI harness's egress leases from (`credentialLease`), and the
+model may list and remove them (`auth_list`, `auth_logout`). An agent on an API key
+holds none.
 
 **A message to a busy session steers it.** A session is busy for a run: from the input
 that woke it until nothing it was given is left unread and no detached sub-agent it
@@ -543,6 +569,7 @@ test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                             |
 | `@dynamicagents/agents-core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                                                |
 | `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                            |
+| `@dynamicagents/agents-core/mcp/server`   | `createToolServer()` — core's tools served over MCP to a harness whose model runs in a CLI                                                            |
 | `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                         |
 | `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                            |
 | `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                            |
@@ -732,7 +759,7 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 - **Bindings:** `AI`, per tenant a task host, its workflow and its step agents,
   `ARTIFACTS`
 - **Secrets:** `A2A_SIGNING_KEY`, `GATE_ORIGINS`
-- **Peers, never bundled:** `@cloudflare/think`, `@cloudflare/computer`, `agents`, `ai`, `@modelcontextprotocol/client`
+- **Peers, never bundled:** `@cloudflare/think`, `@cloudflare/computer`, `agents`, `ai`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` for `/mcp/server` only
 
 That last point is not stylistic: two copies of `agents` in one Worker breaks the
 `Session` / `SessionMessage` types and every `instanceof`. For local development

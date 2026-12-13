@@ -1,3 +1,4 @@
+import { prettifyError } from "zod";
 import { Agent, getAgentByName } from "agents";
 import type { TaskState } from "@a2a-js/sdk";
 import {
@@ -9,29 +10,56 @@ import {
 } from "@dynamicagents/g2a-protocol";
 import { SelfOrigin } from "../a2a/self-origin.js";
 import { fileApproval } from "../artifacts/approval.js";
-import { assertArtifactsBound } from "../artifacts/binding.js";
+import {
+  assertArtifactsBound,
+  requireArtifactsStub
+} from "../artifacts/binding.js";
 import { artifactViewerUrl } from "../artifacts/path.js";
 import {
   RUN_ABORTED,
+  type AskReceipt,
   type Harness,
   type HarnessAsk,
   type HarnessEvent,
-  type HarnessEventSink,
   type HarnessSession
 } from "../contract/harness.js";
+import type {
+  AuthKind,
+  CredentialEntry,
+  CredentialLead,
+  Definition,
+  DefinitionDefaults,
+  DefinitionSkill,
+  HarnessIdentity,
+  HarnessSnapshot,
+  McpServerEntry,
+  MemoryWrite,
+  MemoryWriteResult,
+  Outcome
+} from "../contract/identity.js";
 import { sha256Hex } from "../digest.js";
 import type { CoreEnv } from "../env.js";
 import { isTerminalState, TASK_RETENTION_MS } from "../ledger.js";
 import { jobEventType } from "../workflow/keys.js";
 import type { CompleteOutcome, JobEvent, StepJob } from "../workflow/types.js";
 import type { ThinkSessionAgent } from "./session.js";
+import { CredentialPool } from "./credentials.js";
+import {
+  DefinitionStore,
+  SNAPSHOT_LIMIT_BYTES,
+  defaultsProblem,
+  jsonBytes
+} from "./definition.js";
+import { MemoryStore } from "./memory.js";
 import { StepJobs, type OpKind } from "./step-jobs.js";
 import {
   answeredRequestNote,
   answerTurnText,
   approvalAnswerText,
   approvalNote,
-  expiredRequestText
+  askUserInputSchema,
+  expiredRequestText,
+  UNAPPROVABLE_ARTIFACT
 } from "./tools.js";
 
 /** How a queued job that must land is retried. */
@@ -82,8 +110,14 @@ interface HostStub {
  *    canceled the run, and the host is asked to cancel the rest.
  *  - **Cancellation is decided by the guarded write, never by a probe.**
  *
- * A subclass names its harness ({@link StepAgent.harness}); what the model is
- * told and runs with is the session's.
+ * It also holds what every session of the identity shares, which each reads
+ * before a run ({@link file://../contract/identity.ts HarnessIdentity}): the
+ * Definition, stored as edits over {@link StepAgent.definitionDefaults}; the
+ * memory; and the credential pool.
+ *
+ * A subclass names its harness ({@link StepAgent.harness}), its Config
+ * ({@link StepAgent.memory}, {@link StepAgent.auth}) and its Definition's
+ * defaults; the model and its numbers are the session's.
  *
  * Every method a caller reaches over RPC is a native `async` method, and an
  * override keeps it one.
@@ -92,7 +126,7 @@ export abstract class StepAgent<
   Env extends Cloudflare.Env & CoreEnv = Cloudflare.Env & CoreEnv
 >
   extends Agent<Env>
-  implements HarnessEventSink
+  implements HarnessIdentity
 {
   /**
    * The job ledger. Not `tasks`: every `Agent` already has `this.tasks`, the
@@ -106,8 +140,43 @@ export abstract class StepAgent<
   /** Learned from the `jku` each job carries; never configured. */
   readonly #origin = new SelfOrigin();
 
+  /** The Definition's edits, stored over {@link definitionDefaults}. */
+  readonly definitionStore = new DefinitionStore(
+    (strings, ...values) => this.sql(strings, ...values),
+    (fn) => this.ctx.storage.transactionSync(fn)
+  );
+
+  /** The memory every session of this identity shares. */
+  readonly memoryStore = new MemoryStore(
+    (strings, ...values) => this.sql(strings, ...values),
+    (fn) => this.ctx.storage.transactionSync(fn)
+  );
+
+  /** The subscriptions this identity runs on. */
+  readonly credentialPool = new CredentialPool(
+    (strings, ...values) => this.sql(strings, ...values),
+    (fn) => this.ctx.storage.transactionSync(fn)
+  );
+
   /** The harness this agent's contexts run in. */
   protected abstract harness(): Harness;
+
+  /**
+   * Whether this agent keeps a memory its conversations share. Config: off,
+   * each conversation starts with nothing of the others.
+   */
+  protected abstract readonly memory: boolean;
+
+  /** How this agent's model traffic is paid for. Config. */
+  protected abstract readonly auth: AuthKind;
+
+  /**
+   * The Definition in code: the soul, skills and MCP servers people's edits
+   * are stored over. Read on every resolve and never copied, so a deploy
+   * reaches every part nobody has edited; an edited part keeps its edit.
+   */
+  protected abstract definitionDefaults():
+    DefinitionDefaults | Promise<DefinitionDefaults>;
 
   /**
    * Core's `think` harness: each context a facet of this object, of the class
@@ -129,6 +198,7 @@ export abstract class StepAgent<
           submit: async (input, options) =>
             (await facet()).submit(input, options),
           abort: async (operationId) => (await facet()).abort(operationId),
+          ask: async (askId, ask) => (await facet()).ask(askId, ask),
           events: async (query) => (await facet()).events(query),
           compact: async () => (await facet()).compact()
         };
@@ -140,6 +210,14 @@ export abstract class StepAgent<
     // Approvals are filed on the artifact store, so the binding is required,
     // and this is the cheap place to say so.
     assertArtifactsBound(this.env);
+    // Every session reads the Definition before a run, so a default it cannot
+    // hold fails here, by name, rather than in each run.
+    const problem = defaultsProblem(await this.definitionDefaults());
+    if (problem) {
+      throw new Error(
+        `${this.constructor.name}'s definitionDefaults: ${problem}`
+      );
+    }
     // The origin is held in memory, and a question's approval link needs it.
     for (const job of this.ledger.openJobs()) this.#origin.note(job.jku);
     // A cron schedule is idempotent: every start arms the same one.
@@ -185,7 +263,247 @@ export abstract class StepAgent<
   }
 
   async retainJobs(): Promise<void> {
-    this.ledger.sweep(Date.now() - TASK_RETENTION_MS);
+    const before = Date.now() - TASK_RETENTION_MS;
+    this.ledger.sweep(before);
+    this.memoryStore.sweep(before);
+  }
+
+  // --- what every session shares -------------------------------------------------
+
+  async harnessSnapshot(known?: string): Promise<HarnessSnapshot> {
+    const definition = await this.definitionRead();
+    const version = (await sha256Hex(JSON.stringify(definition))).slice(0, 16);
+    return {
+      version,
+      ...(version === known ? {} : { definition }),
+      memory: this.memory ? this.memoryStore.files() : null,
+      auth: this.auth
+    };
+  }
+
+  async memoryCommit(
+    session: string,
+    writes: MemoryWrite[]
+  ): Promise<MemoryWriteResult[]> {
+    if (!this.memory) {
+      const reason = `${this.constructor.name} keeps no memory`;
+      return writes.map((w) => ({ path: w.path, applied: false, reason }));
+    }
+    // A session reads memory and the Definition in one snapshot, so memory
+    // has what the Definition leaves of it.
+    const room = SNAPSHOT_LIMIT_BYTES - jsonBytes(await this.definitionRead());
+    return this.memoryStore.commit(session, writes, Date.now(), room);
+  }
+
+  /** What memory takes of a session's snapshot: none where it is off. */
+  #memoryBytes(): number {
+    return this.memory ? this.memoryStore.bytes() : 0;
+  }
+
+  async definitionRead(): Promise<Definition> {
+    return this.definitionStore.resolve(await this.definitionDefaults());
+  }
+
+  async definitionSetSoul(soul: string, by: string): Promise<Outcome> {
+    return this.definitionStore.setSoul(
+      soul,
+      by,
+      await this.definitionDefaults(),
+      this.#memoryBytes()
+    );
+  }
+
+  async definitionAddSkill(
+    skill: DefinitionSkill,
+    by: string
+  ): Promise<Outcome> {
+    return this.definitionStore.addSkill(
+      skill,
+      by,
+      await this.definitionDefaults(),
+      this.#memoryBytes()
+    );
+  }
+
+  async definitionRemoveSkill(name: string, by: string): Promise<Outcome> {
+    return this.definitionStore.removeSkill(
+      name,
+      by,
+      await this.definitionDefaults()
+    );
+  }
+
+  async definitionAddMcp(server: McpServerEntry, by: string): Promise<Outcome> {
+    return this.definitionStore.addMcp(
+      server,
+      by,
+      await this.definitionDefaults(),
+      this.#memoryBytes()
+    );
+  }
+
+  async definitionRemoveMcp(name: string, by: string): Promise<Outcome> {
+    return this.definitionStore.removeMcp(
+      name,
+      by,
+      await this.definitionDefaults()
+    );
+  }
+
+  /**
+   * Why this agent has no pool, or `null` when it is on subscriptions: the
+   * pool exists only for one.
+   */
+  #noPool(): { ok: false; reason: string } | null {
+    return this.auth === "subscription"
+      ? null
+      : {
+          ok: false,
+          reason: `${this.constructor.name} runs on an API key, and holds no subscriptions`
+        };
+  }
+
+  async credentialLead(): Promise<CredentialLead> {
+    return this.#noPool() ?? this.credentialPool.lead(Date.now());
+  }
+
+  async credentialSpend(id: string, resetAt: number): Promise<CredentialLead> {
+    return this.#noPool() ?? this.credentialPool.spend(id, resetAt, Date.now());
+  }
+
+  async credentialReject(id: string): Promise<CredentialLead> {
+    return this.#noPool() ?? this.credentialPool.reject(id, Date.now());
+  }
+
+  async credentialReopen(): Promise<CredentialLead> {
+    return this.#noPool() ?? this.credentialPool.reopen(Date.now());
+  }
+
+  async credentialAdd(input: {
+    secret: string;
+    label: string;
+    addedBy: string;
+  }): Promise<
+    { ok: true; id: string; added: boolean } | { ok: false; reason: string }
+  > {
+    const refused = this.#noPool();
+    if (refused) return refused;
+    const added = this.credentialPool.add({
+      ...input,
+      fingerprint: await fingerprint(input.secret),
+      now: Date.now()
+    });
+    return { ok: true, ...added };
+  }
+
+  async credentialReplace(entryId: string, secret: string): Promise<Outcome> {
+    const refused = this.#noPool();
+    if (refused) return refused;
+    return this.credentialPool.replace(
+      entryId,
+      secret,
+      await fingerprint(secret),
+      Date.now()
+    );
+  }
+
+  async credentialRemove(entryId: string): Promise<Outcome> {
+    return this.#noPool() ?? this.credentialPool.remove(entryId);
+  }
+
+  /** Every entry, without its credential: none on an API key. */
+  async credentialList(): Promise<CredentialEntry[]> {
+    return this.#noPool() ? [] : this.credentialPool.list(Date.now());
+  }
+
+  // --- the tool server ------------------------------------------------------------
+
+  /**
+   * The session a context runs in here, and the auth kind its tools follow:
+   * `null` when no conversation runs under that context on this agent.
+   */
+  async toolScope(
+    contextId: string
+  ): Promise<{ session: string; auth: AuthKind } | null> {
+    const session = this.ledger.sessionOf(contextId);
+    return session ? { session, auth: this.auth } : null;
+  }
+
+  /**
+   * `ask_user` from a harness whose model asks through the tool server. Checked
+   * here as `think`'s own call is, then recorded by the context's session in its
+   * running run, so the ask keeps its place among the run's events.
+   */
+  async toolAsk(
+    contextId: string,
+    askId: string,
+    input: unknown
+  ): Promise<AskReceipt> {
+    if (!this.ledger.sessionOf(contextId)) {
+      return {
+        asked: false,
+        reason: "no conversation runs under that context on this agent"
+      };
+    }
+    const parsed = askUserInputSchema.safeParse(input);
+    if (!parsed.success) {
+      return { asked: false, reason: prettifyError(parsed.error) };
+    }
+    for (const question of parsed.data.questions) {
+      if (
+        question.artifact !== undefined &&
+        !(await this.mayAskApproval(question.artifact))
+      ) {
+        return { asked: false, reason: UNAPPROVABLE_ARTIFACT };
+      }
+    }
+    return (await this.#session(contextId)).ask(askId, parsed.data);
+  }
+
+  // --- approvals -------------------------------------------------------------------
+
+  /** The artifacts of `ids` the model may not ask to approve. */
+  async harnessMayAskApproval(ids: string[]): Promise<string[]> {
+    const refused: string[] = [];
+    for (const id of ids) {
+      if (!(await this.mayAskApproval(id))) refused.push(id);
+    }
+    return refused;
+  }
+
+  /**
+   * Whether the model may ask the person to approve the artifact `id`. It is
+   * asked when the model calls `ask_user`, on any harness, and a `false` fails
+   * that call.
+   *
+   * By default, an artifact **this caller opened** that is still open.
+   *
+   * The id alone is not enough, and that is the whole of this check. An
+   * artifact's token is authority to *read* it: somebody was handed the link,
+   * which is what the link is for. Approving is a write and a lock, so a token
+   * that reached a second party cannot also carry the authority to append to
+   * that page, to close it, or to decide what status it ends in. Every
+   * artifact of a deployment lives in one object (see
+   * {@link file://../artifacts/binding.ts ARTIFACTS_OBJECT_NAME}), so without
+   * the owner there is nothing between one caller's page and another's.
+   *
+   * An artifact with no recorded owner is approvable by nobody, which is the
+   * safe direction for one opened by a writer that names no owner.
+   *
+   * Open rather than unlocked, because a settled artifact's link has stopped
+   * streaming (an answer filed on it would not reach a page already showing
+   * it) and a lock settles. An agent that should ask about less narrows this,
+   * as one that genuinely needs to ask about more widens it; the write is
+   * checked again on its own terms either way, in
+   * {@link file://../artifacts/approval.ts fileApproval}.
+   */
+  protected async mayAskApproval(id: string): Promise<boolean> {
+    const artifact = await requireArtifactsStub(this.env).artifactState(id);
+    return (
+      artifact !== null &&
+      artifact.status === null &&
+      artifact.owner === this.callerKey()
+    );
   }
 
   // --- step jobs: the surface a task workflow calls ----------------------------
@@ -845,6 +1163,11 @@ export abstract class StepAgent<
       });
     }
   }
+}
+
+/** A credential's id: the same rule egress keys a credential's state by. */
+async function fingerprint(secret: string): Promise<string> {
+  return (await sha256Hex(secret)).slice(0, 16);
 }
 
 /** What an open job that was never handed an operation fails with. */

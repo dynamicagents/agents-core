@@ -35,6 +35,9 @@
       { "name": "FAKE_AGENT", "class_name": "FakeAgent" },
       { "name": "FAKE_SESSION", "class_name": "FakeSession" },
       { "name": "THINK_HOST", "class_name": "ThinkHost" },
+      // A tenant whose identity holds subscriptions, on the `think` harness.
+      { "name": "SUBSCRIPTION_HOST", "class_name": "SubscriptionHost" },
+      { "name": "SUBSCRIPTION_AGENT", "class_name": "SubscriptionAgent" },
       // The `/alarm` specs' hosts, `PlainScheduled` and `DelegatingScheduled` —
       // see `test/worker.ts`.
       { "name": "PLAIN_SCHEDULED", "class_name": "PlainScheduled" },
@@ -88,6 +91,10 @@
         "ThinkHost"
       ],
       "deleted_classes": ["StaleAgent"]
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": ["SubscriptionHost", "SubscriptionAgent"]
     }
   ]
 }
