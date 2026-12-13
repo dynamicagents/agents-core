@@ -523,6 +523,16 @@ export class SessionRuns {
     return row ? projectOp(row) : null;
   }
 
+  /**
+   * What waits in the run's inbox, in arrival order: what a harness that hands
+   * each input to its loop as it arrives delivers, and delivers again after a
+   * failure.
+   */
+  queued(runId: string): SessionOp[] {
+    this.#ensure();
+    return this.#queued(runId);
+  }
+
   #queued(runId: string): SessionOp[] {
     return this.sql<StoredOp>`
       SELECT * FROM da_harness_ops

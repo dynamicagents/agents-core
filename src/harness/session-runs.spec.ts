@@ -67,6 +67,7 @@ describe("an input", () => {
       accept(runs, "b");
       accept(runs, "c");
       expect(runs.takeTurn(run1)).toBeNull();
+      expect(runs.queued(run1).map((o) => o.operationId)).toEqual(["b", "c"]);
       expect(runs.endTurn(run1, 1, "first")).toBe("next");
       const second = runs.takeTurn(run1);
       expect(second?.turn).toBe(2);
@@ -77,6 +78,7 @@ describe("an input", () => {
         "c"
       ]);
       expect(runs.hasQueued(run1)).toBe(false);
+      expect(runs.queued(run1)).toEqual([]);
       expect(bodies(runs)).toEqual([
         { type: "run-start", runId: run1, operations: ["a"] },
         // A turn that is not the last says its reply now.
