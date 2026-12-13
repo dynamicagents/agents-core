@@ -312,14 +312,16 @@ run goes on, and each answer is an input of its own, steered into the run like a
 other. A job holds as many requests open as it asks. Core also gives it
 `search_history` over the conversation's own full-text index. A choice always takes a
 typed answer too, and an answer that does not fit the questions is refused to the gate
-with why. A question naming an `artifact` is an approval of it: it carries the
-artifact's id and link, the caller answers Approve, Reject or with a typed comment, the
-answer is filed on the artifact, and approving it locks it. Which artifacts a model may
-ask about is `mayAskApproval`'s to say (by default, one this caller opened that is
-still open, since a link is shared by design and holding one is authority to read
-rather than to write), and it is checked when the model calls `ask_user`, so a refusal
-is an error the model reads in the same turn. The answer's own write asks again, so an
-agent widening the gate widens what may be asked and not what may be filed.
+with why. A question naming an `artifact` and a `version` of it is an approval: it
+carries the artifact's id and a link to that version, the caller answers Approve, Reject
+or with a typed comment, and approving marks that version approved. An edit after it
+makes a new version, which needs approving again. Which versions a model may ask about
+is `mayAskApproval`'s to say (by default, any version of an artifact this identity
+wrote and has not let expire, since a link is shared by design and holding one is
+authority to read rather than to approve), and it is checked when the model calls
+`ask_user`, so a refusal is an error the model reads in the same turn. Approving checks
+again that the artifact is still this identity's, so an agent widening the gate widens
+what may be asked and not what may be marked.
 
 A turn runs inside the object's alarm, which the runtime stops after fifteen minutes.
 A turn cut there is continued while its run is open, at the cost of the step in
@@ -426,7 +428,7 @@ tag, because a facet lives in its step agent's storage, but the Worker exports i
 under its own class name: that name is how the step agent finds it.
 
 `Env` here is your generated one, and every class constrains it to `CoreEnv` — `AI`,
-the two A2A secrets, and the `ARTIFACTS` namespace from step 5.
+the two A2A secrets, and the `ARTIFACTS` binding from step 5.
 
 ### 4. Delegate, if your agent delegates
 
@@ -464,48 +466,61 @@ inside the turn. A run ends on the turn that leaves no detached run open.
 `prepare` and `settle` bracket each run on the parent: acquire what the run needs and
 no model can supply, and release it once, on every terminal.
 
-### 5. Wire the artifacts binding — it is required
+### 5. Wire the artifacts binding: it is required
 
-A sub-agent narrates itself: whatever it says before a tool call is a note for the
-person following the task. A long run produces dozens. The notes are worth keeping —
-they are the only account of what the run actually did — and a thread is the wrong
-place to keep them.
+An agent writes documents for the person it works for, such as a plan to approve or a
+report, and a sub-agent narrates itself, whatever it says before a tool call being a
+note for the person following the task. Both are artifacts, served from the agent's own
+Worker under `/a/<token>`.
 
-`@dynamicagents/agents-core/artifacts` is where they go instead. Each run has a transcript of
-its own, so concurrent runs never share a page. A note is posted as a link and nothing
-else until one such post **reaches** the thread; every note after that is recorded and
-not posted at all, and the link streams live and then ends with the state the run
-ended in. A run that carries on an earlier one's work — a spec's `transcriptKey` says
-so — continues that page, and its link is not posted again. The agent's own progress
-is untouched: its step text is the conversation, not an account of one.
+**An artifact is a git repository** on Cloudflare Artifacts, one per document, and each
+version is a commit. The identity owns its artifacts: `artifact_create`,
+`artifact_edit` and `artifact_read` are identity tools, so a Think session and a harness
+whose model runs in a CLI both have them, and every conversation of the identity can
+edit what another one made. An edit names the version it was made from and is refused,
+naming the live one, when another edit landed first; each `old_text` must occur exactly
+once. A document is markdown or HTML. An HTML document's scripts run in a frame
+sandboxed to scripts alone, an opaque origin with no forms, no popups and no navigating
+the page away, and its raw response carries the same sandbox as a CSP.
 
-**One link, two readers.** A browser gets that live page. A client that did not ask
-for HTML gets the same artifact as markdown from the same URL, so `curl`, a shell
-inside a container or an agent reading a link it was handed sees the notes rather than
-the page's markup. The document is the notes as they were recorded, each under a rule
-and a line naming its writer, with the kind and the status in front matter, so every
-heading in it was written by a note. Nothing new is published by it: the token was
-already the whole of what a read needs.
+**An artifact expires when its writer said, at creation**: 30 days unless told
+otherwise, and a year at most. Edits do not extend it. The identity's retention sweep
+deletes the repository, and its links, signed to expire with it, stop opening.
 
-**Every agent binds `ARTIFACTS`**, and the wiring is a binding, a migration, an
-export and the route delegation below. A Durable Object that starts without the
-binding throws `ArtifactsNotBoundError` naming all of them — the delegation included,
-because without it the object starts and every `/a/<token>` link falls through to
-your own routes.
+**A run's transcript is its session's own events.** A sub-agent's notes are the account
+of what a run did, and a thread is the wrong place for dozens of them, so each is
+recorded on the session and the run posts one link to them, once, in their place. The
+link streams the notes live and ends with the state the run ended in. Each session run
+has its own, so concurrent runs never share a page. Until the deployment has learned its
+own origin (it arrives with the first turn), a note without a card is posted as written.
+
+**One link, two readers.** A browser gets the page. A client that did not ask for HTML
+gets the same artifact as markdown from the same URL, so `curl`, a shell inside a
+container or an agent reading a link it was handed sees the notes or the document
+rather than the page's markup. A document's front matter carries its title, its version
+and whether that version is live and approved; `/a/<token>/versions` lists them all, and
+`/a/<token>/raw?version=<v>` serves one as it was written.
+
+**A link is a token signed with `A2A_SIGNING_KEY`.** It names what it opens and when it
+stops, and anyone holding it can read that. It carries a `typ` of its own and none of
+the `jku`, `aud` or `iss` a caller's token carries, so it never passes as one. Rotating
+the key ends every link signed with the old one.
+
+**Every agent binds `ARTIFACTS`**, and serves the links from its fetch handler. A step
+agent that starts without the binding throws `ArtifactsNotBoundError` naming both,
+because without the delegation every link falls through to your own routes. A Worker
+that exports an `Artifacts` Durable Object from core deletes the class with a migration,
+which deletes the transcripts it held, so their links stop opening.
 
 ```jsonc
-// wrangler.jsonc — the tag is the next one in your own migration sequence
-"durable_objects": { "bindings": [{ "name": "ARTIFACTS", "class_name": "Artifacts" }] },
-"migrations": [{ "tag": "v4", "new_sqlite_classes": ["Artifacts"] }]
+// wrangler.jsonc
+"artifacts": [{ "binding": "ARTIFACTS", "namespace": "default" }],
+// Only where the Worker exported core's Artifacts object; the tag is your next one.
+"migrations": [{ "tag": "v5", "deleted_classes": ["Artifacts"] }]
 ```
 
 ```ts
-import {
-  Artifacts,
-  handleArtifactRoute
-} from "@dynamicagents/agents-core/artifacts";
-
-export { Artifacts };
+import { handleArtifactRoute } from "@dynamicagents/agents-core/artifacts";
 
 export default {
   async fetch(request: Request, env: Env) {
@@ -514,40 +529,9 @@ export default {
 };
 ```
 
-There is no unwired mode. A sub-agent's notes go on a transcript on
-every path core owns, so "no binding" is not a second behaviour an agent can want —
-it is a thread full of the notes the link exists to replace, arrived at by
-forgetting a line. Requiring it makes the store a structural assumption core can
-write against, instead of an `if` at every site that writes. The binding is on
-`CoreEnv`, so a consumer `Env` missing it fails to typecheck, and `onStart` checks
-it again at DO start for the `wrangler.jsonc` a type cannot see.
-
-Two things still put the note in the thread instead of a link, and both are facts
-about that note rather than about the wiring: this deployment has not learned its
-own origin yet (it arrives with the first turn), or retention has already swept the
-artifact. An ingest that **fails** is neither, and does not fall back to posting the
-note: every note is persisted by the run that wrote it and replayed when the run
-finishes, and the artifact's dedupe on the note's key records it once.
-
-Posting is best-effort — `PushChannel.working` swallows a network failure and a
-non-2xx, because a turn that cannot report its progress is still a turn that should
-deliver its answer. So what ends the posting is a post that **landed**, and the
-artifact records that: a link whose only POST was dropped is offered again on the
-next note, rather than suppressed by a rule that knew nothing but which note came
-first.
-
-An artifact is a **kind**, a long random **token**, an **owner**, an append-only list
-of labelled
-notes, a settle status, whether its link has been delivered, and whether it is
-**locked** — refusing every note after the one somebody acted on. The token is id and authorization to **read** in one — derived from
-nothing, so a link is the whole of what a reader needs and anyone holding one can
-read it. Writing is the owner's: a link reaches second parties by design, so a
-writer that asks whether the artifact is its own is refused when it is not, which is
-what keeps an approval from being something a forwarded link can do.
-`session-transcript` is the first kind and the object holds no code for
-it; ingest is RPC over the binding and never a route, so a write is authenticated
-by being inside the Worker. Artifacts age out on the same 30-day clock as the rest
-of a Task's state, swept lazily on the next write rather than by an alarm apiece.
+There is no unwired mode. The binding is on `CoreEnv`, so a consumer `Env` missing it
+fails to typecheck, and `onStart` checks it again for the `wrangler.jsonc` a type cannot
+see.
 
 ---
 
@@ -567,7 +551,7 @@ test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                |
 | `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                      |
 | `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                             |
-| `@dynamicagents/agents-core/artifacts`    | the `Artifacts` object, its routes and viewer, the transcript emission                                                                                |
+| `@dynamicagents/agents-core/artifacts`    | `handleArtifactRoute`, the viewer and the markdown it serves, the link format, the card types a note carries                                          |
 | `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                            |
 | `@dynamicagents/agents-core/mcp/server`   | `createToolServer()` — core's tools served over MCP to a harness whose model runs in a CLI                                                            |
 | `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                         |
@@ -706,6 +690,9 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
   and body — never on headers, so a runtime upgrade cannot invalidate them — and a
   request with no active cassette is blocked rather than reaching the network.
   Point vitest's `globalSetup` at `@dynamicagents/agents-core/testing/vcr-global-setup`.
+  Miniflare simulates the `ARTIFACTS` binding locally, with its git remote on
+  `127.0.0.1` at a port it picks, so a spec that writes artifacts adds
+  `allowNetworkHosts: ["127.0.0.1"]`: a host without a port matches any.
 
 - **Fakes** — scripted streaming models, so a Think turn runs with no model call at
   all. `scriptedModel(rule)` answers each call from the message that started the turn,
@@ -757,7 +744,7 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 
 - **Node** ≥ 24 (for build and test only — the package itself runs on workerd)
 - **Bindings:** `AI`, per tenant a task host, its workflow and its step agents,
-  `ARTIFACTS`
+  `ARTIFACTS` (a Cloudflare Artifacts namespace)
 - **Secrets:** `A2A_SIGNING_KEY`, `GATE_ORIGINS`
 - **Peers, never bundled:** `@cloudflare/think`, `@cloudflare/computer`, `agents`, `ai`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` for `/mcp/server` only
 
