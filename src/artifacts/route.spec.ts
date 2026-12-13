@@ -190,6 +190,14 @@ describe("a link's token", () => {
         )
     ],
     [
+      "one this key signed for something other than a link",
+      async (repo: string) =>
+        signed(
+          { typ: "JWT" },
+          { kind: "artifact", repo, format: "markdown", exp: 9e9 }
+        )
+    ],
+    [
       "one carrying a jku",
       async (repo: string) =>
         signed(

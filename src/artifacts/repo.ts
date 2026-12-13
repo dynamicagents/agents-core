@@ -287,7 +287,7 @@ export async function commitEdit(
       parent: [input.base]
     });
     const { remote: url } = await handle.info();
-    const pushed = await withWriteToken(handle, (token) =>
+    const refused = await withWriteToken(handle, (token) =>
       git
         .push({
           fs,
@@ -299,18 +299,18 @@ export async function commitEdit(
           onPrePush: ({ remoteRef }) => remoteRef?.oid === input.base
         })
         .then(
-          () => true,
+          () => null,
           (err: unknown) => {
-            if (isStalePush(err)) return false;
+            if (isStalePush(err)) return err;
             throw err;
           }
         )
     );
-    if (pushed) return { ok: true as const, version };
-    return {
-      ok: false as const,
-      live: latest(await handle.log({ ref: "main", limit: 1 }))
-    };
+    if (!refused) return { ok: true as const, version };
+    const live = latest(await handle.log({ ref: "main", limit: 1 }));
+    // Refused with `main` still on the base: not a race, so not a stale base.
+    if (live === input.base) throw refused;
+    return { ok: false as const, live };
   });
 }
 
@@ -375,17 +375,13 @@ export async function deleteRepo(
 }
 
 /**
- * A push refused because `main` moved: the pre-push guard, an object the walk
- * needed and this write does not hold, or the server's own refusal.
+ * A push refused because `main` moved: the pre-push guard, which compares the
+ * advertised tip with the base, or the server's refused update when a push
+ * landed between that advertisement and this one.
  */
 function isStalePush(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  return (
-    code === "UserCanceledError" ||
-    code === "NotFoundError" ||
-    code === "PushRejectedError" ||
-    code === "GitPushError"
-  );
+  return code === "UserCanceledError" || code === "GitPushError";
 }
 
 function latest(commits: ArtifactsCommit[]): string | null {

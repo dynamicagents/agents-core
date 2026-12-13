@@ -80,8 +80,7 @@ export async function verifyLink(
   token: string
 ): Promise<LinkClaims | null> {
   try {
-    const header = decodeProtectedHeader(token);
-    if (header.typ !== LINK_TYP || header.jku !== undefined) return null;
+    if (decodeProtectedHeader(token).jku !== undefined) return null;
     const { verify } = await keysFor(signingKey);
     const { payload } = await jwtVerify(token, verify, {
       algorithms: [A2A_JWS_ALG],
