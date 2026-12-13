@@ -16,9 +16,11 @@ import {
   type CapturedCallback
 } from "../testing/harness.js";
 import { TEST_TENANT } from "../testing/auth.js";
-import { requireArtifactsStub } from "../artifacts/binding.js";
+import type { ArtifactEntry } from "../artifacts/events.js";
+import { handleArtifactRoute } from "../artifacts/route.js";
+import type { ArtifactsEnv } from "../env.js";
+import { askedVersion } from "./artifacts.js";
 import { ASKED, UNAPPROVABLE_ARTIFACT } from "./tools.js";
-import { SESSION_TRANSCRIPT_KIND } from "../artifacts/transcript.js";
 import { RUN_ABORTED } from "../contract/harness.js";
 import type { StepJob, TaskParams } from "../workflow/types.js";
 import worker, {
@@ -217,14 +219,58 @@ async function cancel(harness: AgentHarness, taskId: string) {
 }
 
 /** The note entries on a transcript — a run's id, by default — oldest first. */
-async function transcriptEntries(transcript: string): Promise<string[]> {
-  const stub = requireArtifactsStub(testEnv);
-  const token = await stub.tokenFor(SESSION_TRANSCRIPT_KIND, transcript);
-  if (!token) return [];
-  const body = await (
-    await stub.fetch(new Request(`https://agent.test/a/${token}/events`))
-  ).text();
-  return [...body.matchAll(/"text":"([^"]*)"/g)].map((m) => m[1]);
+/** The links a task's thread was given to its runs' transcripts. */
+function transcriptLinks(harness: AgentHarness, taskId: string): string[] {
+  return working(harness, taskId).filter((text) => text.includes("/a/"));
+}
+
+/**
+ * A transcript read through its link's stream, as a reader would: its
+ * entries, the status it settled in, and each frame's id. Read once the run
+ * has ended, so the stream settles rather than waiting out its window.
+ */
+async function transcriptOf(
+  link: string,
+  lastEventId?: string
+): Promise<{
+  entries: ArtifactEntry[];
+  settled: string | null;
+  ids: string[];
+}> {
+  const response = await handleArtifactRoute(
+    new Request(`${link}/events`, {
+      headers: lastEventId ? { "last-event-id": lastEventId } : {}
+    }),
+    testEnv as unknown as ArtifactsEnv
+  );
+  const read = { entries: [] as ArtifactEntry[], settled: null, ids: [] } as {
+    entries: ArtifactEntry[];
+    settled: string | null;
+    ids: string[];
+  };
+  if (response?.status !== 200) return read;
+  for (const frame of (await response.text()).split("\n\n")) {
+    const event = /^event: (.+)$/m.exec(frame)?.[1];
+    const data = /^data: (.+)$/m.exec(frame)?.[1];
+    const id = /^id: (.+)$/m.exec(frame)?.[1];
+    if (id) read.ids.push(id);
+    if (event === "entry")
+      read.entries.push(JSON.parse(data!) as ArtifactEntry);
+    if (event === "settled") {
+      read.settled = (JSON.parse(data!) as { status: string }).status;
+    }
+  }
+  return read;
+}
+
+/** The texts of the one transcript a task's thread was given. */
+async function transcriptEntries(
+  harness: AgentHarness,
+  taskId: string
+): Promise<string[]> {
+  const [link] = transcriptLinks(harness, taskId);
+  if (!link) return [];
+  return (await transcriptOf(link)).entries.map((entry) => entry.text);
 }
 
 /**
@@ -719,29 +765,34 @@ describe("asking the caller", () => {
 });
 
 describe("asking the caller to approve an artifact", () => {
-  /**
-   * An open artifact holding one note, as a plan is before anyone approves it,
-   * owned by `owner`: the scope of whoever may ask about it. Passing none
-   * leaves it owned by nobody, which is both a row written before the owner
-   * column existed and anything a writer opened without saying.
-   */
-  async function plan(owner?: string): Promise<string> {
-    const artifacts = requireArtifactsStub(testEnv);
-    const token = await artifacts.createArtifact("plan", undefined, owner);
-    await artifacts.addEntry(token, { label: "plan", text: "the plan" });
-    return token;
+  type Stub = ReturnType<typeof harnessFor>["stub"];
+
+  /** A plan this identity wrote, and how a script names its first version. */
+  async function plan(stub: Stub, content = "the plan") {
+    const created = await stub().artifactCreate("spec", {
+      title: "Plan",
+      content
+    });
+    if (!created.ok) throw new Error(created.reason);
+    return { ...created, ask: `${created.artifact}@${created.version}` };
+  }
+
+  async function approvedOf(stub: Stub, artifact: string) {
+    const read = await stub().artifactRead("spec", { artifact });
+    if (!read.ok) throw new Error(read.reason);
+    return read.approved;
   }
 
   /** The person's words, then what the agent recorded of them. */
-  const recorded = (words: string, as: string) =>
-    `${words}\n\nThe answer to "Approve this?" was recorded as ${as}.`;
+  const marked = (words: string, version: string) =>
+    `${words}\n\nThe answer to "Approve this?" marked version ${version} approved. An edit after it makes a new version, which needs approving again.`;
 
-  it("parks on an approval carrying the artifact's link", async () => {
-    const { harness, scope } = harnessFor("approve-park");
+  it("parks on an approval naming the version, with its link at that version", async () => {
+    const { harness, stub } = harnessFor("approve-park");
     using _ = harness.interceptGate();
-    const token = await plan(scope);
+    const { artifact, version, ask } = await plan(stub);
 
-    const accepted = await harness.send(`approve-artifact:${token}`);
+    const accepted = await harness.send(`approve-artifact:${ask}`);
     const [parked] = await asked(harness, accepted.id);
     expect(questionOf(parked).questions).toEqual([
       {
@@ -749,19 +800,23 @@ describe("asking the caller to approve an artifact", () => {
         id: "q1",
         prompt: "Approve this?",
         artifact: {
-          id: token,
-          url: expect.stringMatching(new RegExp(`^https?://[^/]+/a/${token}$`))
+          id: `${artifact}@${version}`,
+          url: expect.stringMatching(
+            new RegExp(
+              `^https?://[^/]+/a/[\\w-]+\\.[\\w-]+\\.[\\w-]+\\?version=${version}$`
+            )
+          )
         }
       }
     ]);
   });
 
-  it("locks an approved artifact, and tells the model", async () => {
-    const { harness, scope } = harnessFor("approve-yes");
+  it("marks the version approved, and tells the model", async () => {
+    const { harness, stub } = harnessFor("approve-yes");
     using _ = harness.interceptGate();
-    const token = await plan(scope);
+    const { artifact, version, ask } = await plan(stub);
 
-    const accepted = await harness.send(`approve-artifact:${token}`);
+    const accepted = await harness.send(`approve-artifact:${ask}`);
     const [parked] = await asked(harness, accepted.id);
     await harness.answer(
       accepted.id,
@@ -771,31 +826,54 @@ describe("asking the caller to approve an artifact", () => {
     );
 
     expect((await harness.waitForTerminal(accepted.id)).text).toBe(
-      recorded("Approved", "an approval")
+      marked("Approved", version)
     );
-    expect(
-      await requireArtifactsStub(testEnv).readArtifact(token)
-    ).toMatchObject({
-      status: "approved",
-      locked: true,
-      entries: [
-        { label: "plan", text: "the plan" },
-        { label: "approval", text: "Approved." }
-      ]
+    expect(await approvedOf(stub, artifact)).toBe(version);
+  });
+
+  /**
+   * The person approves what they were shown. An edit landing while the
+   * question is out makes a new live version, and the approval stays on the
+   * one asked about.
+   */
+  it("approves the version it asked about, not one edited in since", async () => {
+    const { harness, stub } = harnessFor("approve-version");
+    using _ = harness.interceptGate();
+    const { artifact, version, ask } = await plan(stub);
+
+    const accepted = await harness.send(`approve-artifact:${ask}`);
+    const [parked] = await asked(harness, accepted.id);
+    const edited = await stub().artifactEdit("spec", {
+      artifact,
+      base_version: version,
+      edits: [{ old_text: "the plan", new_text: "a later plan" }]
+    });
+    expect(edited.ok).toBe(true);
+    await harness.answer(accepted.id, questionOf(parked).requestId, {
+      q1: { optionIds: ["approve"] }
+    });
+    await harness.waitForTerminal(accepted.id);
+
+    const read = await stub().artifactRead("spec", { artifact });
+    expect(read).toMatchObject({
+      ok: true,
+      approved: version,
+      live: edited.ok ? edited.version : "",
+      text: "a later plan"
     });
   });
 
   /**
    * The model asks the way its history shows asking. An answered question
-   * left there as prose — no tool, no artifact — is an example of asking in
+   * left there as prose (no tool, no artifact) is an example of asking in
    * prose, and a model shown enough of them stops calling the tool.
    */
   it("leaves the question in the history as the call it was, artifact and all", async () => {
-    const { harness, scope, messages } = harnessFor("approve-history");
+    const { harness, stub, messages } = harnessFor("approve-history");
     using _ = harness.interceptGate();
-    const token = await plan(scope);
+    const { artifact, version, ask } = await plan(stub);
 
-    const accepted = await harness.send(`approve-artifact:${token}`);
+    const accepted = await harness.send(`approve-artifact:${ask}`);
     const [parked] = await asked(harness, accepted.id);
     await harness.answer(accepted.id, questionOf(parked).requestId, {
       q1: { optionIds: ["approve"] }
@@ -809,7 +887,9 @@ describe("asking the caller to approve an artifact", () => {
       expect.objectContaining({
         type: "tool-ask_user",
         state: "output-available",
-        input: { questions: [{ question: "Approve this?", artifact: token }] },
+        input: {
+          questions: [{ question: "Approve this?", artifact, version }]
+        },
         output: ASKED
       })
     );
@@ -818,12 +898,12 @@ describe("asking the caller to approve an artifact", () => {
     );
   });
 
-  it("records a rejection and a comment without locking", async () => {
-    const { harness, scope } = harnessFor("approve-no");
+  it("marks nothing for a rejection or a comment", async () => {
+    const { harness, stub } = harnessFor("approve-no");
     using _ = harness.interceptGate();
-    const token = await plan(scope);
+    const { artifact, ask } = await plan(stub);
 
-    const rejected = await harness.send(`approve-artifact:${token}`);
+    const rejected = await harness.send(`approve-artifact:${ask}`);
     const [first] = await asked(harness, rejected.id);
     await harness.answer(
       rejected.id,
@@ -832,81 +912,27 @@ describe("asking the caller to approve an artifact", () => {
       { words: "Rejected" }
     );
     expect((await harness.waitForTerminal(rejected.id)).text).toBe(
-      recorded("Rejected", "a rejection")
+      'Rejected\n\nThe answer to "Approve this?" was a rejection: no version is marked approved by it.'
     );
 
-    const commented = await harness.send(`approve-artifact:${token}`);
+    const commented = await harness.send(`approve-artifact:${ask}`);
     const [second] = await asked(harness, commented.id);
     await harness.answer(commented.id, questionOf(second).requestId, {
       q1: { text: "leave the tests alone" }
     });
     expect((await harness.waitForTerminal(commented.id)).text).toBe(
-      recorded(
-        "leave the tests alone",
-        "a comment, neither approving nor rejecting"
-      )
+      'leave the tests alone\n\nThe answer to "Approve this?" was a comment, neither approving nor rejecting: no version is marked approved by it.'
     );
 
-    expect(
-      await requireArtifactsStub(testEnv).readArtifact(token)
-    ).toMatchObject({
-      status: null,
-      locked: false,
-      entries: [
-        { label: "plan" },
-        { label: "approval", text: "Rejected." },
-        { label: "approval", text: "Comment: leave the tests alone" }
-      ]
-    });
+    expect(await approvedOf(stub, artifact)).toBeNull();
   });
 
-  /**
-   * Two questions can be parked on one artifact. The first approval locks it,
-   * and the second answer reaches nothing, which the model is told after the
-   * person's words rather than left to take them as a verdict that took.
-   */
-  it("tells the model an answer that another answer overtook", async () => {
-    const { harness, scope } = harnessFor("approve-race");
+  it("marks only the approval of a form that also asks a choice", async () => {
+    const { harness, stub } = harnessFor("approve-form");
     using _ = harness.interceptGate();
-    const token = await plan(scope);
+    const { artifact, version, ask } = await plan(stub);
 
-    const first = await harness.send(`approve-artifact:${token}`);
-    const [a] = await asked(harness, first.id);
-    const second = await harness.send(`approve-artifact:${token}`);
-    const [b] = await asked(harness, second.id);
-
-    await harness.answer(
-      first.id,
-      questionOf(a).requestId,
-      { q1: { optionIds: ["approve"] } },
-      { words: "Approved" }
-    );
-    expect((await harness.waitForTerminal(first.id)).text).toBe(
-      recorded("Approved", "an approval")
-    );
-
-    await harness.answer(
-      second.id,
-      questionOf(b).requestId,
-      { q1: { optionIds: ["reject"] } },
-      { words: "Rejected" }
-    );
-    expect((await harness.waitForTerminal(second.id)).text).toBe(
-      'Rejected\n\nThe answer to "Approve this?" was not recorded, so it changed nothing: the artifact is closed, not yours to write on, or gone.'
-    );
-    expect(
-      (await requireArtifactsStub(testEnv).readArtifact(token))?.entries.map(
-        (entry) => entry.text
-      )
-    ).toEqual(["the plan", "Approved."]);
-  });
-
-  it("files only the approval of a form that also asks a choice", async () => {
-    const { harness, scope } = harnessFor("approve-form");
-    using _ = harness.interceptGate();
-    const token = await plan(scope);
-
-    const accepted = await harness.send(`approve-form:${token}`);
+    const accepted = await harness.send(`approve-form:${ask}`);
     const [parked] = await asked(harness, accepted.id);
     const question = questionOf(parked);
     expect(question.questions.map((q) => q.kind)).toEqual([
@@ -925,57 +951,36 @@ describe("asking the caller to approve an artifact", () => {
     );
 
     expect((await harness.waitForTerminal(accepted.id)).text).toBe(
-      recorded(words, "an approval")
+      marked(words, version)
     );
-    expect(
-      (await requireArtifactsStub(testEnv).readArtifact(token))?.entries
-    ).toEqual([
-      expect.objectContaining({ label: "plan" }),
-      expect.objectContaining({
-        label: "approval",
-        text: "Approved.\n\nship it"
-      })
-    ]);
+    expect(await approvedOf(stub, artifact)).toBe(version);
   });
 
   /**
    * Nothing is parked, and the turn does not end on the call: the call fails,
    * and the model reads why and carries on in the same turn.
-   *
-   * Each case is handed the scope of the agent that will ask, so a case
-   * about *whose* artifact it is can open one owned by somebody else.
    */
   it.each([
-    ["one it does not know", async () => "Q".repeat(40)],
     [
-      "one already locked",
-      async (owner: string) => {
-        const token = await plan(owner);
-        await requireArtifactsStub(testEnv).lock(token, "approved");
-        return token;
-      }
+      "one it does not know",
+      async () => `a-${"0".repeat(20)}@${"0".repeat(40)}`
     ],
     [
-      "one already settled",
-      async (owner: string) => {
-        const token = await plan(owner);
-        await requireArtifactsStub(testEnv).settle(token, "completed");
-        return token;
-      }
+      "a version the artifact does not have",
+      async (stub: Stub) => `${(await plan(stub)).artifact}@${"0".repeat(40)}`
     ],
-    // The advisory's own sequence, from the asking end: a caller holding a link
-    // somebody shared with it names that artifact in an approval of its own.
-    ["one another caller opened", async () => plan("custom:9:someone-else")],
-    // Every artifact opened before the owner column existed, and any a writer
-    // opens without naming itself: approvable by nobody, which is the direction
-    // that cannot be wrong.
-    ["one with no owner at all", async () => plan()]
+    // A caller holding a link somebody shared with it names that artifact in
+    // an approval of its own.
+    [
+      "one another identity wrote",
+      async () => (await plan(harnessFor("approve-elsewhere").stub)).ask
+    ]
   ])("tells the model it cannot ask about %s", async (_label, make) => {
-    const { harness, scope } = harnessFor("approve-refused");
+    const { harness, stub } = harnessFor("approve-refused");
     using _ = harness.interceptGate();
-    const artifact = await make(scope);
+    const ask = await make(stub);
 
-    const accepted = await harness.send(`approve-artifact:${artifact}`);
+    const accepted = await harness.send(`approve-artifact:${ask}`);
     const done = await harness.waitForTerminal(accepted.id);
 
     expect(done.state).toBe("TASK_STATE_COMPLETED");
@@ -988,60 +993,46 @@ describe("asking the caller to approve an artifact", () => {
     ).toBe(false);
   });
 
-  /**
-   * The whole advisory, driven end to end: the stranger's artifact is left
-   * exactly as its owner had it. The refusal above says the model was told no;
-   * this says nothing reached the page — no approval entry, no lock, and the
-   * status still the owner's.
-   */
-  it("leaves another caller's artifact untouched when a caller tries to approve it", async () => {
-    const owner = harnessFor("approve-owner");
-    const stranger = harnessFor("approve-stranger");
-    using _ = stranger.harness.interceptGate();
-    const token = await plan(owner.scope);
+  it("tells the model an approval names the version it asks about", async () => {
+    const { harness, stub } = harnessFor("approve-unversioned");
+    using _ = harness.interceptGate();
+    const { artifact } = await plan(stub);
 
-    const accepted = await stranger.harness.send(`approve-artifact:${token}`);
-    await stranger.harness.waitForTerminal(accepted.id);
+    const accepted = await harness.send(`approve-artifact:${artifact}`);
+    const done = await harness.waitForTerminal(accepted.id);
 
-    expect(
-      await requireArtifactsStub(testEnv).readArtifact(token)
-    ).toMatchObject({
-      owner: owner.scope,
-      status: null,
-      locked: false,
-      entries: [{ label: "plan", text: "the plan" }]
-    });
+    expect(done.text).toMatch(/names its artifact and the version/);
+    expect(await approvedOf(stub, artifact)).toBeNull();
   });
 
   /**
-   * The gate ran at ask time; the artifact settled while the question was out
-   * with the person. The answer is not filed and the page keeps the status its
-   * own run gave it, so an approval never re-stamps a page that had already
-   * finished. The model is told its answer changed nothing.
+   * The stranger's attempt from the asking end: the owner's artifact is left
+   * as it was, with nothing marked approved.
    */
-  it("records nothing when the artifact settled while the question was out", async () => {
-    const { harness, scope } = harnessFor("approve-settled-late");
-    using _ = harness.interceptGate();
-    const token = await plan(scope);
+  it("leaves another identity's artifact unmarked when a caller tries to approve it", async () => {
+    const owner = harnessFor("approve-owner");
+    const stranger = harnessFor("approve-stranger");
+    using _ = stranger.harness.interceptGate();
+    const { artifact, ask } = await plan(owner.stub);
 
-    const accepted = await harness.send(`approve-artifact:${token}`);
-    const [parked] = await asked(harness, accepted.id);
-    await requireArtifactsStub(testEnv).settle(token, "failed");
-    await harness.answer(accepted.id, questionOf(parked).requestId, {
-      q1: { optionIds: ["approve"] }
-    });
+    const accepted = await stranger.harness.send(`approve-artifact:${ask}`);
+    await stranger.harness.waitForTerminal(accepted.id);
 
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toContain(
-      'The answer to "Approve this?" was not recorded, so it changed nothing'
-    );
-    expect(
-      await requireArtifactsStub(testEnv).readArtifact(token)
-    ).toMatchObject({
-      status: "failed",
-      locked: false,
-      entries: [{ label: "plan", text: "the plan" }]
+    expect(await approvedOf(owner.stub, artifact)).toBeNull();
+  });
+
+  /**
+   * An id asked before approvals named versions has no version to mark, so
+   * its answer is delivered and marks nothing.
+   */
+  it("reads no version from an id that names none", () => {
+    expect(askedVersion("a-1@abc")).toEqual({
+      artifact: "a-1",
+      version: "abc"
     });
+    expect(askedVersion("plan-1")).toBeNull();
+    expect(askedVersion("@abc")).toBeNull();
+    expect(askedVersion("a-1@")).toBeNull();
   });
 });
 
@@ -1059,19 +1050,18 @@ describe("an awaited sub-agent", () => {
     expect(state.work).toEqual([
       expect.objectContaining({ kind: "awaited", open: false, settled: true })
     ]);
-    const runId = state.work[0]!.workId;
+    // Three notes back to back, and the thread is still given the link once.
+    const links = transcriptLinks(harness, accepted.id);
+    expect(links).toHaveLength(1);
+    const read = await transcriptOf(links[0]!);
     // The narration, then the tool call as a card its result completes.
-    expect(await transcriptEntries(runId)).toEqual([
+    expect(read.entries.map((entry) => entry.text)).toEqual([
       "working on sleep:1",
       "child_sleep",
       "child_sleep"
     ]);
-    const token = await requireArtifactsStub(testEnv).tokenFor(
-      SESSION_TRANSCRIPT_KIND,
-      runId
-    );
-    const read = await requireArtifactsStub(testEnv).readArtifact(token!);
-    const [narration, call, result] = read?.entries ?? [];
+    expect(read.settled).toBe("completed");
+    const [narration, call, result] = read.entries;
     expect(narration?.detail).toBeUndefined();
     expect(call?.detail).toMatchObject({
       status: "running",
@@ -1085,26 +1075,18 @@ describe("an awaited sub-agent", () => {
       sections: [{ label: "Output", format: "code" }]
     });
     expect(result?.detail?.sections?.[0]?.body).toContain('"slept": 1');
-    // Three notes back to back, and the thread is still given the link once.
-    expect(
-      working(harness, accepted.id).filter((text) => text.includes("/a/"))
-    ).toHaveLength(1);
   });
 
   it("files a note at the time the child says it happened", async () => {
-    const { harness, debug } = harnessFor("delegate-at");
+    const { harness } = harnessFor("delegate-at");
     using _ = harness.interceptGate();
 
     const accepted = await harness.send("delegate:note-at");
     await harness.waitForTerminal(accepted.id);
-    const runId = (await debug(accepted.id)).work[0]!.workId;
-    const token = await requireArtifactsStub(testEnv).tokenFor(
-      SESSION_TRANSCRIPT_KIND,
-      runId
-    );
-    const read = await requireArtifactsStub(testEnv).readArtifact(token!);
+    const [link] = transcriptLinks(harness, accepted.id);
+    const read = await transcriptOf(link!);
     expect(
-      read?.entries.find((entry) => entry.text === "an earlier note")?.at
+      read.entries.find((entry) => entry.text === "an earlier note")?.at
     ).toBe(EARLIER_NOTE_AT);
   });
 
@@ -1128,10 +1110,10 @@ describe("an awaited sub-agent", () => {
 
     await until(
       "the replayed note",
-      () => transcriptEntries(runId),
+      () => transcriptEntries(harness, accepted.id),
       (entries) => entries.length >= 3
     );
-    expect(await transcriptEntries(runId)).toEqual([
+    expect(await transcriptEntries(harness, accepted.id)).toEqual([
       "working on sleep:1",
       "child_sleep",
       "child_sleep"
@@ -1326,88 +1308,89 @@ describe("a detached sub-agent", () => {
 });
 
 /**
- * One page per run: two runs at once never interleave on one, and each puts
- * its own link in the thread. A run that carries on another's work — its
- * spec's `transcriptKey` says which — continues that page instead, and the
- * thread already has its link.
+ * One page per session run: two runs at once never interleave on one, and each
+ * puts its own link in the thread, once.
  */
 describe("a run's transcript", () => {
-  async function statusOf(transcript: string): Promise<string | null> {
-    const stub = requireArtifactsStub(testEnv);
-    const token = await stub.tokenFor(SESSION_TRANSCRIPT_KIND, transcript);
-    return token ? ((await stub.artifactState(token))?.status ?? null) : null;
-  }
-
-  it("is the run's own, with a link of its own, and ends with the run", async () => {
-    const { harness, debug } = harnessFor("pages-two");
+  /**
+   * One page per run, whichever of its sub-agents wrote: the link goes to the
+   * thread once, and each writer's notes are told apart by their label.
+   */
+  it("is the run's, one link for every sub-agent in it, and settles with the run", async () => {
+    const { harness } = harnessFor("pages-two");
     using _ = harness.interceptGate();
 
     const accepted = await harness.send("bgdelegate2:sleep:1|sleep:2");
     await harness.waitForTerminal(accepted.id);
-    const runs = (await debug(accepted.id)).work.map((w) => w.workId);
-    expect(runs).toHaveLength(2);
-    for (const run of runs) {
-      expect((await transcriptEntries(run))[0]).toMatch(/^working on sleep:/);
-      expect(await statusOf(run)).toBe("completed");
-    }
-    expect(await transcriptEntries(accepted.id)).toEqual([]);
-    const links = working(harness, accepted.id).filter((t) =>
-      t.includes("/a/")
+    const links = transcriptLinks(harness, accepted.id);
+    expect(links).toHaveLength(1);
+    const read = await transcriptOf(links[0]!);
+    expect(read.settled).toBe("completed");
+    const labels = new Set(read.entries.map((entry) => entry.label));
+    expect(labels.size).toBe(2);
+    expect(
+      read.entries
+        .filter((entry) => entry.text.startsWith("working on"))
+        .map((entry) => entry.text)
+        .sort()
+    ).toEqual(["working on sleep:1", "working on sleep:2"]);
+  });
+
+  it("is a new link for each run, reading only its own run's notes", async () => {
+    const { harness } = harnessFor("pages-runs");
+    using _ = harness.interceptGate();
+    const contextId = crypto.randomUUID();
+
+    const first = await harness.send("delegate:sleep:1", { contextId });
+    await harness.waitForTerminal(first.id);
+    const second = await harness.send("delegate:sleep:2", { contextId });
+    await harness.waitForTerminal(second.id);
+
+    const [one] = transcriptLinks(harness, first.id);
+    const [two] = transcriptLinks(harness, second.id);
+    expect(one).not.toBe(two);
+    expect((await transcriptOf(one!)).entries[0]?.text).toBe(
+      "working on sleep:1"
     );
-    expect(new Set(links).size).toBe(2);
+    expect(
+      (await transcriptOf(two!)).entries.map((entry) => entry.text)
+    ).toEqual(["working on sleep:2", "child_sleep", "child_sleep"]);
+  });
+
+  it("resumes a reader from the last entry it had", async () => {
+    const { harness } = harnessFor("pages-resume");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("delegate:sleep:1");
+    await harness.waitForTerminal(accepted.id);
+    const [link] = transcriptLinks(harness, accepted.id);
+    const whole = await transcriptOf(link!);
+    const resumed = await transcriptOf(
+      link!,
+      String(whole.entries[0]!.sequence)
+    );
+    expect(resumed.entries).toEqual(whole.entries.slice(1));
+    expect(resumed.settled).toBe("completed");
   });
 
   /**
-   * The dispatch reopens a page it carries on before the run is known to
-   * start, so a run refused there still owes the page its end.
+   * A card can be as large as a note's detail allows, and the identity does
+   * nothing with one, so a note reaches it without its card. The transcript
+   * reads the whole note from the session.
    */
-  it("is ended by a run that reopened it and was refused", async () => {
-    const { harness } = harnessFor("pages-refused", "CAPPED_AGENT");
+  it("reaches the identity without its card", async () => {
+    const { harness, stub } = harnessFor("pages-push");
     using _ = harness.interceptGate();
-    const page = crypto.randomUUID();
-    const artifacts = requireArtifactsStub(testEnv);
-    const token = await artifacts.createArtifact(
-      SESSION_TRANSCRIPT_KIND,
-      `page:${page}`
-    );
-    await artifacts.addEntry(token, { label: "earlier", text: "earlier work" });
-    await artifacts.settle(token, "completed");
 
-    const accepted = await harness.send(
-      `capped:bgdelegate:same-page:${page}:again`
-    );
+    const accepted = await harness.send("delegate:sleep:1");
     await harness.waitForTerminal(accepted.id);
-
-    expect(await statusOf(`page:${page}`)).toBe("failed");
-  });
-
-  it("is carried on by a run that continues it, with no second link", async () => {
-    const { harness } = harnessFor("pages-same");
-    using _ = harness.interceptGate();
-    const page = crypto.randomUUID();
-
-    const first = await harness.send(`delegate:same-page:${page}:one`);
-    await harness.waitForTerminal(first.id);
-    expect(await statusOf(`page:${page}`)).toBe("completed");
-
-    const second = await harness.send(`delegate:same-page:${page}:two`);
-    await harness.waitForTerminal(second.id);
-
-    expect(await transcriptEntries(`page:${page}`)).toEqual([
-      `working on same-page:${page}:one`,
-      "child_sleep",
-      "child_sleep",
-      `working on same-page:${page}:two`,
-      "child_sleep",
-      "child_sleep"
-    ]);
-    expect(await statusOf(`page:${page}`)).toBe("completed");
+    const pushed = await stub().debugPushedNotes();
+    expect(pushed.length).toBeGreaterThanOrEqual(3);
+    expect(pushed.every((note) => !note.detail)).toBe(true);
+    const [link] = transcriptLinks(harness, accepted.id);
     expect(
-      working(harness, first.id).filter((t) => t.includes("/a/"))
-    ).toHaveLength(1);
-    expect(
-      working(harness, second.id).filter((t) => t.includes("/a/"))
-    ).toHaveLength(0);
+      (await transcriptOf(link!)).entries.some((entry) => entry.detail)
+    ).toBe(true);
   });
 });
 

@@ -1,155 +1,239 @@
-import { beforeAll, describe, it, expect } from "vitest";
-// From `cloudflare:workers`, not `cloudflare:test` — the latter's `env` is
+import { describe, it, expect } from "vitest";
+// From `cloudflare:workers`, not `cloudflare:test`: the latter's `env` is
 // deprecated, and the repo's type-aware `no-deprecated` rule fails the build on it.
 import { env } from "cloudflare:workers";
+import { decodeJwt, decodeProtectedHeader, importJWK, SignJWT } from "jose";
+import { TEST_GATE_PRIVATE_JWK } from "../testing/fixtures.js";
 import type { ArtifactsEnv } from "../env.js";
-import type { Artifacts } from "./do.js";
-import { ARTIFACTS_OBJECT_NAME, ArtifactsNotBoundError } from "./binding.js";
+import { ArtifactsNotBoundError, type ArtifactsBinding } from "./binding.js";
+import { signLink, type LinkClaims } from "./link.js";
+import {
+  approveVersion,
+  commitEdit,
+  createRepo,
+  repositoryName
+} from "./repo.js";
 import { handleArtifactRoute } from "./route.js";
 
 /**
- * The delegation a Worker's `fetch` makes.
- *
- * Driven directly rather than through `test/worker.ts`, because the answer that
- * matters most is `null` — the difference between a helper a router can sit in
- * front of and a mount that changes what that router answers — and a request
- * routed through a Worker can only show what the Worker did *instead*. The real
- * binding is passed, so a served route is still served end to end.
+ * The delegation a Worker's `fetch` makes, driven directly rather than
+ * through `test/worker.ts`, because the answer that matters most is `null`:
+ * the difference between a helper a router can sit in front of and a mount
+ * that changes what that router answers. The real binding is passed, so a
+ * document is served end to end from the simulator. A transcript's routes are
+ * driven through a real run in `../agent/agent.spec.ts`.
  */
 
-// `wrangler types --include-env=false` leaves the ambient `Env` without the
-// test worker's bindings, so they are reached by name — as the other DO specs
-// reach theirs.
-const ns = (env as unknown as Record<string, DurableObjectNamespace<Artifacts>>)
-  .ARTIFACTS!;
-
-/** The one object every artifact of a deployment lives in. */
-const artifacts = () => ns.get(ns.idFromName(ARTIFACTS_OBJECT_NAME));
+const artifactsEnv = env as unknown as ArtifactsEnv;
+const binding = artifactsEnv.ARTIFACTS as ArtifactsBinding;
+const ORIGIN = "https://agent.example";
 
 const serve = (url: string, init?: RequestInit) =>
-  handleArtifactRoute(new Request(url, init), env as ArtifactsEnv);
+  handleArtifactRoute(new Request(url, init), artifactsEnv);
 
-/**
- * Warm the object before the clock starts on a test.
- *
- * The first call into a Durable Object in a spec file instantiates
- * `test/worker.ts` and its whole module graph inside that object's isolate,
- * which takes seconds; every call after it takes single-digit milliseconds.
- * Without this the bill lands on whichever test happens to be first, and that
- * test fails whenever this file runs on its own. `tokenFor` opens nothing, so
- * the warm-up leaves no artifact behind.
- */
-beforeAll(async () => {
-  await artifacts().tokenFor("warm-up", "warm-up");
-}, 30_000);
+const link = (claims: LinkClaims, expiresAt = Date.now() + 60_000) =>
+  signLink(artifactsEnv.A2A_SIGNING_KEY, claims, expiresAt);
 
-describe("handleArtifactRoute", () => {
-  it("serves the viewer for any token, without asking the object", async () => {
-    // Any token: the page is the same bytes for every artifact and discovers
-    // whether this one exists from the stream it opens. A round trip here would
-    // buy nothing and cost every link one.
-    //
-    // Asked for by `Accept`, which a browser always sends: HTML is the opt-in,
-    // so a request without it is the markdown case below.
-    const response = await serve(`https://agent.example/a/${"a".repeat(40)}`, {
+/** A document with two versions, its link, and the versions oldest first. */
+async function twoVersions(format: "markdown" | "html" = "markdown") {
+  const repo = repositoryName();
+  const path = format === "html" ? "index.html" : "index.md";
+  const first = await createRepo(binding, repo, {
+    title: "Plan",
+    path,
+    content: "the first"
+  });
+  const edited = await commitEdit(binding, repo, {
+    path,
+    base: first,
+    content: "the second",
+    message: "Plan"
+  });
+  if (!edited?.ok) throw new Error("the edit did not land");
+  const token = await link({ kind: "artifact", repo, format });
+  return {
+    repo,
+    token,
+    url: `${ORIGIN}/a/${token}`,
+    first,
+    second: edited.version
+  };
+}
+
+describe("a document's link", () => {
+  it("lists its versions, newest first, with the live one and the approved one", async () => {
+    const { repo, url, first, second } = await twoVersions();
+    await approveVersion(binding, repo, first);
+
+    const response = await serve(`${url}/versions`);
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toEqual({
+      title: "Plan",
+      format: "markdown",
+      live: second,
+      approved: first,
+      versions: [
+        { version: second, at: expect.any(Number) },
+        { version: first, at: expect.any(Number) }
+      ]
+    });
+  });
+
+  it("serves both versions as markdown, the live one unless another is named", async () => {
+    const { url, first, second } = await twoVersions();
+
+    const live = await (await serve(url))!.text();
+    expect(live).toContain(`version: "${second}"\nlive: true`);
+    expect(live).toContain("the second");
+
+    const earlier = await (await serve(`${url}?version=${first}`))!.text();
+    expect(earlier).toContain(`version: "${first}"\nlive: false`);
+    expect(earlier).toContain("the first");
+  });
+
+  it("serves a version's file raw, its scripts sandboxed to an opaque origin", async () => {
+    const { url, first } = await twoVersions("html");
+
+    const response = await serve(`${url}/raw?version=${first}`);
+    expect(response?.status).toBe(200);
+    expect(await response!.text()).toBe("the first");
+    expect(Object.fromEntries(response!.headers)).toMatchObject({
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "sandbox allow-scripts",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store"
+    });
+  });
+
+  it("serves the viewer to a browser", async () => {
+    const { url } = await twoVersions();
+    const response = await serve(url, {
       headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }
     });
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/html");
-    const page = await response!.text();
-    expect(page).toContain("EventSource");
-    expect(page).toContain('id="log"');
-  });
-
-  it("serves the artifact as markdown to a client that did not ask for HTML", async () => {
-    const token = await artifacts().createArtifact("session-transcript");
-    await artifacts().addEntry(token, {
-      label: "coder 1",
-      text: "opened the pull request"
-    });
-
-    // No `Accept` at all, which is what a shell inside a container sends.
-    const response = await serve(`https://agent.example/a/${token}`);
-
-    expect(response?.status).toBe(200);
-    expect(response?.headers.get("content-type")).toContain("text/markdown");
-    const document = await response!.text();
-    expect(document).toContain('artifact: "session-transcript"');
-    expect(document).toContain("opened the pull request");
-    // The whole point: what the page would only ever have fetched is here.
-    expect(document).not.toContain("EventSource");
-  });
-
-  it("is a 404 for a markdown read whose token names nothing", async () => {
-    // The branch that costs a round trip is also the only one that can answer
-    // this: the page renders for any token and leaves it to the stream.
-    const response = await serve(`https://agent.example/a/${"f".repeat(40)}`);
-    expect(response?.status).toBe(404);
-    // Which 404 it is, because the object answers one of its own for any path
-    // it does not recognise: a status alone would pass for a page branch that
-    // had fallen through to the stream.
-    expect(await response!.text()).toContain("the link is wrong");
-  });
-
-  it("serves the stream for an artifact that exists", async () => {
-    const token = await artifacts().createArtifact("session-transcript");
-    const response = await serve(`https://agent.example/a/${token}/events`);
-    expect(response?.status).toBe(200);
-    expect(response?.headers.get("content-type")).toContain(
-      "text/event-stream"
-    );
-    // Unsettled, so the body stays open; let it go rather than read to an end
-    // that is not coming.
-    await response?.body?.cancel();
-  });
-
-  it("is a 404 for a stream whose token names nothing", async () => {
-    const response = await serve(
-      `https://agent.example/a/${"b".repeat(40)}/events`
-    );
-    expect(response?.status).toBe(404);
   });
 
   it.each([
     [
-      "a path outside the prefix",
-      "https://agent.example/.well-known/jwks.json"
+      "a version it does not have",
+      (u: string) => `${u}?version=${"0".repeat(40)}`
+    ],
+    ["a stream, which a document has none of", (u: string) => `${u}/events`]
+  ])("is a 404 for %s", async (_label, at) => {
+    const { url } = await twoVersions();
+    expect((await serve(at(url)))?.status).toBe(404);
+  });
+
+  it("is a 404 once its repository is gone", async () => {
+    const { repo, url } = await twoVersions();
+    await binding.delete(repo);
+    expect((await serve(`${url}/versions`))?.status).toBe(404);
+  });
+});
+
+describe("a link's token", () => {
+  /**
+   * The key that signs links also signs the agent's caller tokens, which a
+   * gate requires to carry `jku`, `kid` and `aud`. A link carries none of
+   * those and its own `typ`, so neither can pass for the other.
+   */
+  it("cannot pass for a caller token", async () => {
+    const token = await link({
+      kind: "artifact",
+      repo: "a-x",
+      format: "markdown"
+    });
+    expect(decodeProtectedHeader(token)).toEqual({
+      alg: "EdDSA",
+      typ: "da-link+jwt"
+    });
+    const claims = decodeJwt(token);
+    expect(claims).not.toHaveProperty("aud");
+    expect(claims).not.toHaveProperty("iss");
+  });
+
+  /** A token this agent's key did not sign, or signed for something else. */
+  async function signed(
+    header: Record<string, unknown>,
+    payload: Record<string, unknown>,
+    key: Parameters<typeof importJWK>[0] = JSON.parse(
+      artifactsEnv.A2A_SIGNING_KEY
+    ) as Parameters<typeof importJWK>[0]
+  ): Promise<string> {
+    return new SignJWT(payload)
+      .setProtectedHeader({ alg: "EdDSA", ...header })
+      .sign(await importJWK(key, "EdDSA"));
+  }
+
+  it.each([
+    [
+      "an expired one",
+      async (repo: string) =>
+        link({ kind: "artifact", repo, format: "markdown" }, Date.now() - 1_000)
     ],
     [
-      "a token that could not have been minted",
-      "https://agent.example/a/short"
+      "one signed by another key",
+      async (repo: string) =>
+        signed(
+          { typ: "da-link+jwt" },
+          { kind: "artifact", repo, format: "markdown", exp: 9e9 },
+          TEST_GATE_PRIVATE_JWK
+        )
     ],
     [
-      "a path under the prefix nothing serves",
-      `https://agent.example/a/${"c".repeat(40)}/raw`
+      "one shaped as a caller token",
+      async (repo: string) =>
+        signed(
+          { typ: "JWT", jku: "https://agent.example/.well-known/jwks.json" },
+          { kind: "artifact", repo, format: "markdown", exp: 9e9 }
+        )
+    ],
+    [
+      "one carrying a jku",
+      async (repo: string) =>
+        signed(
+          { typ: "da-link+jwt", jku: "https://agent.example/jwks" },
+          { kind: "artifact", repo, format: "markdown", exp: 9e9 }
+        )
+    ],
+    [
+      "one with no expiry",
+      async (repo: string) =>
+        signed(
+          { typ: "da-link+jwt" },
+          { kind: "artifact", repo, format: "markdown" }
+        )
     ]
+  ])("opens nothing for %s", async (_label, make) => {
+    const { repo } = await twoVersions();
+    const token = await make(repo);
+    for (const route of ["", "/versions", "/raw"]) {
+      const response = await serve(`${ORIGIN}/a/${token}${route}`);
+      expect(response?.status).toBe(404);
+    }
+  });
+});
+
+describe("handleArtifactRoute", () => {
+  it.each([
+    ["another path entirely", `${ORIGIN}/.well-known/agent-card.json`],
+    ["a token that is not a JWS", `${ORIGIN}/a/short`],
+    ["a route nothing serves", `${ORIGIN}/a/a.b.c/edit`]
   ])("declines %s", async (_label, url) => {
-    // `null`, not a 404 — sitting in front of a router must not change what
+    // `null`, not a 404: sitting in front of a router must not change what
     // that router answers.
     expect(await serve(url)).toBeNull();
   });
 
   it("declines everything that is not a GET", async () => {
-    // There is no ingest over HTTP: a write reaches the object through the
-    // binding, inside the Worker, or not at all.
-    const url = `https://agent.example/a/${"d".repeat(40)}`;
-    expect(await serve(url, { method: "POST" })).toBeNull();
+    expect(await serve(`${ORIGIN}/a/a.b.c`, { method: "POST" })).toBeNull();
   });
 
-  it.each([
-    ["the page", `https://agent.example/a/${"e".repeat(40)}`],
-    ["the stream", `https://agent.example/a/${"e".repeat(40)}/events`]
-  ])("throws for %s when nothing is bound", async (_label, url) => {
-    /**
-     * The same answer for both, which is why the check runs before the routes
-     * are told apart. The page is a string and would happily render, so the
-     * other order gives a link that opens, waits on a stream that can only
-     * 404, and reads as an artifact that expired — for a deployment whose
-     * `wrangler.jsonc` is a line short.
-     */
+  it("throws when nothing is bound, before reading the token", async () => {
     const unbound = {} as unknown as ArtifactsEnv;
     await expect(
-      handleArtifactRoute(new Request(url), unbound)
+      handleArtifactRoute(new Request(`${ORIGIN}/a/a.b.c`), unbound)
     ).rejects.toThrow(ArtifactsNotBoundError);
   });
 
@@ -158,7 +242,7 @@ describe("handleArtifactRoute", () => {
     // router must not start answering for paths that were never its business,
     // however badly the deployment is wired.
     const unbound = {} as unknown as ArtifactsEnv;
-    const request = new Request("https://agent.example/.well-known/jwks.json");
+    const request = new Request(`${ORIGIN}/.well-known/jwks.json`);
     expect(await handleArtifactRoute(request, unbound)).toBeNull();
   });
 });

@@ -149,9 +149,7 @@ export abstract class SubAgent<
 
   /**
    * The verified caller this run is for, from the dispatch that started the
-   * turn — the same value the parent is keyed by, and what an artifact this run
-   * writes on is owned by (see
-   * {@link file://../artifacts/store.ts ArtifactStore.open}).
+   * turn: the same value the parent is keyed by.
    *
    * A run's own object is keyed by its run id rather than by its caller, so
    * unlike a session's `callerKey` this is read off the turn and throws outside

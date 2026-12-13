@@ -44,11 +44,8 @@ export interface PushChannel {
    * whether the gate took it.
    *
    * **Best-effort**: every failure is logged and swallowed, so a progress post
-   * can never abort generation or fail a durable step. The boolean is for the
-   * caller that has something else to do about a post that did not arrive —
-   * {@link file://../artifacts/transcript.ts transcribeNote}, which offers the
-   * transcript link again until one lands. Most callers ignore it, and that is
-   * the contract working with them, not against them.
+   * can never abort generation or fail a durable step. The boolean is for a
+   * caller with something else to do about a post that did not arrive.
    *
    * The key is what lets the gate dedupe a re-posted event on replay, so
    * it must be derived from position (`step:3`), never from content or a

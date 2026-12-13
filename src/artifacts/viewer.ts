@@ -25,14 +25,17 @@
  * the HTML, and a note cannot carry a script into a page that holds a bearer
  * token in its address.
  *
- * ## Why it is kind-generic
+ * ## Two modes, one page
  *
- * The artifact's kind arrives on the stream and is rendered as data — a heading
- * and a class. A kind that wants to look different says so in what it records,
- * not by being served a different page, because the moment there are two pages
- * there are two of everything else as well. A card is that: an entry's
- * {@link file://./detail.ts detail} says how it opens, and nothing here knows
- * which tool or which writer it came from.
+ * What the link opens is in its token's payload, which the page reads without
+ * verifying: every route it then calls verifies the token itself. A document
+ * is fetched by version from `versions` and `raw`; markdown is built into
+ * nodes as below, and HTML runs in a frame sandboxed to scripts alone, in an
+ * opaque origin, which `raw`'s own CSP repeats for a document opened on its
+ * own. A transcript fills from its stream, one section per writer, so
+ * sub-agents working at once do not interleave. A card is an entry's
+ * {@link file://./detail.ts detail}, and nothing here knows which tool or
+ * which writer it came from.
  */
 
 import { ARTIFACT_EVENTS } from "./events.js";
@@ -89,6 +92,16 @@ h1 { font-size: 1.05rem; font-weight: 600; margin: 0; letter-spacing: .01em; }
 }
 .toggle:hover { color: var(--fg); }
 .note { color: var(--muted); font-size: .9rem; }
+.versions {
+  font: inherit; font-size: .75rem; color: var(--fg); background: var(--card);
+  border: 1px solid var(--line); border-radius: 6px; padding: .15rem .4rem;
+  max-width: 100%;
+}
+#doc > .md { font-size: 1rem; }
+#doc iframe {
+  display: block; width: 100%; height: 80vh; border: 1px solid var(--line);
+  border-radius: 8px; background: #fff;
+}
 .run-label {
   font: 600 .75rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--muted); margin: 1.4rem 0 .5rem; letter-spacing: .02em;
@@ -226,7 +239,12 @@ const SCRIPT = `
   var todosList = document.getElementById("todos-list");
   var todosCount = document.getElementById("todos-count");
   var toggleEl = document.getElementById("toggle");
+  var versionsEl = document.getElementById("versions");
+  var docEl = document.getElementById("doc");
+  var base = location.pathname.replace(/\\/$/, "");
   var ready = false;
+  // The stream said it would close and be reopened: not a lost connection.
+  var resuming = false;
   // The stream is open on an artifact that has not settled.
   var live = false;
   // This page's clock minus the object's — see ReadyEvent.now.
@@ -238,8 +256,8 @@ const SCRIPT = `
   var running = new Set();
   // A card's state in words, for a reader who cannot see the glyph.
   var SPOKEN = { running: "running", ok: "done", error: "failed", stopped: "stopped" };
-  // The run the last entry belonged to: its label, and the element it fills.
-  var group = null;
+  // Each writer's section, by its label.
+  var groups = Object.create(null);
 
   function setStatus(state, text) {
     statusEl.dataset.state = state;
@@ -328,7 +346,10 @@ const SCRIPT = `
     return wrap;
   }
 
-  function markdown(text) {
+  // A heading is demoted by shift, so none reaches the page's own: by two in a
+  // note, under the page's and the writer's headings; by one in a document.
+  function markdown(text, shift) {
+    if (shift === undefined) shift = 2;
     var root = el("div", "md");
     var lines = text.split("\\n");
     var para = null;
@@ -358,7 +379,7 @@ const SCRIPT = `
       var heading = /^(#{1,6})\\s+(.*)$/.exec(line);
       if (heading) {
         para = list = null;
-        var h = el("h" + Math.min(6, heading[1].length + 2), "md-h");
+        var h = el("h" + Math.min(6, heading[1].length + shift), "md-h");
         inline(h, heading[2]);
         root.append(h);
         i++;
@@ -534,13 +555,13 @@ const SCRIPT = `
   }
 
   function container(label) {
-    if (!group || group.label !== label) {
+    if (!groups[label]) {
       var run = el("section", "run");
       run.append(el("h2", "run-label", label));
       logEl.append(run);
-      group = { label: label, el: run };
+      groups[label] = run;
     }
-    return group.el;
+    return groups[label];
   }
 
   function render(entry) {
@@ -578,56 +599,109 @@ const SCRIPT = `
     }
   }, 1000);
 
-  var eventsUrl = location.pathname.replace(/\\/$/, "") + "/events";
-  var stream = new EventSource(eventsUrl);
-
-  stream.addEventListener("${ARTIFACT_EVENTS.ready}", function (event) {
-    var data = JSON.parse(event.data);
-    ready = true;
-    if (typeof data.now === "number") skew = Date.now() - data.now;
-    live = !data.status;
-    kindEl.textContent = data.kind.replace(/-/g, " ");
-    document.title = kindEl.textContent;
-    if (!data.status) setStatus("live", "live");
-  });
-
-  stream.addEventListener("${ARTIFACT_EVENTS.entry}", function (event) {
-    // Follow the tail only for a reader already at it, and only while the run
-    // is live: a settled transcript opens at its start.
-    var follow = live && nearBottom();
-    render(JSON.parse(event.data));
-    if (follow) window.scrollTo(0, document.documentElement.scrollHeight);
-  });
-
-  stream.addEventListener("${ARTIFACT_EVENTS.settled}", function (event) {
-    var data = JSON.parse(event.data);
-    live = false;
-    pulseEl.hidden = true;
-    // A card still running when its artifact settled never got its result.
-    running.forEach(function (card) {
-      setCardStatus(card, "stopped", null);
-      card.elapsed.textContent = "";
-    });
-    setStatus(data.status, data.status);
-    if (logEl.children.length === 0) noteEl.textContent = "Nothing was recorded.";
-    stream.close();
-  });
-
   function gone() {
     setStatus("gone", "not found");
+    noteEl.hidden = false;
     noteEl.textContent =
-      "This link names no artifact. It may have expired, or been mistyped.";
-    stream.close();
+      "This link opens nothing. It may have expired, or been mistyped.";
+    if (stream) stream.close();
   }
 
-  // An EventSource error event carries no status, so a token that names no
-  // artifact and a connection that dropped arrive here as the same event. Only
+  // What the token says the link opens. Unverified here, and only used to
+  // pick a mode: every route below verifies the token before it answers.
+  function claims() {
+    try {
+      var part = base.split("/").pop().split(".")[1];
+      var padded = part.replace(/-/g, "+").replace(/_/g, "/");
+      while (padded.length % 4) padded += "=";
+      return JSON.parse(atob(padded));
+    } catch (err) {
+      return {};
+    }
+  }
+
+  // --- a document -------------------------------------------------------------
+
+  function showVersion(info, version) {
+    if (version === info.approved) setStatus("approved", "approved");
+    else if (version === info.live) setStatus("live", "latest");
+    else setStatus("pending", "earlier version");
+    var raw = base + "/raw?version=" + encodeURIComponent(version);
+    if (info.format === "html") {
+      var frame = el("iframe");
+      // Scripts, and nothing else: an opaque origin, no forms, no popups, no
+      // navigating this page away.
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.title = info.title;
+      frame.src = raw;
+      docEl.replaceChildren(frame);
+      return;
+    }
+    fetch(raw, { cache: "no-store" }).then(function (response) {
+      if (response.status === 404) return gone();
+      return response.text().then(function (text) {
+        docEl.replaceChildren(markdown(text, 1));
+      });
+    });
+  }
+
+  function versionLabel(info, v, number) {
+    var marks = [];
+    if (v.version === info.live) marks.push("latest");
+    if (v.version === info.approved) marks.push("approved");
+    var label = "v" + number + " · " + new Date(v.at).toLocaleString();
+    return marks.length ? label + " · " + marks.join(", ") : label;
+  }
+
+  function documentMode() {
+    logEl.hidden = true;
+    noteEl.hidden = true;
+    docEl.hidden = false;
+    fetch(base + "/versions", { cache: "no-store" }).then(
+      function (response) {
+        if (response.status === 404) return gone();
+        return response.json().then(function (info) {
+          kindEl.textContent = info.title;
+          document.title = info.title;
+          var asked = new URLSearchParams(location.search).get("version");
+          var count = info.versions.length;
+          var known = false;
+          info.versions.forEach(function (v, i) {
+            if (v.version === asked) known = true;
+            var option = el("option", "", versionLabel(info, v, count - i));
+            option.value = v.version;
+            versionsEl.append(option);
+          });
+          versionsEl.value = known ? asked : info.live;
+          versionsEl.hidden = count < 2;
+          versionsEl.addEventListener("change", function () {
+            window.history.replaceState(
+              null,
+              "",
+              "?version=" + encodeURIComponent(versionsEl.value)
+            );
+            showVersion(info, versionsEl.value);
+          });
+          showVersion(info, versionsEl.value);
+        });
+      },
+      function () {
+        setStatus("pending", "offline");
+      }
+    );
+  }
+
+  // --- a transcript ------------------------------------------------------------
+
+  var stream = null;
+  var eventsUrl = base + "/events";
+
+  // An EventSource error event carries no status, so a link that opens
+  // nothing and a connection that dropped arrive here as the same event. Only
   // the server can tell them apart, and the events route answers 404 for the
-  // first — so ask it, and treat every other outcome as transient: a fetch that
-  // never landed, any status but 404, an offline laptop. Closing on a transient
-  // failure is what costs: it throws away the native reconnect and the
-  // Last-Event-ID replay behind it, which is most of what makes a live link
-  // survive a closed lid, and it does so under the words "not found".
+  // first, so ask it, and treat every other outcome as transient: closing on a
+  // transient failure throws away the native reconnect and the Last-Event-ID
+  // replay behind it, under the words "not found".
   var probing = false;
 
   function probeGone() {
@@ -636,7 +710,7 @@ const SCRIPT = `
     fetch(eventsUrl, { cache: "no-store" }).then(
       function (response) {
         probing = false;
-        // A probe that found the stream must not hold a seat in the object.
+        // A probe that found the stream must not hold it open.
         if (response.body) response.body.cancel();
         if (response.status === 404) gone();
       },
@@ -646,25 +720,70 @@ const SCRIPT = `
     );
   }
 
-  stream.onerror = function () {
-    // Past "ready" the artifact is known to exist, so there is nothing to ask.
-    if (ready) return setStatus("live", "reconnecting");
-    setStatus("pending", "reconnecting");
-    // Offline is transient by definition: nothing answered because nothing was
-    // asked, so the probe would only report the network back to itself.
-    if (navigator.onLine === false) return;
-    probeGone();
-  };
+  function transcriptMode() {
+    stream = new EventSource(eventsUrl);
+
+    stream.addEventListener("${ARTIFACT_EVENTS.ready}", function (event) {
+      var data = JSON.parse(event.data);
+      ready = true;
+      resuming = false;
+      if (typeof data.now === "number") skew = Date.now() - data.now;
+      live = !data.status;
+      kindEl.textContent = data.kind.replace(/-/g, " ");
+      document.title = kindEl.textContent;
+      if (!data.status) setStatus("live", "live");
+    });
+
+    stream.addEventListener("${ARTIFACT_EVENTS.entry}", function (event) {
+      // Follow the tail only for a reader already at it, and only while the
+      // run is live: a settled transcript opens at its start.
+      var follow = live && nearBottom();
+      render(JSON.parse(event.data));
+      if (follow) window.scrollTo(0, document.documentElement.scrollHeight);
+    });
+
+    stream.addEventListener("${ARTIFACT_EVENTS.settled}", function (event) {
+      var data = JSON.parse(event.data);
+      live = false;
+      pulseEl.hidden = true;
+      // A card still running when its run settled never got its result.
+      running.forEach(function (card) {
+        setCardStatus(card, "stopped", null);
+        card.elapsed.textContent = "";
+      });
+      setStatus(data.status, data.status);
+      if (logEl.children.length === 0) noteEl.textContent = "Nothing was recorded.";
+      stream.close();
+    });
+
+    stream.addEventListener("${ARTIFACT_EVENTS.resume}", function () {
+      resuming = true;
+    });
+
+    stream.onerror = function () {
+      // A close the server announced: the reconnect is already on its way.
+      if (resuming) return;
+      // Past "ready" the transcript is known to exist, so there is nothing to
+      // ask.
+      if (ready) return setStatus("live", "reconnecting");
+      setStatus("pending", "reconnecting");
+      // Offline is transient by definition: nothing answered because nothing
+      // was asked, so the probe would only report the network back to itself.
+      if (navigator.onLine === false) return;
+      probeGone();
+    };
+  }
+
+  if (claims().kind === "artifact") documentMode();
+  else transcriptMode();
 })();
 `;
 
 /**
  * The viewer, as one immutable document.
  *
- * Served without consulting the Durable Object at all: the page is identical
- * for every token and the stream behind it is what knows whether the artifact
- * exists, so a 404 is a thing the page *shows* rather than a thing the edge has
- * to go and ask about first.
+ * The same bytes for every link: what it opens is read from the routes behind
+ * it, so a link whose artifact is gone is a 404 the page shows.
  */
 export const ARTIFACT_VIEWER_HTML = `<!doctype html>
 <html lang="en">
@@ -680,8 +799,10 @@ export const ARTIFACT_VIEWER_HTML = `<!doctype html>
 <header>
   <h1 id="kind">Artifact</h1>
   <span class="status" id="status" role="status" data-state="pending">connecting</span>
+  <select class="versions" id="versions" aria-label="Version" hidden></select>
   <button class="toggle" id="toggle" type="button" hidden>Expand all</button>
 </header>
+<div id="doc" hidden></div>
 <details id="todos" open hidden>
   <summary>Todos <span id="todos-count"></span></summary>
   <div id="todos-list"></div>

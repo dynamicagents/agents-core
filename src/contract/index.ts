@@ -20,8 +20,7 @@ export {
 export type {
   SubAgentPrepareContext,
   SubAgentSettleContext,
-  SubAgentSpec,
-  SubAgentTranscriptContext
+  SubAgentSpec
 } from "./subagent.js";
 
 export {

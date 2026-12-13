@@ -9,11 +9,9 @@ import { ArtifactsNotBoundError } from "./binding.js";
  * The binding, checked where a missing one is still cheap to fix.
  *
  * `ARTIFACTS` is required, and the cost of requiring it is deciding *where* a
- * deployment that forgot finds out. The two answers are a writer part-way
- * through a task — which surfaces as notes lost from a run — and DO start,
- * which surfaces as the object refusing to start and saying which lines are
- * missing. This pins the second. A sub-agent's notes are filed by its parent,
- * so the parent is the one seam.
+ * deployment that forgot finds out: part-way through a task, as a tool that
+ * fails, or at the step agent's start, as an object that will not start and
+ * says which lines are missing. This pins the second.
  */
 
 // Cast, as every spec here does: `worker-configuration.d.ts` is generated with
@@ -80,13 +78,14 @@ describe("the artifacts binding at DO start", () => {
   it("names every line the wiring needs, the route delegation included", async () => {
     // What a person has in front of them is a Durable Object that would not
     // start. The only useful thing to say then is which lines are missing and
-    // which files they go in — all of them, because a message that stops at the
-    // binding and the export buys an object that starts and links that 404.
+    // which files they go in, all of them: a message that stops at the binding
+    // buys an object that starts and links that 404.
     const { message } = await bootWithout("TEST_AGENT", "message");
     expect(message).toMatch(/ARTIFACTS is not bound/);
-    expect(message).toMatch(/durable_objects\.bindings/);
-    expect(message).toMatch(/new_sqlite_classes/);
-    expect(message).toMatch(/export \{ Artifacts \}/);
+    expect(message).toContain(
+      '"artifacts": [{ "binding": "ARTIFACTS", "namespace": "default" }]'
+    );
+    expect(message).toMatch(/"deleted_classes": \["Artifacts"\]/);
     expect(message).toMatch(/handleArtifactRoute\(request, env\)/);
   });
 

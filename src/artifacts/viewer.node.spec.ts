@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Window } from "happy-dom";
 import { ARTIFACT_VIEWER_HTML } from "./viewer.js";
 
@@ -45,9 +45,21 @@ const SCRIPT =
   ARTIFACT_VIEWER_HTML.split("<script>")[1]!.split("</script>")[0]!;
 const BODY = ARTIFACT_VIEWER_HTML.split("<body>")[1]!.split("<script>")[0]!;
 
-/** A page on a fresh DOM, its stream opened and ready on a live artifact. */
-function page(status: string | null = null) {
-  const window = new Window({ url: "https://agent.test/a/token" });
+/** A link's token: only its payload is read here, to pick the mode. */
+function token(claims: object): string {
+  const part = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({ alg: "EdDSA" })}.${part(claims)}.c2ln`;
+}
+
+/** The viewer's script on a fresh DOM at `url`, its requests to `fetch`. */
+function load(
+  url: string,
+  fetch: (url: string) => Promise<Response> = () =>
+    Promise.resolve(new Response(null))
+) {
+  FakeEventSource.last = undefined;
+  const window = new Window({ url });
   const document = window.document;
   document.body.innerHTML = BODY;
   const timers: (() => void)[] = [];
@@ -66,16 +78,29 @@ function page(status: string | null = null) {
     window.location,
     FakeEventSource,
     window.navigator,
-    () => Promise.resolve(new Response(null)),
+    fetch,
     (fn: () => void) => timers.push(fn)
   );
+  return { window, document, timers };
+}
+
+/** A page on a fresh DOM, its stream opened and ready on a live transcript. */
+function page(status: string | null = null) {
+  const { document, timers } = load(
+    `https://agent.test/a/${token({ kind: "transcript" })}`
+  );
   const stream = FakeEventSource.last!;
-  stream.emit("ready", { kind: "session-transcript", status, now: Date.now() });
+  stream.emit("ready", { kind: "transcript", status, now: Date.now() });
   let sequence = 0;
-  const entry = (text: string, detail?: unknown, at = Date.now()) =>
+  const entry = (
+    text: string,
+    detail?: unknown,
+    at = Date.now(),
+    label = "child 0"
+  ) =>
     stream.emit("entry", {
       sequence: ++sequence,
-      label: "child 0",
+      label,
       text,
       at,
       ...(detail ? { detail } : {})
@@ -87,6 +112,44 @@ function page(status: string | null = null) {
     tick: () => timers.forEach((fn) => fn()),
     cards: () => [...document.querySelectorAll(".card")]
   };
+}
+
+const VERSIONS = {
+  title: "Plan",
+  format: "markdown",
+  live: "b2",
+  approved: "a1",
+  versions: [
+    { version: "b2", at: Date.UTC(2026, 0, 2) },
+    { version: "a1", at: Date.UTC(2026, 0, 1) }
+  ]
+};
+
+/** A document's page, served `info` for its versions and `texts` by version. */
+function documentPage(
+  info: object = VERSIONS,
+  texts: Record<string, string> = {
+    a1: "first text",
+    b2: "# Heading\n\nsecond text"
+  },
+  query = ""
+) {
+  const asked: string[] = [];
+  const at = `https://agent.test/a/${token({ kind: "artifact" })}`;
+  const { window, document } = load(at + query, (url) => {
+    asked.push(url);
+    const path = new URL(url, at);
+    if (path.pathname.endsWith("/versions"))
+      return Promise.resolve(Response.json(info));
+    const text = texts[path.searchParams.get("version") ?? ""];
+    return Promise.resolve(
+      text === undefined
+        ? new Response(null, { status: 404 })
+        : new Response(text)
+    );
+  });
+  const status = () => document.getElementById("status")!.textContent;
+  return { window, document, asked, status };
 }
 
 const labels = (card: {
@@ -238,6 +301,35 @@ describe("the viewer", () => {
     expect(todos.hasAttribute("hidden")).toBe(true);
   });
 
+  it("keeps each writer's notes together, whatever order they arrive in", () => {
+    const { document, entry } = page();
+    entry("a one", undefined, Date.now(), "explorer 0");
+    entry("b one", undefined, Date.now(), "explorer 1");
+    entry("a two", undefined, Date.now(), "explorer 0");
+
+    const runs = [...document.querySelectorAll(".run")].map((run) => [
+      run.querySelector(".run-label")?.textContent,
+      ...[...run.querySelectorAll(".prose p")].map((p) => p.textContent)
+    ]);
+    expect(runs).toEqual([
+      ["explorer 0", "a one", "a two"],
+      ["explorer 1", "b one"]
+    ]);
+  });
+
+  /** The route closes a stream it said it would, and the browser reopens it. */
+  it("takes a close the server announced as no lost connection", () => {
+    const { document, stream } = page();
+    const status = () => document.getElementById("status")!.textContent;
+    stream.emit("resume", {});
+    stream.onerror!();
+    expect(status()).toBe("live");
+
+    stream.emit("ready", { kind: "transcript", status: null, now: Date.now() });
+    stream.onerror!();
+    expect(status()).toBe("reconnecting");
+  });
+
   it("says how long the stream has been quiet while live, and nothing once settled", () => {
     const { document, stream, entry, tick } = page();
     const pulse = document.getElementById("pulse")!;
@@ -248,5 +340,84 @@ describe("the viewer", () => {
 
     stream.emit("settled", { status: "completed" });
     expect(pulse.hasAttribute("hidden")).toBe(true);
+  });
+});
+
+describe("the viewer on a document", () => {
+  it("opens the live version, offers every version, and badges the approved one", async () => {
+    const { window, document, asked, status } = documentPage();
+    const picker = document.getElementById("versions") as unknown as {
+      value: string;
+      hidden: boolean;
+      options: { value: string; textContent: string }[];
+      dispatchEvent(event: unknown): void;
+    };
+    await vi.waitFor(() => expect(status()).toBe("latest"));
+
+    expect(FakeEventSource.last).toBeUndefined();
+    expect(document.getElementById("kind")?.textContent).toBe("Plan");
+    expect(picker.hidden).toBe(false);
+    expect(
+      [...picker.options].map((option) =>
+        option.textContent.replace(/ · .* · /, " · ")
+      )
+    ).toEqual(["v2 · latest", "v1 · approved"]);
+    expect(picker.value).toBe("b2");
+    const doc = document.getElementById("doc")!;
+    await vi.waitFor(() => expect(doc.textContent).toContain("second text"));
+    // A document's own heading sits below the page's.
+    expect(doc.querySelector("h2")?.textContent).toBe("Heading");
+
+    picker.value = "a1";
+    picker.dispatchEvent(new window.Event("change"));
+    await vi.waitFor(() => expect(doc.textContent).toBe("first text"));
+    expect(status()).toBe("approved");
+    expect(window.location.search).toBe("?version=a1");
+    expect(asked.filter((url) => url.includes("/raw?"))).toEqual([
+      expect.stringMatching(/\/raw\?version=b2$/),
+      expect.stringMatching(/\/raw\?version=a1$/)
+    ]);
+  });
+
+  it("opens the version its link names", async () => {
+    const { document, status } = documentPage(
+      undefined,
+      undefined,
+      "?version=a1"
+    );
+    await vi.waitFor(() => expect(status()).toBe("approved"));
+    await vi.waitFor(() =>
+      expect(document.getElementById("doc")?.textContent).toBe("first text")
+    );
+  });
+
+  it("runs an HTML document in a frame sandboxed to scripts alone", async () => {
+    const { document, asked, status } = documentPage({
+      ...VERSIONS,
+      format: "html",
+      live: "a1",
+      approved: null,
+      versions: [VERSIONS.versions[1]]
+    });
+    await vi.waitFor(() => expect(status()).toBe("latest"));
+
+    const frame = document.querySelector("#doc iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("src")).toMatch(/\/raw\?version=a1$/);
+    expect(document.getElementById("versions")!.hasAttribute("hidden")).toBe(
+      true
+    );
+    // The frame loads it: the page itself never reads the markup.
+    expect(asked.filter((url) => url.includes("/raw?"))).toEqual([]);
+  });
+
+  it("says the link opens nothing once the artifact is gone", async () => {
+    const { document } = load(
+      `https://agent.test/a/${token({ kind: "artifact" })}`,
+      () => Promise.resolve(new Response(null, { status: 404 }))
+    );
+    await vi.waitFor(() =>
+      expect(document.getElementById("status")?.textContent).toBe("not found")
+    );
   });
 });

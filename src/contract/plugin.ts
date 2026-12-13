@@ -17,7 +17,7 @@ import type { ContextConfig } from "agents/context";
  * assembles its plugins, so a skew fails with a sentence naming the plugin and
  * both versions rather than a structural-type error several frames away.
  */
-export const PLUGIN_CONTRACT_VERSION = 4;
+export const PLUGIN_CONTRACT_VERSION = 5;
 
 /** What a plugin knows when it builds its tools and actions. */
 export interface PluginContext<Env = Cloudflare.Env> {

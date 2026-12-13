@@ -1,0 +1,176 @@
+import { describe, it, expect } from "vitest";
+import { env } from "cloudflare:workers";
+import type { TestEnv } from "../../test/worker.js";
+import { versionsOf } from "../artifacts/repo.js";
+import type { ArtifactsBinding } from "../artifacts/binding.js";
+import { ARTIFACT_DEFAULT_DAYS, ARTIFACT_MAX_DAYS } from "./artifacts.js";
+
+/**
+ * The artifacts an identity writes: its RPCs' rules, against the simulator.
+ * The tools that call them are driven through the tool server in
+ * `../mcp/server.spec.ts`, and approvals through a real run in
+ * `./agent.spec.ts`.
+ */
+
+const testEnv = env as unknown as TestEnv;
+const binding = (testEnv as unknown as { ARTIFACTS: ArtifactsBinding })
+  .ARTIFACTS;
+const DAY = 24 * 60 * 60 * 1000;
+
+function identity(name = `artifacts:${crypto.randomUUID()}`) {
+  return testEnv.TEST_AGENT.get(testEnv.TEST_AGENT.idFromName(name));
+}
+
+async function made(
+  agent: ReturnType<typeof identity>,
+  content = "alpha beta gamma",
+  input: { expiresInDays?: number; format?: "markdown" | "html" } = {}
+) {
+  const created = await agent.artifactCreate("spec", {
+    title: "Plan",
+    content,
+    ...input
+  });
+  if (!created.ok) throw new Error(created.reason);
+  return created;
+}
+
+describe("an identity's artifacts", () => {
+  it("keeps one for the default unless told otherwise, up to a year from its creation", async () => {
+    const agent = identity();
+    const before = Date.now();
+    const plain = await made(agent);
+    expect(plain.expiresAt).toBeGreaterThanOrEqual(
+      before + ARTIFACT_DEFAULT_DAYS * DAY
+    );
+    expect(plain.expiresAt).toBeLessThanOrEqual(
+      Date.now() + ARTIFACT_DEFAULT_DAYS * DAY
+    );
+    const year = await made(agent, "x", { expiresInDays: ARTIFACT_MAX_DAYS });
+    expect(year.expiresAt).toBeGreaterThanOrEqual(
+      before + ARTIFACT_MAX_DAYS * DAY
+    );
+    for (const days of [0, ARTIFACT_MAX_DAYS + 1, 1.5]) {
+      expect(
+        await agent.artifactCreate("spec", {
+          title: "Plan",
+          content: "x",
+          expiresInDays: days
+        })
+      ).toEqual({ ok: false, reason: expect.stringMatching(/1 to 365/) });
+    }
+  });
+
+  it("refuses an edit from a version that is no longer live, naming the live one", async () => {
+    const agent = identity();
+    const { artifact, version: first } = await made(agent);
+    const second = await agent.artifactEdit("spec", {
+      artifact,
+      base_version: first,
+      edits: [{ old_text: "beta", new_text: "BETA" }]
+    });
+    expect(second.ok).toBe(true);
+    const live = second.ok ? second.version : "";
+
+    expect(
+      await agent.artifactEdit("spec", {
+        artifact,
+        base_version: first,
+        edits: [{ old_text: "gamma", new_text: "GAMMA" }]
+      })
+    ).toEqual({
+      ok: false,
+      reason: `${first} is not the live version: the live version is ${live}. Read it and make your edits against it.`
+    });
+  });
+
+  it("applies each edit to the text the ones before it left, and only where its text occurs once", async () => {
+    const agent = identity();
+    const { artifact, version } = await made(agent, "one two two three");
+    const edit = (edits: { old_text: string; new_text: string }[]) =>
+      agent.artifactEdit("spec", { artifact, base_version: version, edits });
+
+    expect(await edit([{ old_text: "two", new_text: "2" }])).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/^edit 1: old_text occurs more than once/)
+    });
+    expect(
+      await edit([
+        { old_text: "one", new_text: "1" },
+        { old_text: "four", new_text: "4" }
+      ])
+    ).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/^edit 2: old_text occurs nowhere/)
+    });
+    // Neither refusal wrote anything: the base is still the live version.
+    const applied = await edit([
+      { old_text: "one", new_text: "zero" },
+      { old_text: "zero two", new_text: "zero" }
+    ]);
+    expect(applied.ok).toBe(true);
+    expect(await agent.artifactRead("spec", { artifact })).toMatchObject({
+      text: "zero two three",
+      version: applied.ok ? applied.version : ""
+    });
+  });
+
+  it("reads any version it has, and refuses one it has not", async () => {
+    const agent = identity();
+    const { artifact, version: first } = await made(agent);
+    const second = await agent.artifactEdit("spec", {
+      artifact,
+      base_version: first,
+      edits: [{ old_text: "alpha", new_text: "ALPHA" }]
+    });
+    expect(
+      await agent.artifactRead("spec", { artifact, version: first })
+    ).toMatchObject({
+      ok: true,
+      version: first,
+      live: second.ok ? second.version : "",
+      text: "alpha beta gamma"
+    });
+    expect(
+      await agent.artifactRead("spec", { artifact, version: "0".repeat(40) })
+    ).toEqual({ ok: false, reason: expect.stringMatching(/has no version/) });
+  });
+
+  /** A link carries an artifact's id to whoever was handed it. */
+  it("is another identity's to read and edit, never this one's", async () => {
+    const owner = identity();
+    const stranger = identity();
+    const { artifact, version } = await made(owner);
+    expect(await stranger.artifactRead("spec", { artifact })).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/no artifact of yours/)
+    });
+    expect(
+      await stranger.artifactEdit("spec", {
+        artifact,
+        base_version: version,
+        edits: [{ old_text: "alpha", new_text: "mine" }]
+      })
+    ).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/no artifact of yours/)
+    });
+    expect(await owner.artifactRead("spec", { artifact })).toMatchObject({
+      text: "alpha beta gamma"
+    });
+  });
+
+  it("is deleted once it expires, and an edit or a read past that refused", async () => {
+    const agent = identity();
+    const short = await made(agent, "x", { expiresInDays: 1 });
+    const long = await made(agent, "y", { expiresInDays: 3 });
+
+    await agent.debugSweepArtifacts(Date.now() + 2 * DAY);
+
+    expect(await versionsOf(binding, short.artifact)).toBeNull();
+    expect(
+      await agent.artifactRead("spec", { artifact: short.artifact })
+    ).toEqual({ ok: false, reason: expect.stringMatching(/expired/) });
+    expect(await versionsOf(binding, long.artifact)).toHaveLength(1);
+  });
+});

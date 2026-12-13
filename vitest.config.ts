@@ -28,7 +28,9 @@ const vcr = createVcr({
   snapshotsDir: path.resolve(import.meta.dirname, "test/snapshots"),
   record: recordFromEnv(),
   // What makes a cassette safe to commit, and why playback needs no credentials.
-  excludeHeaders: ["authorization", "x-api-key", "cookie", "set-cookie"]
+  excludeHeaders: ["authorization", "x-api-key", "cookie", "set-cookie"],
+  // The Artifacts simulator's git remote.
+  allowNetworkHosts: ["127.0.0.1"]
 });
 
 export default defineConfig({

@@ -80,8 +80,8 @@ a break the build names included. The line, and the order the train releases in,
 `PLUGIN_CONTRACT_VERSION` bump, a renamed env var or binding (`GATE_ORIGINS`,
 `A2A_SIGNING_KEY`), and a change to what is already persisted: the task and step-job
 ledgers, the identity's Definition edits, memory and credential pool, a session's
-snapshot of them, the workflow's event types and payloads, the artifact store's
-entries, a cassette's format.
+snapshot of them, the workflow's event types and payloads, the identity's artifact
+rows, a cassette's format.
 
 `prepare` runs `build`, which is what lets a consumer depend on this package by git
 ref while it is still unreleased: `dist/` is not committed, and npm runs `prepare`
@@ -192,12 +192,12 @@ recovery, compaction, agent tools, actions), and a plugin may ship a harness of 
 own. Core wraps it in a task, split across these roles, each the only owner of its
 state:
 
-| role                                  | where                  | owns                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| task host (`TaskHost`)                | `src/task/`            | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                                                                                                                                                                                                               |
-| task workflow (`TaskWorkflow`)        | `src/workflow/`        | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                                                                                                                                                                                                                   |
-| step agent (`StepAgent`)              | `src/agent/`           | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now, the host's cancel of a stopped run's tasks; and what every session of the identity shares: the Definition's edits (`src/agent/definition.ts`), memory (`src/agent/memory.ts`), the credential pool (`src/agent/credentials.ts`) |
-| harness session (`ThinkSessionAgent`) | `src/agent/session.ts` | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/agent/session-runs.ts`), work that outlives a turn                                                                                                                                                                                                                                                                           |
+| role                                  | where                  | owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| task host (`TaskHost`)                | `src/task/`            | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                                                                                                                                                                                                                                                                                        |
+| task workflow (`TaskWorkflow`)        | `src/workflow/`        | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                                                                                                                                                                                                                                                                                            |
+| step agent (`StepAgent`)              | `src/agent/`           | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now, the host's cancel of a stopped run's tasks; and what every session of the identity shares: the Definition's edits (`src/agent/definition.ts`), memory (`src/agent/memory.ts`), the credential pool (`src/agent/credentials.ts`), the artifacts it wrote and when each expires (`src/agent/artifacts.ts`) |
+| harness session (`ThinkSessionAgent`) | `src/agent/session.ts` | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/agent/session-runs.ts`) a run's transcript is read from, work that outlives a turn                                                                                                                                                                                                                                                                                                                    |
 
 Every one of those is an ordering an agent cannot vary and still be correct: a cancel
 decided by a probe instead of the guarded write's verdict is a canceled task that
@@ -214,6 +214,10 @@ still calls back `completed`.
   credential pool, and the tools that edit them (`src/agent/identity-tools.ts`)
   → the step agent, through `HarnessIdentity` (`src/contract/identity.ts`).
   A session reads it once per run (`src/agent/session-snapshot.ts`).
+- What an artifact is: one repository on the `ARTIFACTS` binding, its versions,
+  which one is approved (`src/artifacts/repo.ts`), the link that opens it
+  (`src/artifacts/link.ts`) and the page it opens on (`src/artifacts/route.ts`)
+  → `src/artifacts/`. Whose it is and when it goes → the step agent.
 - How a session takes input, steers a run, delegates, stops and reports → the
   harness session.
 - A tenant's steps — which agents, in what order, with what roles → the consumer's
@@ -347,11 +351,11 @@ nowhere else.
 612 tests on 4.1.12, the run reports 31 files passed and 1 failed of 40, and 438
 passed and 1 failed of the 439 tests it counts at all: eight files report no
 assertion whatever, taking 173 tests with them uncounted, and workerd logs the
-1009 reason above once for each. The eight are
+1009 reason above once for each. Six of the eight are
 `src/a2a/cross-gate.spec.ts`, `src/agent/step-jobs.spec.ts`,
 `src/alarm/index.spec.ts`, `src/artifacts/boot.spec.ts`,
-`src/artifacts/do.spec.ts`, `src/artifacts/store.spec.ts`,
-`src/task/tasks.spec.ts` and `src/workflow/workflow.spec.ts`. **Why those, and
+`src/task/tasks.spec.ts` and `src/workflow/workflow.spec.ts`; the other two
+drove an artifact Durable Object this package no longer has. **Why those, and
 not others, is still not established**, though every one of them drives a
 Durable Object through many round trips, which is the shape the reason suggests.
 

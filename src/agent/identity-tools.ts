@@ -6,6 +6,14 @@ import type {
   McpServerEntry,
   Outcome
 } from "../contract/identity.js";
+import {
+  ARTIFACT_DEFAULT_DAYS,
+  ARTIFACT_MAX_DAYS,
+  type ArtifactCreated,
+  type ArtifactEditInput,
+  type ArtifactRead,
+  type Refusal
+} from "./artifacts.js";
 
 /**
  * The tools over the identity's shared state, defined once: a `think`
@@ -14,7 +22,8 @@ import type {
  * reason, which the model reads as the call's error and can act on.
  *
  * The Definition has no owner: anyone talking to the agent may change it, and
- * the change applies from the next run of any of its conversations.
+ * the change applies from the next run of any of its conversations. An
+ * artifact is the identity's, so every conversation of it may edit one.
  */
 
 /** What the tools reach the identity through. */
@@ -27,6 +36,23 @@ export interface IdentityToolTarget {
   definitionRemoveMcp(name: string, by: string): Promise<Outcome>;
   credentialList(): Promise<CredentialEntry[]>;
   credentialRemove(entryId: string): Promise<Outcome>;
+  artifactCreate(
+    by: string,
+    input: {
+      title: string;
+      content: string;
+      format?: "markdown" | "html";
+      expiresInDays?: number;
+    }
+  ): Promise<ArtifactCreated | Refusal>;
+  artifactEdit(
+    by: string,
+    input: ArtifactEditInput
+  ): Promise<{ ok: true; version: string } | Refusal>;
+  artifactRead(
+    by: string,
+    input: { artifact: string; version?: string }
+  ): Promise<ArtifactRead | Refusal>;
 }
 
 export interface IdentityTool<Input = unknown> {
@@ -51,6 +77,13 @@ const skillName = z
 function done(outcome: Outcome, said: string): string {
   if (!outcome.ok) throw new Error(outcome.reason);
   return said;
+}
+
+/** A result, or its refusal as the call's error. */
+function held<T extends { ok: true }>(result: T | Refusal): Omit<T, "ok"> {
+  if (!result.ok) throw new Error(result.reason);
+  const { ok: _, ...rest } = result;
+  return rest;
 }
 
 function identityTool<Input>(tool: IdentityTool<Input>): IdentityTool {
@@ -152,6 +185,85 @@ export const IDENTITY_TOOLS: IdentityTool[] = [
       done(
         await target.definitionRemoveMcp(name, by),
         `The MCP server "${name}" is removed.`
+      )
+  }),
+  identityTool({
+    name: "artifact_create",
+    description: `Make a document for the person, such as a plan or a report: you get its id, its first version and a link to give them. Markdown unless you say html; an HTML document's scripts run sandboxed, with no access to the page or the person's session. It is kept ${ARTIFACT_DEFAULT_DAYS} days unless you say otherwise, up to ${ARTIFACT_MAX_DAYS}, counted from now: edits do not extend it.`,
+    inputSchema: z.object({
+      title: nonBlank.describe("What it is, in a few words."),
+      content: nonBlank.describe("The whole document."),
+      format: z
+        .enum(["markdown", "html"])
+        .optional()
+        .describe("markdown, the default, or html."),
+      expires_in_days: z
+        .number()
+        .int()
+        .min(1)
+        .max(ARTIFACT_MAX_DAYS)
+        .optional()
+        .describe(
+          `How many days to keep it, ${ARTIFACT_DEFAULT_DAYS} unless the person needs it longer.`
+        )
+    }),
+    run: async (target, by, { title, content, format, expires_in_days }) => {
+      const created = held(
+        await target.artifactCreate(by, {
+          title,
+          content,
+          ...(format ? { format } : {}),
+          ...(expires_in_days !== undefined
+            ? { expiresInDays: expires_in_days }
+            : {})
+        })
+      );
+      return JSON.stringify({
+        ...created,
+        expiresAt: new Date(created.expiresAt).toISOString()
+      });
+    }
+  }),
+  identityTool({
+    name: "artifact_edit",
+    description:
+      "Change an artifact you made by replacing text in its live version, which makes the next version. Each old_text must occur exactly once in the text as the edits before it leave it: include enough of what surrounds it to make it unique. base_version is the live version, as your last create, edit or read gave it; if another conversation edited it since, the edit is refused naming the live one, so read that and edit again. A version approved stays approved, and the new one needs approving again.",
+    inputSchema: z.object({
+      artifact: nonBlank.describe("The artifact's id."),
+      base_version: nonBlank.describe("The live version you are editing."),
+      edits: z
+        .array(
+          z.object({
+            old_text: nonBlank.describe("Text to replace, exactly as it is."),
+            new_text: z.string().describe("What replaces it; empty deletes it.")
+          })
+        )
+        .min(1)
+        .describe("Applied in order.")
+    }),
+    run: async (target, by, input) => {
+      const { version } = held(await target.artifactEdit(by, input));
+      return `Saved as version ${version}.`;
+    }
+  }),
+  identityTool({
+    name: "artifact_read",
+    description:
+      "Read an artifact you made: its text, its versions newest first, the live one and the approved one. Read the live version before you edit it.",
+    inputSchema: z.object({
+      artifact: nonBlank.describe("The artifact's id."),
+      version: nonBlank
+        .optional()
+        .describe("A version to read instead of the live one.")
+    }),
+    run: async (target, by, { artifact, version }) =>
+      JSON.stringify(
+        held(
+          await target.artifactRead(by, {
+            artifact,
+            ...(version ? { version } : {})
+          })
+        )
       )
   }),
   identityTool({

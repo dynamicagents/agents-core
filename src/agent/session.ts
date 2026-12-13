@@ -37,13 +37,11 @@ import {
   type UIMessage
 } from "ai";
 import { SelfOrigin } from "../a2a/self-origin.js";
-import { assertArtifactsBound } from "../artifacts/binding.js";
 import { readEntryDetail } from "../artifacts/detail.js";
-import {
-  reopenTranscript,
-  settleTranscript,
-  transcribeNote
-} from "../artifacts/transcript.js";
+import { labelSubagentNote, subagentNoteLabel } from "../artifacts/label.js";
+import { signLink } from "../artifacts/link.js";
+import { artifactViewerUrl } from "../artifacts/path.js";
+import { transcriptLinkKey } from "../artifacts/transcript.js";
 import {
   PluginSetupError,
   assemblePlugins,
@@ -136,7 +134,9 @@ const DEFINITION_SKILLS = "definition";
 /** What the session reaches its identity's RPCs through. */
 type IdentityStub = HarnessIdentity &
   IdentityToolTarget & {
-    harnessMayAskApproval(ids: string[]): Promise<string[]>;
+    harnessMayAskApproval(
+      asked: { artifact: string; version: string }[]
+    ): Promise<{ artifact: string; version: string }[]>;
   };
 
 /** Who wrote a note: the sub-agent class and its per-parent ordinal. */
@@ -271,8 +271,8 @@ export abstract class ThinkSessionAgent<
 
   /** Learned from the `jku` each input carries; never configured. */
   readonly #origin = new SelfOrigin();
-  /** Each transcript's writes, chained: see {@link ThinkSessionAgent.#note}. */
-  readonly #transcribing = new Map<string, Promise<void>>();
+  /** Each run's notes, chained: see {@link ThinkSessionAgent.#note}. */
+  readonly #noting = new Map<string, Promise<void>>();
   #plugins?: AssembledPlugins<Env>;
   #buffered = "";
   #flushed = false;
@@ -286,10 +286,7 @@ export abstract class ThinkSessionAgent<
   // --- Think -----------------------------------------------------------------
 
   override async onStart(): Promise<void> {
-    // A wiring fault with a name: every sub-agent note is filed on the task's
-    // transcript, so the binding is required, and this is the cheap place to
-    // say so. The plugins are checked here for the same reason.
-    assertArtifactsBound(this.env);
+    // A wiring fault with a name, and this is the cheap place to say so.
     this.plugins.check(this.pluginContext(), this.#reservedToolNames());
     await super.onStart();
     // The origin is held in memory, and a detached run's note after an
@@ -428,9 +425,12 @@ export abstract class ThinkSessionAgent<
       });
     }
     tools[ASK_USER_TOOL_NAME] = askUserToolFor(
-      async (id) =>
-        (await (await this.#identity()).harnessMayAskApproval([id])).length ===
-        0,
+      async (artifact, version) =>
+        (
+          await (
+            await this.#identity()
+          ).harnessMayAskApproval([{ artifact, version }])
+        ).length === 0,
       async (input, toolCallId) => {
         const runId = this.#requireTurnRunId();
         if (this.runs.ask(runId, toolCallId, input)) await this.#queuePush();
@@ -1014,10 +1014,13 @@ export abstract class ThinkSessionAgent<
           name: Cls.name,
           ...(runtime ? { runtime } : {})
         });
-        // A run carrying on another's work files on its transcript, which
-        // ended with that run: open it again so its page streams this one.
-        const transcript = this.#transcriptOf(workId);
-        if (transcript !== workId) await reopenTranscript(this.env, transcript);
+        // Which of the run's sub-agents of this class it is: half of its
+        // notes' label, so the transcript tells two of them apart. Read by
+        // the work's id, so a retry is the same one.
+        const displayOrder = this.runs
+          .workRows(runId)
+          .filter((w) => w.name === Cls.name)
+          .findIndex((w) => w.workId === workId);
         const envelope: SubAgentEnvelope = {
           input,
           taskId,
@@ -1030,6 +1033,7 @@ export abstract class ThinkSessionAgent<
             input: envelope,
             runId: workId,
             parentToolCallId: toolCallId,
+            displayOrder,
             detached: { onFinish: "onSubAgentFinish" }
           });
           if (dispatch.status !== "running") {
@@ -1049,6 +1053,7 @@ export abstract class ThinkSessionAgent<
           input: envelope,
           runId: workId,
           parentToolCallId: toolCallId,
+          displayOrder,
           signal: abortSignal
         });
         if (result.status === "error") {
@@ -1082,8 +1087,8 @@ export abstract class ThinkSessionAgent<
 
   /**
    * Every sub-agent run's terminal, awaited and detached alike: replay its
-   * notes, close an awaited run's work, and once — see {@link #endRun} — end its
-   * transcript and run the spec's `settle`.
+   * notes, close an awaited run's work, and once, claimed, run the spec's
+   * `settle`.
    */
   override async onAgentToolFinish(
     run: AgentToolRunInfo,
@@ -1096,7 +1101,7 @@ export abstract class ThinkSessionAgent<
     await this.#replayNotes(run);
     if (work.kind === "awaited") this.runs.closeWork(run.runId);
     if (!this.runs.claimSettle(run.runId)) return;
-    await this.#endRun(
+    await this.#release(
       this.#subAgent(work.name)?.spec as SubAgentSpec<unknown, Env> | undefined,
       {
         runId: run.runId,
@@ -1122,29 +1127,12 @@ export abstract class ThinkSessionAgent<
   ): Promise<void> {
     this.runs.closeWork(workId);
     if (!this.runs.claimSettle(workId)) return;
-    await this.#endRun(spec, {
+    await this.#release(spec, {
       runId: workId,
       taskId,
       runtime,
       result: { status: "error", error }
     });
-  }
-
-  /**
-   * What the run that won `claimSettle` owes, whichever way it ended: its
-   * transcript ended — a refused run's too, since its dispatch may already
-   * have reopened a page it carries on — then the spec's `settle`.
-   */
-  async #endRun(
-    spec: SubAgentSpec<unknown, Env> | undefined,
-    context: Omit<SubAgentSettleContext<Env>, "parent">
-  ): Promise<void> {
-    await settleTranscript(
-      this.env,
-      this.#transcriptOf(context.runId),
-      context.result.status
-    );
-    await this.#release(spec, context);
   }
 
   /** A spec's `settle`, best-effort: a release that fails is logged. */
@@ -1237,20 +1225,17 @@ export abstract class ThinkSessionAgent<
   }
 
   /**
-   * A sub-agent run's notes go on its transcript, and their lines to the
-   * session's run as `text` — one at a time per transcript, in the order they
-   * arrived.
+   * A sub-agent run's note, as a `note` event of the run it works for: that
+   * run's transcript is its notes, read back behind a link. The run's first
+   * note sends the link to the thread, once; with no origin to build one from,
+   * a note without a card goes to the thread itself.
    *
    * The SDK calls `onProgress` without awaiting the call before it, so a child
-   * that files two notes back to back — its narration and its first tool call
-   * — has them interleave at every await here. Both then read the link as
-   * unannounced and the thread gets it twice, and a tool's result can land on
-   * the transcript before its call. The chain is in memory because that is
-   * where the interleaving is: an object that loses it loses the calls with
-   * it, and the finish replay files whatever they had not.
-   *
-   * A line counts as posted once its event is written: the event is pushed
-   * until it lands, and what its receiver does with it is the receiver's.
+   * that files two notes back to back has them interleave at every await here,
+   * and a tool's result could be numbered before its call. Chained per run, in
+   * memory because that is where the interleaving is: an object that loses
+   * the chain loses the calls with it, and the finish replay files whatever
+   * they had not.
    */
   async #note(
     workId: string,
@@ -1259,28 +1244,9 @@ export abstract class ThinkSessionAgent<
   ): Promise<void> {
     const work = this.runs.work(workId);
     if (!work) return;
-    const transcript = this.#transcriptOf(workId);
-    const write = (
-      this.#transcribing.get(transcript) ?? Promise.resolve()
-    ).then(() =>
-      transcribeNote(
-        this.env,
-        {
-          transcript,
-          origin: this.#origin.peek(),
-          owner: this.callerKey(),
-          source,
-          text: note.text,
-          key: note.key,
-          ...(note.detail ? { detail: note.detail } : {}),
-          ...(note.at !== undefined ? { at: note.at } : {})
-        },
-        async (line) => {
-          this.runs.text(work.runId, line, note.key);
-          await this.#queuePush();
-          return true;
-        }
-      )
+    const runId = work.runId;
+    const write = (this.#noting.get(runId) ?? Promise.resolve()).then(() =>
+      this.#writeNote(runId, source, note)
     );
     // The next note waits for this one, not on its outcome: a failure is this
     // note's, and is thrown to whoever filed it.
@@ -1288,31 +1254,50 @@ export abstract class ThinkSessionAgent<
       () => {},
       () => {}
     );
-    this.#transcribing.set(transcript, settled);
+    this.#noting.set(runId, settled);
     try {
       await write;
     } finally {
-      if (this.#transcribing.get(transcript) === settled)
-        this.#transcribing.delete(transcript);
+      if (this.#noting.get(runId) === settled) this.#noting.delete(runId);
     }
   }
 
-  /**
-   * The transcript a run's notes go on: its own, unless its spec says it
-   * carries on another run's — see `transcriptKey` on `SubAgentSpec`.
-   */
-  #transcriptOf(workId: string): string {
-    const work = this.runs.work(workId);
-    if (!work) return workId;
-    const spec = this.#subAgent(work.name)?.spec as
-      SubAgentSpec<unknown, Env> | undefined;
-    return (
-      spec?.transcriptKey?.({
-        runId: workId,
-        taskId: work.taskId,
-        runtime: work.runtime
-      }) ?? workId
-    );
+  async #writeNote(
+    runId: string,
+    source: NoteSource,
+    note: NoteData
+  ): Promise<void> {
+    this.runs.note(runId, {
+      key: note.key,
+      label: subagentNoteLabel(source),
+      text: note.text,
+      ...(note.detail ? { detail: note.detail } : {}),
+      at: note.at ?? Date.now()
+    });
+    const origin = this.#origin.peek();
+    const run = this.runs.run(runId);
+    const linkKey = transcriptLinkKey(runId);
+    if (origin === undefined) {
+      if (!note.detail) {
+        this.runs.text(runId, labelSubagentNote(note.text, source), note.key);
+      }
+    } else if (run && !this.runs.hasEvent(linkKey)) {
+      // Signed to when the session's events are swept, which takes the
+      // transcript with them.
+      const token = await signLink(
+        this.env.A2A_SIGNING_KEY,
+        {
+          kind: "transcript",
+          agent: run.reportTo,
+          session: this.name,
+          runId,
+          from: this.runs.before(runId)
+        },
+        Date.now() + TASK_RETENTION_MS
+      );
+      this.runs.textOnce(runId, artifactViewerUrl(origin, token), linkKey);
+    }
+    await this.#queuePush();
   }
 
   // --- what the identity shares ----------------------------------------------------

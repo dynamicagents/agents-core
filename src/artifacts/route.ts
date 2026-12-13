@@ -1,5 +1,6 @@
 /**
- * The two artifact routes, as one delegation a Worker's `fetch` can make.
+ * The routes under an artifact link, as one delegation a Worker's `fetch` can
+ * make.
  *
  * ```ts
  * export default {
@@ -10,20 +11,68 @@
  * ```
  *
  * It is a helper rather than a mount because an agent Worker already has a
- * router — {@link file://../worker/index.ts createA2AWorker} — and these two
- * paths have nothing to do with A2A: they are not gate-authenticated,
- * they carry no tenant, and they answer whoever holds the link rather than a
- * gate. Sitting in front as one line keeps that separation visible.
+ * router ({@link file://../worker/index.ts createA2AWorker}) and these paths
+ * have nothing to do with A2A: they are not gate-authenticated, they carry no
+ * tenant, and they answer whoever holds the link. The link's token is signed
+ * ({@link file://./link.ts verifyLink}), so it is the whole of what a route
+ * needs to know what it may read.
  */
 
+import { getAgentByName, type Agent } from "agents";
 import type { ArtifactsEnv } from "../env.js";
-import { requireArtifactsStub } from "./binding.js";
-import { parseArtifactPath } from "./path.js";
-import { artifactMarkdownResponse, wantsHtml } from "./text.js";
+import { assertArtifactsBound, type ArtifactsBinding } from "./binding.js";
+import { ARTIFACT_EVENTS, resumeFrom, sseFrame } from "./events.js";
+import { verifyLink, type LinkClaims } from "./link.js";
+import { parseArtifactPath, type ArtifactRoute } from "./path.js";
+import { ARTIFACT_FILES, describeRepo, readVersion } from "./repo.js";
+import {
+  documentMarkdown,
+  markdownResponse,
+  notFoundResponse,
+  transcriptMarkdown,
+  UNCACHED_AND_UNINDEXED,
+  wantsHtml
+} from "./text.js";
+import {
+  transcriptEntry,
+  transcriptStatus,
+  type TranscriptPage
+} from "./transcript.js";
 import { artifactViewerResponse } from "./viewer.js";
 
+/** How often a transcript's stream asks the identity for what is new. */
+const POLL_MS = 2_000;
+
 /**
- * Serve `/a/<token>` and `/a/<token>/events`, or `null` for anything else —
+ * How long one stream stays open before it closes with `resume`. Each poll is
+ * a subrequest of the request holding the stream open, so a window bounds
+ * them, and the reader's reconnect opens the next.
+ */
+const STREAM_WINDOW_MS = 60_000;
+
+/** How soon a reader reconnects, written as the stream's `retry`. */
+const RECONNECT_MS = 1_000;
+
+/**
+ * The most a markdown transcript reads: past it, the document ends where it
+ * stopped. Each read is a subrequest, and a paid plan allows ten thousand.
+ */
+const MARKDOWN_READS = 200;
+
+/** The identity a transcript link names, as the route calls it. */
+interface TranscriptSource {
+  transcript(
+    session: string,
+    runId: string,
+    after: number
+  ): Promise<TranscriptPage>;
+}
+
+type TranscriptClaims = Extract<LinkClaims, { kind: "transcript" }>;
+type DocumentClaims = Extract<LinkClaims, { kind: "artifact" }>;
+
+/**
+ * Serve `/a/<token>` and the routes under it, or `null` for anything else,
  * including a path under the prefix carrying something that is not a token.
  *
  * `null`, not a 404: a path this does not claim belongs to whatever the Worker
@@ -31,45 +80,225 @@ import { artifactViewerResponse } from "./viewer.js";
  * act with consequences elsewhere.
  *
  * **One link, two representations.** `/a/<token>` answers the viewer page to a
- * client that asked for HTML and the artifact as markdown to one that did not,
- * so the same URL serves a person and an agent. Which is which, and why HTML is
- * the opt-in rather than the default, is in
+ * client that asked for HTML and the text as markdown to one that did not, so
+ * the same URL serves a person and an agent: see
  * {@link file://./text.ts wantsHtml}.
  *
  * Throws {@link file://./binding.ts ArtifactsNotBoundError} without the
- * binding, and **before deciding which of the two routes this is**, so a
- * deployment that mounted the helper and wired nothing answers 500 for both.
- * The other order is worse than it looks: the page renders from a string, so it
- * would answer 200 over a stream that can only ever 404 — a link that opens,
- * says nothing, and blames the artifact for a missing line of `wrangler.jsonc`.
+ * binding, before anything else, so a deployment that mounted the helper and
+ * wired nothing answers 500 rather than a page that blames the link.
  */
 export async function handleArtifactRoute(
   request: Request,
   env: ArtifactsEnv
 ): Promise<Response | null> {
   if (request.method !== "GET") return null;
-  const matched = parseArtifactPath(new URL(request.url).pathname);
+  const url = new URL(request.url);
+  const matched = parseArtifactPath(url.pathname);
   if (matched === null) return null;
+  const binding = assertArtifactsBound(env);
+  const claims = await verifyLink(env.A2A_SIGNING_KEY, matched.token);
+  if (claims === null) return notFoundResponse();
 
-  const stub = requireArtifactsStub(env);
-
-  if (matched.route === "page") {
-    if (wantsHtml(request.headers.get("accept"))) {
-      // The page is the same bytes for every artifact and knows its own token
-      // from the URL, so it is served without consulting the object at all — a
-      // link opened for a swept or mistyped token renders and then says so,
-      // rather than costing a round trip to decide between two responses.
-      return artifactViewerResponse();
-    }
-    // The text reader pays that round trip, because it has nothing that could
-    // discover the artifact afterwards: the page learns what it holds from the
-    // stream it opens, and this answer is the whole of what its reader gets.
-    // It is also the wider read of the two, by more than the hop:
-    // {@link file://./do.ts Artifacts.readArtifact} carries every entry's card
-    // across the boundary and the document keeps only its title, so a long
-    // transcript moves far more than it prints.
-    return artifactMarkdownResponse(await stub.readArtifact(matched.token));
+  if (matched.route === "page" && wantsHtml(request.headers.get("accept"))) {
+    // The same bytes for every link: the page reads what it opens from the
+    // routes below, and says so when they answer 404.
+    return artifactViewerResponse();
   }
+  if (claims.kind === "artifact") {
+    return documentRoute(
+      binding,
+      claims,
+      matched.route,
+      url.searchParams.get("version")
+    );
+  }
+  const ns = (env as unknown as Record<string, unknown>)[claims.agent.binding];
+  if (!ns) return notFoundResponse();
+  const identity = (await getAgentByName(
+    ns as DurableObjectNamespace<Agent>,
+    claims.agent.name
+  )) as unknown as TranscriptSource;
+  if (matched.route === "events") {
+    return transcriptStream(request, identity, claims);
+  }
+  if (matched.route === "page") return transcriptDocument(identity, claims);
+  return notFoundResponse();
+}
 
-  return stub.fetch(request);
+/**
+ * A document's routes: its text as markdown, its versions as JSON, and one
+ * version's file as it was written. `version` names one; left out, the live
+ * one. A version the repository does not hold is a 404, not the live one.
+ */
+async function documentRoute(
+  binding: ArtifactsBinding,
+  claims: DocumentClaims,
+  route: ArtifactRoute["route"],
+  asked: string | null
+): Promise<Response> {
+  if (route === "events") return notFoundResponse();
+  const repo = await describeRepo(binding, claims.repo);
+  if (repo === null) return notFoundResponse();
+  const live = repo.versions[0]!.version;
+  if (route === "versions") {
+    return Response.json(
+      {
+        title: repo.title,
+        format: claims.format,
+        live,
+        approved: repo.approved,
+        versions: repo.versions
+      },
+      { headers: UNCACHED_AND_UNINDEXED }
+    );
+  }
+  const version = asked ?? live;
+  if (!repo.versions.some((v) => v.version === version)) {
+    return notFoundResponse();
+  }
+  const path = ARTIFACT_FILES[claims.format];
+  const text = await readVersion(binding, claims.repo, path, version);
+  if (text === null) return notFoundResponse();
+  if (route === "raw") {
+    return new Response(text, {
+      headers: {
+        ...UNCACHED_AND_UNINDEXED,
+        "content-type": `${claims.format === "html" ? "text/html" : "text/markdown"}; charset=utf-8`,
+        // Opened on its own or in the page's frame, a document's scripts run
+        // in an opaque origin: no cookie, no storage and no request as this
+        // one, no form, no popup and no navigating its viewer away.
+        "content-security-policy": "sandbox allow-scripts",
+        "x-content-type-options": "nosniff"
+      }
+    });
+  }
+  return markdownResponse(
+    documentMarkdown({
+      title: repo.title,
+      format: claims.format,
+      version,
+      live,
+      approved: repo.approved,
+      text
+    })
+  );
+}
+
+/** A transcript as markdown: every note read so far, and how it settled. */
+async function transcriptDocument(
+  identity: TranscriptSource,
+  claims: TranscriptClaims
+): Promise<Response> {
+  const entries = [];
+  let ended = null;
+  let cursor = claims.from;
+  for (let read = 0; read < MARKDOWN_READS; read++) {
+    const page = await identity.transcript(
+      claims.session,
+      claims.runId,
+      cursor
+    );
+    if (page.gone) {
+      if (read === 0) return notFoundResponse();
+      break;
+    }
+    entries.push(...page.notes.map(transcriptEntry));
+    ended ??= page.ended;
+    cursor = page.cursor;
+    if (!page.more) break;
+  }
+  return markdownResponse(
+    transcriptMarkdown({
+      status: ended ? transcriptStatus(ended) : null,
+      entries
+    })
+  );
+}
+
+/**
+ * A transcript's stream: its notes as `entry` frames, read every
+ * {@link POLL_MS} from the identity, `settled` once the run's end is read and
+ * nothing after it is left, and `resume` when the window closes first.
+ *
+ * Polled rather than pushed, so nothing holds a reader between reads: the
+ * stream survives the session's eviction and a deploy, and a reconnect from
+ * `Last-Event-ID` reads on from there. The id advances through the session's
+ * other events too, by a frame carrying the id alone, which the reader keeps
+ * without dispatching, so a reconnect does not read them again.
+ *
+ * The first read is made before answering, so a link whose session is gone is
+ * a 404, which the page tells from a dropped connection.
+ */
+async function transcriptStream(
+  request: Request,
+  identity: TranscriptSource,
+  claims: TranscriptClaims
+): Promise<Response> {
+  let cursor = Math.max(
+    claims.from,
+    resumeFrom(request.headers.get("last-event-id"))
+  );
+  const first = await identity.transcript(claims.session, claims.runId, cursor);
+  if (first.gone) return notFoundResponse();
+
+  const { readable, writable } = new TransformStream<Uint8Array>();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  const write = (frame: string) => writer.write(encoder.encode(frame));
+
+  const stream = async () => {
+    let page: TranscriptPage = first;
+    let ended = first.ended;
+    const settledNow = ended !== null && !first.more;
+    await write(`retry: ${RECONNECT_MS}\n\n`);
+    await write(
+      sseFrame(ARTIFACT_EVENTS.ready, {
+        kind: "transcript",
+        status: settledNow ? transcriptStatus(ended!) : null,
+        now: Date.now()
+      })
+    );
+    const closeAt = Date.now() + STREAM_WINDOW_MS;
+    for (;;) {
+      // Swept while streaming: the reconnect answers 404, and the page says so.
+      if (page.gone) return;
+      for (const note of page.notes) {
+        await write(
+          sseFrame(ARTIFACT_EVENTS.entry, transcriptEntry(note), note.seq)
+        );
+      }
+      if (page.cursor > cursor) {
+        cursor = page.cursor;
+        await write(`id: ${cursor}\n\n`);
+      }
+      ended ??= page.ended;
+      if (ended && !page.more) {
+        await write(
+          sseFrame(ARTIFACT_EVENTS.settled, { status: transcriptStatus(ended) })
+        );
+        return;
+      }
+      if (!page.more) {
+        if (Date.now() >= closeAt) {
+          await write(sseFrame(ARTIFACT_EVENTS.resume, {}));
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        await write(": ping\n\n");
+      }
+      page = await identity.transcript(claims.session, claims.runId, cursor);
+    }
+  };
+  // A reader that left fails the next write, which ends the loop.
+  void stream()
+    .catch(() => {})
+    .finally(() => writer.close().catch(() => {}));
+
+  return new Response(readable, {
+    headers: {
+      ...UNCACHED_AND_UNINDEXED,
+      "content-type": "text/event-stream; charset=utf-8"
+    }
+  });
 }

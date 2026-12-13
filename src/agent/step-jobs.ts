@@ -41,8 +41,7 @@ import type {
  * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: a caller's
  * object keeps these rows across every version of this code. So the schema may
  * only grow in ways that statement already covers — a changed or added column
- * needs a versioned migration, as the Artifacts store keeps one
- * (`CURRENT_SCHEMA_VERSION` in `src/artifacts/store.ts`).
+ * needs a versioned migration.
  */
 
 /** What an operation carries to its session. */

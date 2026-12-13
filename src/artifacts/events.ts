@@ -1,13 +1,29 @@
 /**
- * What an artifact's event stream carries, and how a frame is spelled.
+ * What a transcript's event stream carries, and how a frame is spelled.
+ * The stream is a window: it closes after a while with `resume`, and the
+ * reader's reconnect, from its `Last-Event-ID`, opens the next.
  *
- * Its own module because both ends read it: the Durable Object writes these
- * frames ({@link file://./do.ts Artifacts}) and the page parses them
+ * Its own module because both ends read it: the route writes these frames
+ * ({@link file://./route.ts handleArtifactRoute}) and the page parses them
  * ({@link file://./viewer.ts ARTIFACT_VIEWER_HTML}), and a wire format with two
  * independent spellings is a wire format that drifts.
  */
 
-import type { ArtifactEntry } from "./store.js";
+import type { ArtifactEntryDetail } from "./detail.js";
+
+/** One note on a transcript, as the stream and the markdown carry it. */
+export interface ArtifactEntry {
+  /** The session event's number, and the SSE event id. */
+  sequence: number;
+  /** Who wrote it, as the viewer prints it beside the text. */
+  label: string;
+  /** The note, or for a card its one-line summary. */
+  text: string;
+  /** When it was recorded, in epoch milliseconds. */
+  at: number;
+  /** What opening it shows: see {@link file://./detail.ts ArtifactEntryDetail}. */
+  detail?: ArtifactEntryDetail;
+}
 
 /**
  * The event names on the wire.
@@ -17,22 +33,27 @@ import type { ArtifactEntry } from "./store.js";
  * and the two then cannot be told apart.
  */
 export const ARTIFACT_EVENTS = {
-  /** The artifact itself — its kind, and its status if it has already settled. */
+  /** The transcript itself: its kind, and its status if it has already settled. */
   ready: "ready",
   /** One appended note. Carries the sequence as the SSE event id. */
   entry: "entry",
-  /** The status the artifact finished in. The last frame on the stream. */
-  settled: "settled"
+  /** The status the transcript finished in. The last frame on the stream. */
+  settled: "settled",
+  /**
+   * The stream closes here, on purpose, and a reconnect picks up where it
+   * left off: nothing ended, so a reader does not say it lost the connection.
+   */
+  resume: "resume"
 } as const;
 
 /** The first frame on every stream. `status` is non-null for a replay. */
 export interface ReadyEvent {
-  kind: string;
+  kind: "transcript";
   status: string | null;
   /**
-   * The object's clock as the stream opened, in epoch milliseconds. Entry
-   * times are this clock's, and a reader timing a card still running measures
-   * against it rather than its own, which can be minutes off.
+   * The server's clock as the stream opened, in epoch milliseconds. A reader
+   * timing a card still running measures against it rather than its own,
+   * which can be minutes off.
    */
   now: number;
 }
@@ -45,7 +66,7 @@ export interface SettledEvent {
 /** One frame, ready to write. `id` is what a reconnect resumes from. */
 export function sseFrame(
   event: string,
-  data: ReadyEvent | ArtifactEntry | SettledEvent,
+  data: ReadyEvent | ArtifactEntry | SettledEvent | Record<string, never>,
   id?: number
 ): string {
   // `JSON.stringify` cannot emit a raw newline inside a string, which is what
