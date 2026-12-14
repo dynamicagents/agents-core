@@ -13,7 +13,11 @@ import {
 import { ARTIFACT_FILE_MAX_BYTES } from "../agent/identity-tools.js";
 import { ASKED } from "../agent/tools.js";
 import { mcpClient } from "./client.js";
-import { createToolServer, type ToolScope } from "./server.js";
+import {
+  createToolServer,
+  toolServerInstructions,
+  type ToolScope
+} from "./server.js";
 import worker, {
   FAKE_TENANT,
   SUBSCRIPTION_TENANT,
@@ -134,8 +138,9 @@ describe("the tool server", () => {
     ).toEqual([403, "no such conversation runs on that agent"]);
   });
 
-  it("offers the subscription tools only to an agent on subscriptions", async () => {
+  it("offers the subscription tools only to an agent on subscriptions, and names what it offers", async () => {
     const names: Record<string, string[]> = {};
+    const instructions: Record<string, string | undefined> = {};
     for (const tenant of [THINK_TENANT, SUBSCRIPTION_TENANT]) {
       const { harness, contextId, scope, first } = await conversation(tenant);
       using _ = harness.interceptGate();
@@ -143,8 +148,22 @@ describe("the tool server", () => {
       await harness.waitForTerminal(task.id);
       const client = await connected(scope);
       names[tenant] = (await client.listTools()).tools.map((t) => t.name);
+      instructions[tenant] = client.getInstructions();
       await client.close();
     }
+    // What a CLI that defers the tools shows its model: the server's own
+    // description, naming what it offers this agent.
+    expect(instructions[THINK_TENANT]).toBe(toolServerInstructions(false));
+    expect(instructions[SUBSCRIPTION_TENANT]).toBe(
+      toolServerInstructions(true)
+    );
+    for (const tenant of [THINK_TENANT, SUBSCRIPTION_TENANT]) {
+      for (const name of names[tenant]!.filter(
+        (n) => !n.startsWith("definition_")
+      ))
+        expect(instructions[tenant]).toContain(name);
+    }
+    expect(instructions[THINK_TENANT]).not.toContain("auth_list");
     expect(names[THINK_TENANT]).toEqual(
       expect.arrayContaining([
         "ask_user",
