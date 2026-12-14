@@ -57,6 +57,7 @@ import {
   type Refusal
 } from "./artifacts.js";
 import { CredentialPool } from "./credentials.js";
+import { HarnessPin, harnessChanged } from "./harness-pin.js";
 import {
   DefinitionStore,
   SNAPSHOT_LIMIT_BYTES,
@@ -180,7 +181,17 @@ export abstract class StepAgent<
     }
   );
 
-  /** The harness this agent's contexts run in. */
+  /** The harness kind this identity runs on: the first to open a session. */
+  readonly harnessPin = new HarnessPin((strings, ...values) =>
+    this.sql(strings, ...values)
+  );
+
+  /**
+   * The harness this agent's contexts run in. Its `kind` is fixed for the
+   * identity's life: once a session has opened, a harness of another kind is
+   * refused, and each job sent to it fails with {@link harnessChanged}'s
+   * sentence, before anything of it runs.
+   */
   protected abstract harness(): Harness;
 
   /**
@@ -208,6 +219,7 @@ export abstract class StepAgent<
    */
   protected thinkHarness(Cls: SessionClass): Harness {
     return {
+      kind: THINK_HARNESS,
       session: async (contextId) => {
         const name = await sha256Hex(contextId);
         const facet = async () =>
@@ -240,6 +252,17 @@ export abstract class StepAgent<
         `${this.constructor.name}'s definitionDefaults: ${problem}`
       );
     }
+    // Conversations from before a harness named its kind are `think`'s, the
+    // one harness core shipped then, so the identity stays on it.
+    if (this.harnessPin.kind() === null && this.ledger.hasContexts()) {
+      this.harnessPin.claim(THINK_HARNESS);
+    }
+    const pinned = this.harnessPin.kind();
+    const { kind } = this.harness();
+    const refused =
+      pinned !== null && pinned !== kind ? harnessChanged(pinned, kind) : null;
+    // Said, not thrown: what this object owes its tasks still has to go out.
+    if (refused) console.error(`[agent] ${this.constructor.name}: ${refused}`);
     // The origin is held in memory, and a question's approval link needs it.
     for (const job of this.ledger.openJobs()) this.#origin.note(job.jku);
     // A cron schedule is idempotent: every start arms the same one.
@@ -257,7 +280,16 @@ export abstract class StepAgent<
     for (const stepJobId of this.ledger.owedCancels()) {
       await this.#queueCancel(stepJobId);
     }
-    for (const stepJobId of this.ledger.unstopped()) {
+    // No session this object may open holds its work in flight, so that work
+    // fails now, rather than wait on events nothing will send.
+    if (refused) {
+      await this.queue(
+        "refuseLiveJobs",
+        {},
+        { id: "harness-refused", retry: DELIVERY_RETRY }
+      );
+    }
+    for (const stepJobId of refused ? [] : this.ledger.unstopped()) {
       await this.queue(
         "stopJob",
         { stepJobId },
@@ -272,7 +304,7 @@ export abstract class StepAgent<
       );
     }
     // A push lost to an eviction is read here, or by the workflow's pull.
-    for (const contextId of this.ledger.liveContexts()) {
+    for (const contextId of refused ? [] : this.ledger.liveContexts()) {
       await this.queue(
         "pullEvents",
         { contextId },
@@ -749,6 +781,11 @@ export abstract class StepAgent<
       await this.#release(op.stepJobId);
       return;
     }
+    const refused = this.#refusal(this.harness());
+    if (refused) {
+      await this.#refuseJob(op.stepJobId, refused);
+      return;
+    }
     const session = await this.#session(op.contextId);
     await session.submit(
       {
@@ -1208,11 +1245,52 @@ export abstract class StepAgent<
     return this.name;
   }
 
-  /** A context's session, recorded before anything is submitted to it. */
+  /**
+   * A context's session, recorded before anything is submitted to it. Never
+   * one of a harness the identity is not pinned to: that throws, unopened.
+   */
   async #session(contextId: string): Promise<HarnessSession> {
-    const session = await this.harness().session(contextId);
+    const harness = this.harness();
+    const refused = this.#refusal(harness);
+    if (refused) throw new Error(refused);
+    const session = await harness.session(contextId);
     this.ledger.bindContext(contextId, session.name);
     return session;
+  }
+
+  /**
+   * Fail every job with work in flight, queued at a start on a refused
+   * harness. Nothing if the harness it was queued for is gone.
+   */
+  async refuseLiveJobs(): Promise<void> {
+    const refused = this.#refusal(this.harness());
+    if (!refused) return;
+    for (const stepJobId of this.ledger.liveJobs()) {
+      await this.#refuseJob(stepJobId, refused);
+    }
+  }
+
+  /**
+   * Fail a job on a refused harness. Its live operations end unsent, since no
+   * session this object may open holds them. The person is told why first:
+   * the task's failure says only that it failed. A retry is refused the same.
+   */
+  async #refuseJob(stepJobId: string, reason: string): Promise<void> {
+    for (const op of this.ledger.liveOps(stepJobId)) {
+      this.ledger.endOp(op.operationId, null);
+    }
+    if (this.ledger.fail(stepJobId, reason) !== null) {
+      await this.#progress(stepJobId, reason, HARNESS_REFUSED_KEY);
+    }
+    await this.#release(stepJobId);
+  }
+
+  /** Why `harness` may not open a session here, pinning it when none is. */
+  #refusal(harness: Harness): string | null {
+    const pinned = this.harnessPin.claim(harness.kind);
+    return pinned === harness.kind
+      ? null
+      : harnessChanged(pinned, harness.kind);
   }
 
   async #queueReport(
@@ -1304,6 +1382,12 @@ export abstract class StepAgent<
 async function fingerprint(secret: string): Promise<string> {
   return (await sha256Hex(secret)).slice(0, 16);
 }
+
+/** {@link StepAgent.thinkHarness}'s kind, as pinned. */
+const THINK_HARNESS = "think";
+
+/** The progress key of a refused harness's sentence, so a retry posts it once. */
+const HARNESS_REFUSED_KEY = "harness-refused";
 
 /** What an open job that was never handed an operation fails with. */
 const ORPHANED =

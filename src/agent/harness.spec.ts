@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import type { HitlRequestData } from "@dynamicagents/g2a-protocol";
 import {
@@ -9,6 +10,7 @@ import {
 } from "../testing/harness.js";
 import { verifyLink } from "../artifacts/link.js";
 import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
+import { harnessChanged } from "./harness-pin.js";
 import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import worker, {
   FAKE_TENANT,
@@ -368,6 +370,144 @@ describe("an ask from a tool the session's loop does not hold", () => {
       asked: false,
       reason: expect.stringMatching(/names its artifact and the version/)
     });
+  });
+});
+
+describe("the harness an identity runs on", () => {
+  /** The lines a task was told while it worked, each once. */
+  const said = (harness: AgentHarness, taskId: string) => [
+    ...new Set(
+      harness.callbacks
+        .filter((c) => c.taskId === taskId && c.state === "TASK_STATE_WORKING")
+        .map((c) => c.text)
+    )
+  ];
+
+  const stepAgent = (scope: string) =>
+    getAgentByName(testEnv.FAKE_AGENT, scope);
+
+  /**
+   * Start the object again, as a deploy does, and what it logged as errors.
+   * Spied inside the object, which logs from its own context.
+   */
+  const restart = (agent: Awaited<ReturnType<typeof stepAgent>>) =>
+    runInDurableObject(agent, async (raw) => {
+      const errors: string[] = [];
+      const spy = vi.spyOn(console, "error").mockImplementation((...args) => {
+        errors.push(args.map(String).join(" "));
+      });
+      try {
+        await (raw as unknown as { onStart(): Promise<void> }).onStart();
+      } finally {
+        spy.mockRestore();
+      }
+      return errors;
+    });
+
+  /** That `taskId` failed, having told the person `why` last. */
+  const failed = async (harness: AgentHarness, taskId: string, why: string) => {
+    expect((await harness.waitForTerminal(taskId)).state).toBe(
+      "TASK_STATE_FAILED"
+    );
+    expect(said(harness, taskId).at(-1)).toBe(why);
+  };
+
+  it("is the first to open a session, and another fails every job with why, opening nothing", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await stepAgent(scope);
+    const contextId = crypto.randomUUID();
+    const first = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(first.id)).text).toBe("plain");
+
+    await agent.debugSetHarnessKind("other");
+    const opened = (await agent.debugOpened()).length;
+    for (const context of [contextId, crypto.randomUUID()]) {
+      const task = await harness.send("plain", { contextId: context });
+      await failed(harness, task.id, harnessChanged("fake", "other"));
+    }
+    // Caught inside the object: a rejection crossing it is reported unhandled.
+    const asked = await runInDurableObject(agent, async (raw) =>
+      (raw as unknown as typeof agent)
+        .toolAsk(contextId, "ask", { questions: [{ question: "Which?" }] })
+        .then(
+          () => "asked",
+          (err: Error) => err.message
+        )
+    );
+    expect(asked).toBe(harnessChanged("fake", "other"));
+    expect(await agent.debugOpened()).toHaveLength(opened);
+
+    await agent.debugSetHarnessKind("fake");
+    const back = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(back.id)).text).toBe("plain");
+  });
+
+  it("fails a task waiting on its question once the answer comes on another, though its run never ended", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await stepAgent(scope);
+    const task = await harness.send("ask:which colour?");
+    const parked = await until(
+      "the question",
+      () =>
+        harness.callbacks.find((c) => c.taskId === task.id && questionIn(c)),
+      (c) => c !== undefined
+    );
+
+    await agent.debugSetHarnessKind("other");
+    await harness.answer(task.id, questionIn(parked!)!.requestId, {
+      q1: { text: "blue" }
+    });
+    await failed(harness, task.id, harnessChanged("fake", "other"));
+  });
+
+  it("fails the work in flight when the object starts on another, and says so in an error", async () => {
+    const { harness, scope, events } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await stepAgent(scope);
+    expect(await restart(agent)).toEqual([]);
+    const contextId = crypto.randomUUID();
+    const task = await harness.send("hold:a", { contextId });
+    await until(
+      "the run",
+      () => events(contextId),
+      (e) => types(e).includes("run-start")
+    );
+
+    await agent.debugSetHarnessKind("other");
+    const why = harnessChanged("fake", "other");
+    expect(await restart(agent)).toEqual([`[agent] FakeAgent: ${why}`]);
+    await failed(harness, task.id, why);
+  });
+
+  it("is think for an identity holding conversations from before the pin, from its start", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await stepAgent(scope);
+    const contextId = crypto.randomUUID();
+    const before = await harness.send("plain", { contextId });
+    await harness.waitForTerminal(before.id);
+    await agent.debugUnpin();
+
+    const why = harnessChanged("think", "fake");
+    expect(await restart(agent)).toEqual([`[agent] FakeAgent: ${why}`]);
+    expect(await agent.debugPinned()).toBe("think");
+    const after = await harness.send("plain", { contextId });
+    await failed(harness, after.id, why);
+  });
+
+  it("is the first to open a session of an identity holding none, though it started before", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await stepAgent(scope);
+    expect(await restart(agent)).toEqual([]);
+    expect(await agent.debugPinned()).toBeNull();
+
+    await agent.debugSetHarnessKind("other");
+    const task = await harness.send("plain");
+    expect((await harness.waitForTerminal(task.id)).text).toBe("plain");
+    expect(await agent.debugPinned()).toBe("other");
   });
 });
 
