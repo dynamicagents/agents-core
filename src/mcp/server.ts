@@ -58,6 +58,24 @@ export interface ToolServer {
   fetch(request: Request, env: unknown, scope: ToolScope): Promise<Response>;
 }
 
+/**
+ * What the server says of itself at `initialize`, for an agent on
+ * subscriptions or not. A CLI that defers MCP tools until the model loads them
+ * (Codex) shows this as the server's description, the one line its model reads
+ * before it knows the tools are there; one that loads them up front (Claude
+ * Code) adds it to the system prompt.
+ */
+export function toolServerInstructions(subscription: boolean): string {
+  return [
+    `Your link to the person you work for. To ask them something, call ${ASK_USER_TOOL_NAME} and end your turn: their answer arrives as a message of its own.`,
+    "Make documents for them, such as a plan or a report, with artifact_create, and read or revise one with artifact_read and artifact_edit.",
+    "Read and change your own definition (your soul, skills and MCP servers) with the definition_ tools.",
+    ...(subscription
+      ? ["auth_list and auth_logout manage the subscriptions you run on."]
+      : [])
+  ].join(" ");
+}
+
 /** What the server calls on the identity (`StepAgent`). */
 type ToolIdentity = IdentityToolTarget & {
   toolScope(
@@ -97,10 +115,11 @@ function serverFor(
   { contextId, readFile }: ToolScope,
   known: { session: string; auth: AuthKind }
 ): McpServer {
-  const server = new McpServer({
-    name: "dynamicagents-core",
-    version: "1.0.0"
-  });
+  const subscription = known.auth === "subscription";
+  const server = new McpServer(
+    { name: "dynamicagents-core", version: "1.0.0" },
+    { instructions: toolServerInstructions(subscription) }
+  );
   server.registerTool(
     ASK_USER_TOOL_NAME,
     { description: ASK_USER_DESCRIPTION, inputSchema: askUserInputSchema },
@@ -115,10 +134,7 @@ function serverFor(
         return ASKED;
       })
   );
-  for (const tool of identityToolsFor(
-    known.auth === "subscription",
-    readFile
-  )) {
+  for (const tool of identityToolsFor(subscription, readFile)) {
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },

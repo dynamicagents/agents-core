@@ -561,24 +561,24 @@ see.
 Each area is its own subpath, so importing the contract does not drag in Think, and the
 test harness cannot reach a production bundle.
 
-| Subpath                                   | What's in it                                                                                                                                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), the `Harness` contract, env slices, `withAbort`, `truncateOutput`, `sha256Hex` |
-| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                                          |
-| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, `OneStepWorkflow`, the job and report types                                                                      |
-| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ThinkSessionAgent`, core's tools (`ask_user`, `search_history`)                                                                         |
-| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a session dispatches                                                                                                            |
-| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                                                  |
-| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                |
-| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                      |
-| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                             |
-| `@dynamicagents/agents-core/artifacts`    | `handleArtifactRoute`, the viewer and the markdown it serves, the link format, the card types a note carries                                          |
-| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                            |
-| `@dynamicagents/agents-core/mcp/server`   | `createToolServer()` — core's tools served over MCP to a harness whose model runs in a CLI                                                            |
-| `@dynamicagents/agents-core/harness`      | `SessionRuns` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session on a plain Durable Object                  |
-| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                         |
-| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                            |
-| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                            |
+| Subpath                                   | What's in it                                                                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), the `Harness` contract, env slices, `withAbort`, `truncateOutput`, `sha256Hex`         |
+| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                                                  |
+| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, `OneStepWorkflow`, the job and report types                                                                              |
+| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ThinkSessionAgent`, core's tools (`ask_user`, `search_history`)                                                                                 |
+| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a session dispatches                                                                                                                    |
+| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                                                          |
+| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                        |
+| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                              |
+| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                                     |
+| `@dynamicagents/agents-core/artifacts`    | `handleArtifactRoute`, the viewer and the markdown it serves, the link format, the card types a note carries                                                  |
+| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                                    |
+| `@dynamicagents/agents-core/mcp/server`   | `createToolServer()`: core's tools served over MCP to a harness whose model runs in a CLI, and `toolServerInstructions`, what it says of them at `initialize` |
+| `@dynamicagents/agents-core/harness`      | `SessionRuns` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session on a plain Durable Object                          |
+| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                                 |
+| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                                    |
+| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                                    |
 
 `/testing*` and `/eslint` are structurally incapable of entering a runtime graph, and
 `npm run verify:exports` asserts exactly that before every publish.
