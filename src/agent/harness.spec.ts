@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import type { HitlRequestData } from "@dynamicagents/g2a-protocol";
 import {
@@ -9,6 +10,7 @@ import {
 } from "../testing/harness.js";
 import { verifyLink } from "../artifacts/link.js";
 import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
+import { harnessChanged } from "./harness-pin.js";
 import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import worker, {
   FAKE_TENANT,
@@ -368,6 +370,104 @@ describe("an ask from a tool the session's loop does not hold", () => {
       asked: false,
       reason: expect.stringMatching(/names its artifact and the version/)
     });
+  });
+});
+
+describe("the harness an identity runs on", () => {
+  /** The lines a task was told while it worked, each once. */
+  const said = (harness: AgentHarness, taskId: string) => [
+    ...new Set(
+      harness.callbacks
+        .filter((c) => c.taskId === taskId && c.state === "TASK_STATE_WORKING")
+        .map((c) => c.text)
+    )
+  ];
+
+  it("is the first to open a session, and another fails every job with why, opening nothing", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await getAgentByName(testEnv.FAKE_AGENT, scope);
+    const contextId = crypto.randomUUID();
+    const first = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(first.id)).text).toBe("plain");
+
+    await agent.debugSetHarnessKind("other");
+    const opened = (await agent.debugOpened()).length;
+    for (const context of [contextId, crypto.randomUUID()]) {
+      const task = await harness.send("plain", { contextId: context });
+      expect((await harness.waitForTerminal(task.id)).state).toBe(
+        "TASK_STATE_FAILED"
+      );
+      expect(said(harness, task.id)).toEqual([harnessChanged("fake", "other")]);
+    }
+    // Caught inside the object: a rejection crossing it is reported unhandled.
+    const asked = await runInDurableObject(agent, async (raw) =>
+      (raw as unknown as typeof agent)
+        .toolAsk(contextId, "ask", { questions: [{ question: "Which?" }] })
+        .then(
+          () => "asked",
+          (err: Error) => err.message
+        )
+    );
+    expect(asked).toBe(harnessChanged("fake", "other"));
+    expect(await agent.debugOpened()).toHaveLength(opened);
+
+    await agent.debugSetHarnessKind("fake");
+    const back = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(back.id)).text).toBe("plain");
+  });
+
+  it("is named in an error when the identity starts deployed on another", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const task = await harness.send("plain");
+    await harness.waitForTerminal(task.id);
+    const agent = await getAgentByName(testEnv.FAKE_AGENT, scope);
+    // Spied inside the object, which logs from its own context.
+    const start = (kind: string) =>
+      agent.debugSetHarnessKind(kind).then(() =>
+        runInDurableObject(agent, async (raw) => {
+          const errors: string[] = [];
+          const spy = vi
+            .spyOn(console, "error")
+            .mockImplementation((...args) => {
+              errors.push(args.map(String).join(" "));
+            });
+          try {
+            await (raw as unknown as { onStart(): Promise<void> }).onStart();
+          } finally {
+            spy.mockRestore();
+          }
+          return errors;
+        })
+      );
+
+    expect(await start("fake")).toEqual([]);
+    expect(await start("other")).toEqual([
+      `[agent] FakeAgent: ${harnessChanged("fake", "other")}`
+    ]);
+  });
+
+  it("is whichever serves next an identity that ran before any was pinned", async () => {
+    const { harness, scope } = tenant();
+    using _ = harness.interceptGate();
+    const agent = await getAgentByName(testEnv.FAKE_AGENT, scope);
+    const contextId = crypto.randomUUID();
+    const before = await harness.send("plain", { contextId });
+    await harness.waitForTerminal(before.id);
+    await agent.debugUnpin();
+
+    await agent.debugSetHarnessKind("other");
+    const after = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(after.id)).text).toBe("plain");
+    expect(await agent.debugPinned()).toBe("other");
+
+    await agent.debugSetHarnessKind("fake");
+    const back = await harness.send("plain", { contextId });
+    expect((await harness.waitForTerminal(back.id)).state).toBe(
+      "TASK_STATE_FAILED"
+    );
+    expect(said(harness, back.id)).toEqual([harnessChanged("other", "fake")]);
   });
 });
 

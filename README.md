@@ -297,6 +297,13 @@ signed in with, which a CLI harness's egress leases from (`credentialLease`), an
 model may list and remove them (`auth_list`, `auth_logout`). An agent on an API key
 holds none.
 
+**An agent stays on its harness.** A harness names its `kind`, and the first to open a
+session of a caller's step agent is the one it runs on: its memory and conversations
+are in that harness's format, and no harness reads another's. Deployed on a harness of
+another kind, it opens no session. Each task fails, telling the person why, and the
+object logs an error as it starts. It runs again once deployed on its own harness. To
+run on another, deploy a new agent under a binding of its own, which starts empty.
+
 **A message to a busy session steers it.** A session is busy for a run: from the input
 that woke it until nothing it was given is left unread and no detached sub-agent it
 started is still out. An input that arrives meanwhile is read by the model at its next

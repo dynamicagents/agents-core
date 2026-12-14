@@ -1886,9 +1886,44 @@ export class FakeAgent extends StepAgent<TestEnv> {
     return { soul: TEST_SOUL };
   }
 
+  /** Deploy the fake harness under another kind, as a tenant's code could. */
+  async debugSetHarnessKind(kind: string): Promise<void> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_harness_kind (kind TEXT NOT NULL)`;
+    this.sql`DELETE FROM test_harness_kind`;
+    this.sql`INSERT INTO test_harness_kind VALUES (${kind})`;
+  }
+
+  /** The harness kind this identity is pinned to. */
+  async debugPinned(): Promise<string | null> {
+    return this.harnessPin.kind();
+  }
+
+  /** Forget the pin, as an identity from before there was one has none. */
+  async debugUnpin(): Promise<void> {
+    this.harnessPin.kind();
+    this.sql`DELETE FROM da_harness_pin`;
+  }
+
+  /** Every context the fake harness was asked to open, in order. */
+  async debugOpened(): Promise<string[]> {
+    this.sql`CREATE TABLE IF NOT EXISTS test_opened (context_id TEXT NOT NULL)`;
+    return this.sql<{ context_id: string }>`
+      SELECT context_id FROM test_opened ORDER BY rowid`.map(
+      (r) => r.context_id
+    );
+  }
+
   protected harness(): Harness {
+    this.sql`CREATE TABLE IF NOT EXISTS test_harness_kind (kind TEXT NOT NULL)`;
+    const kind =
+      this.sql<{ kind: string }>`SELECT kind FROM test_harness_kind`[0]?.kind ??
+      "fake";
     return {
+      kind,
       session: async (contextId) => {
+        this
+          .sql`CREATE TABLE IF NOT EXISTS test_opened (context_id TEXT NOT NULL)`;
+        this.sql`INSERT INTO test_opened VALUES (${contextId})`;
         const name = fakeSessionName(this.name, contextId);
         const stub = () => getAgentByName(this.env.FAKE_SESSION, name);
         return {

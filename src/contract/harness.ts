@@ -161,6 +161,12 @@ export interface HarnessSession {
 
 /** A harness: the session for each context. */
 export interface Harness {
+  /**
+   * Which loop this is, such as `think`. An identity runs on the first kind
+   * that opens a session of it and refuses every other, because its memory
+   * and sessions are in that loop's format.
+   */
+  readonly kind: string;
   session(contextId: string): Promise<HarnessSession>;
 }
 
