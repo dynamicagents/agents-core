@@ -252,15 +252,17 @@ export abstract class StepAgent<
         `${this.constructor.name}'s definitionDefaults: ${problem}`
       );
     }
-    // Said, not thrown: what this object owes its tasks still has to go out.
-    // Each job fails with the same sentence where it would open a session.
+    // Conversations from before a harness named its kind are `think`'s, the
+    // one harness core shipped then, so the identity stays on it.
+    if (this.harnessPin.kind() === null && this.ledger.hasContexts()) {
+      this.harnessPin.claim(THINK_HARNESS);
+    }
     const pinned = this.harnessPin.kind();
     const { kind } = this.harness();
-    if (pinned !== null && pinned !== kind) {
-      console.error(
-        `[agent] ${this.constructor.name}: ${harnessChanged(pinned, kind)}`
-      );
-    }
+    const refused =
+      pinned !== null && pinned !== kind ? harnessChanged(pinned, kind) : null;
+    // Said, not thrown: what this object owes its tasks still has to go out.
+    if (refused) console.error(`[agent] ${this.constructor.name}: ${refused}`);
     // The origin is held in memory, and a question's approval link needs it.
     for (const job of this.ledger.openJobs()) this.#origin.note(job.jku);
     // A cron schedule is idempotent: every start arms the same one.
@@ -278,7 +280,16 @@ export abstract class StepAgent<
     for (const stepJobId of this.ledger.owedCancels()) {
       await this.#queueCancel(stepJobId);
     }
-    for (const stepJobId of this.ledger.unstopped()) {
+    // No session this object may open holds its work in flight, so that work
+    // fails now, rather than wait on events nothing will send.
+    if (refused) {
+      await this.queue(
+        "refuseLiveJobs",
+        {},
+        { id: "harness-refused", retry: DELIVERY_RETRY }
+      );
+    }
+    for (const stepJobId of refused ? [] : this.ledger.unstopped()) {
       await this.queue(
         "stopJob",
         { stepJobId },
@@ -293,7 +304,7 @@ export abstract class StepAgent<
       );
     }
     // A push lost to an eviction is read here, or by the workflow's pull.
-    for (const contextId of this.ledger.liveContexts()) {
+    for (const contextId of refused ? [] : this.ledger.liveContexts()) {
       await this.queue(
         "pullEvents",
         { contextId },
@@ -772,12 +783,7 @@ export abstract class StepAgent<
     }
     const refused = this.#refusal(this.harness());
     if (refused) {
-      // The task's failure says only that it failed, so the person is told
-      // why first. A retry of the job is refused the same.
-      this.ledger.endOp(op.operationId, null);
-      this.ledger.fail(op.stepJobId, refused);
-      await this.#progress(op.stepJobId, refused, HARNESS_REFUSED_KEY);
-      await this.#release(op.stepJobId);
+      await this.#refuseJob(op.stepJobId, refused);
       return;
     }
     const session = await this.#session(op.contextId);
@@ -1250,6 +1256,33 @@ export abstract class StepAgent<
     const session = await harness.session(contextId);
     this.ledger.bindContext(contextId, session.name);
     return session;
+  }
+
+  /**
+   * Fail every job with work in flight, queued at a start on a refused
+   * harness. Nothing if the harness it was queued for is gone.
+   */
+  async refuseLiveJobs(): Promise<void> {
+    const refused = this.#refusal(this.harness());
+    if (!refused) return;
+    for (const stepJobId of this.ledger.liveJobs()) {
+      await this.#refuseJob(stepJobId, refused);
+    }
+  }
+
+  /**
+   * Fail a job on a refused harness. Its live operations end unsent, since no
+   * session this object may open holds them. The person is told why first:
+   * the task's failure says only that it failed. A retry is refused the same.
+   */
+  async #refuseJob(stepJobId: string, reason: string): Promise<void> {
+    for (const op of this.ledger.liveOps(stepJobId)) {
+      this.ledger.endOp(op.operationId, null);
+    }
+    if (this.ledger.fail(stepJobId, reason) !== null) {
+      await this.#progress(stepJobId, reason, HARNESS_REFUSED_KEY);
+    }
+    await this.#release(stepJobId);
   }
 
   /** Why `harness` may not open a session here, pinning it when none is. */

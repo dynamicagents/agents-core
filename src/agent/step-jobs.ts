@@ -783,6 +783,20 @@ export class StepJobs {
   // --- contexts --------------------------------------------------------------
 
   /** Record the session a context runs in. Idempotent. */
+  /** Every job with an operation not ended: work a session holds or is owed. */
+  liveJobs(): string[] {
+    this.#ensure();
+    return this.sql<{ step_job_id: string }>`
+      SELECT DISTINCT step_job_id FROM da_step_job_ops
+      WHERE state != 'ended'`.map((r) => r.step_job_id);
+  }
+
+  /** Whether any context has had a session. */
+  hasContexts(): boolean {
+    this.#ensure();
+    return this.sql`SELECT 1 FROM da_step_contexts LIMIT 1`.length > 0;
+  }
+
   bindContext(contextId: string, session: string): void {
     this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_step_contexts (context_id, session)
