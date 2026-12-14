@@ -67,7 +67,7 @@ export interface ToolServer {
  */
 export function toolServerInstructions(subscription: boolean): string {
   return [
-    `Your link to the person you work for. To ask them something, call ${ASK_USER_TOOL_NAME}: it ends your turn, and their answer arrives as a message of its own.`,
+    `Your link to the person you work for. To ask them something, call ${ASK_USER_TOOL_NAME} and end your turn: their answer arrives as a message of its own.`,
     "Make documents for them, such as a plan or a report, with artifact_create, and read or revise one with artifact_read and artifact_edit.",
     "Read and change your own definition (your soul, skills and MCP servers) with the definition_ tools.",
     ...(subscription
