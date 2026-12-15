@@ -41,11 +41,6 @@ export {
 
 export {
   MEMORY_FILE,
-  credentialLease,
-  type AuthKind,
-  type CredentialEntry,
-  type CredentialLead,
-  type CredentialLease,
   type Definition,
   type DefinitionDefaults,
   type DefinitionSkill,

@@ -4,7 +4,7 @@ import { getAgentByName } from "agents";
 import { createAgentHarness } from "../testing/harness.js";
 import { MEMORY_FILE } from "../contract/identity.js";
 import worker, {
-  SUBSCRIPTION_TENANT,
+  NO_MEMORY_TENANT,
   THINK_TENANT,
   type TestEnv
 } from "../../test/worker.js";
@@ -259,10 +259,10 @@ describe("an identity's memory", () => {
   });
 
   it("is absent from an identity that keeps none", async () => {
-    const harness = tenant(SUBSCRIPTION_TENANT);
+    const harness = tenant(NO_MEMORY_TENANT);
     using _ = harness.interceptGate();
     const agent = await getAgentByName(
-      testEnv.SUBSCRIPTION_AGENT,
+      testEnv.NO_MEMORY_AGENT,
       harness.callerScope
     );
     expect((await agent.harnessSnapshot()).memory).toBeNull();

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { createAgentHarness } from "../testing/harness.js";
 import worker, { THINK_TENANT, type TestEnv } from "../../test/worker.js";
+import { SessionSnapshot } from "./session-snapshot.js";
 
 /**
  * What a `think` session takes of its identity as each run starts, through the
@@ -28,6 +30,49 @@ function tenant() {
 }
 
 describe("a session's snapshot of its identity", () => {
+  it("drops the auth column a table made by an older session holds, once, and then writes", async () => {
+    const stub = testEnv.TEST_AGENT.get(
+      testEnv.TEST_AGENT.idFromName(`snapshot:${crypto.randomUUID()}`)
+    );
+    const columns = await runInDurableObject(stub, (instance, state) => {
+      const agent = instance as unknown as {
+        sql: ConstructorParameters<typeof SessionSnapshot>[0];
+      };
+      agent.sql`CREATE TABLE da_session_snapshot (
+        k INTEGER PRIMARY KEY CHECK (k = 1),
+        run_id TEXT NOT NULL,
+        identity_json TEXT NOT NULL,
+        version TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        memory_on INTEGER NOT NULL,
+        prepared INTEGER NOT NULL DEFAULT 0,
+        taken_at INTEGER NOT NULL
+      )`;
+      agent.sql`INSERT INTO da_session_snapshot
+        VALUES (1, 'old', '{}', 'v0', 'api', 0, 1, 0)`;
+      const open = () =>
+        new SessionSnapshot(
+          (s, ...v) => agent.sql(s, ...v),
+          (run) => state.storage.transactionSync(run)
+        );
+      const snapshot = open();
+      expect(snapshot.runId()).toBe("old");
+      snapshot.take(
+        "r1",
+        { binding: "TEST_AGENT", name: "n" },
+        { version: "v1", memory: [] }
+      );
+      // A second session's store over the same storage finds nothing to drop.
+      expect(open().version()).toBe("v1");
+      return agent.sql<{ name: string }>`
+        SELECT name FROM pragma_table_info('da_session_snapshot')`.map(
+        (c) => c.name
+      );
+    });
+    expect(columns).not.toContain("auth");
+    expect(columns).toContain("memory_on");
+  });
+
   it("is read once per run, however many turns the run takes", async () => {
     const { harness, agent } = tenant();
     using _ = harness.interceptGate();

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type {
-  CredentialEntry,
   Definition,
   DefinitionSkill,
   McpServerEntry,
@@ -34,8 +33,6 @@ export interface IdentityToolTarget {
   definitionRemoveSkill(name: string, by: string): Promise<Outcome>;
   definitionAddMcp(server: McpServerEntry, by: string): Promise<Outcome>;
   definitionRemoveMcp(name: string, by: string): Promise<Outcome>;
-  credentialList(): Promise<CredentialEntry[]>;
-  credentialRemove(entryId: string): Promise<Outcome>;
   artifactCreate(
     by: string,
     input: {
@@ -77,8 +74,6 @@ export interface IdentityTool<Input = unknown> {
   name: string;
   description: string;
   inputSchema: z.ZodType<Input>;
-  /** Offered only to an agent whose auth kind is `"subscription"`. */
-  subscriptionOnly?: boolean;
   /** `by` names the conversation the call came from. */
   run(target: IdentityToolTarget, by: string, input: Input): Promise<string>;
 }
@@ -354,40 +349,15 @@ export const IDENTITY_TOOLS: IdentityTool[] = [
           })
         )
       )
-  }),
-  identityTool({
-    name: "auth_list",
-    description:
-      "List the subscriptions you run on: each entry's id, label, when it was added and by whom, and whether it is active, spent until a time, or rejected.",
-    inputSchema: z.object({}),
-    subscriptionOnly: true,
-    run: async (target) => {
-      const entries = await target.credentialList();
-      return entries.length > 0
-        ? JSON.stringify(entries)
-        : "No subscription is signed in.";
-    }
-  }),
-  identityTool({
-    name: "auth_logout",
-    description:
-      "Remove one subscription you run on, by its id from auth_list. Anyone may ask; confirm which one with them first.",
-    inputSchema: z.object({ id: nonBlank.describe("The entry's id.") }),
-    subscriptionOnly: true,
-    run: async (target, _by, { id }) =>
-      done(await target.credentialRemove(id), "That subscription is removed.")
   })
 ];
 
 /**
- * The tools an agent of this auth kind is offered. With `files`, the
- * conversation has a workspace, and `artifact_create` may take a file from it.
+ * The tools an agent is offered. With `files`, the conversation has a
+ * workspace, and `artifact_create` may take a file from it.
  */
-export function identityToolsFor(
-  subscription: boolean,
-  files?: ToolFileReader
-): IdentityTool[] {
-  return IDENTITY_TOOLS.filter((t) => subscription || !t.subscriptionOnly).map(
-    (t) => (files && t.name === ARTIFACT_CREATE ? artifactCreate(files) : t)
+export function identityToolsFor(files?: ToolFileReader): IdentityTool[] {
+  return IDENTITY_TOOLS.map((t) =>
+    files && t.name === ARTIFACT_CREATE ? artifactCreate(files) : t
   );
 }

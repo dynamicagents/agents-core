@@ -34,9 +34,9 @@
       { "name": "FAKE_AGENT", "class_name": "FakeAgent" },
       { "name": "FAKE_SESSION", "class_name": "FakeSession" },
       { "name": "THINK_HOST", "class_name": "ThinkHost" },
-      // A tenant whose identity holds subscriptions, on the `think` harness.
-      { "name": "SUBSCRIPTION_HOST", "class_name": "SubscriptionHost" },
-      { "name": "SUBSCRIPTION_AGENT", "class_name": "SubscriptionAgent" },
+      // A tenant whose identity keeps no memory, on the `think` harness.
+      { "name": "NO_MEMORY_HOST", "class_name": "NoMemoryHost" },
+      { "name": "NO_MEMORY_AGENT", "class_name": "NoMemoryAgent" },
       // The `/alarm` specs' hosts, `PlainScheduled` and `DelegatingScheduled` —
       // see `test/worker.ts`.
       { "name": "PLAIN_SCHEDULED", "class_name": "PlainScheduled" },
@@ -102,6 +102,13 @@
     {
       "tag": "v7",
       "deleted_classes": ["Artifacts"]
+    },
+    {
+      "tag": "v8",
+      "renamed_classes": [
+        { "from": "SubscriptionHost", "to": "NoMemoryHost" },
+        { "from": "SubscriptionAgent", "to": "NoMemoryAgent" }
+      ]
     }
   ]
 }

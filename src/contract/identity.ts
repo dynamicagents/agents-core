@@ -12,14 +12,9 @@
  * - **Memory** is one set of files for every session of the identity, kept
  *   file by file: the newest write wins, and a write that names the version
  *   it was made from is applied only over that version.
- * - **The credential pool** holds the subscriptions people signed in with,
- *   for an agent whose auth kind is `"subscription"`.
  */
 
 import type { HarnessEventSink } from "./harness.js";
-
-/** How an agent's model traffic is paid for. Config, in code, per tenant. */
-export type AuthKind = "subscription" | "api";
 
 /** The memory file `think`'s writable block reads and writes. */
 export const MEMORY_FILE = "MEMORY.md";
@@ -114,43 +109,10 @@ export interface HarnessSnapshot {
   definition?: Definition;
   /** `null` when the agent keeps no memory. */
   memory: MemoryFile[] | null;
-  auth: AuthKind;
 }
 
 /** A write's verdict: refused with the reason, which a model can read. */
 export type Outcome = { ok: true } | { ok: false; reason: string };
-
-/**
- * A credential to use, or why there is none. `id` names the credential, not
- * its entry: a refusal reported for a credential since replaced changes
- * nothing. `retryAt` is when the earliest spent entry resets, and is absent
- * when every entry was rejected, which only a person can fix. `reason` is
- * set when there is no pool to lease from at all.
- */
-export type CredentialLead =
-  | { ok: true; index: number; id: string; token: string }
-  | { ok: false; retryAt?: number; reason?: string };
-
-/** What egress leases a credential through. */
-export interface CredentialLease {
-  lead(): Promise<CredentialLead>;
-  /** The credential `id` is spent until `resetAt`. */
-  spend(id: string, resetAt: number): Promise<CredentialLead>;
-  /** The credential `id` was refused for good. */
-  reject(id: string): Promise<CredentialLead>;
-}
-
-/** A pool entry as anyone may see it: never its credential. */
-export interface CredentialEntry {
-  id: string;
-  label: string;
-  addedAt: number;
-  addedBy: string;
-  status:
-    | { state: "active" }
-    | { state: "spent"; until: number }
-    | { state: "rejected" };
-}
 
 /**
  * What a session's `reportTo` answers beside its events. A refusal is a value
@@ -158,7 +120,7 @@ export interface CredentialEntry {
  */
 export interface HarnessIdentity extends HarnessEventSink {
   /**
-   * The Definition, memory and auth kind, for a run that is starting. `known`
+   * The Definition and memory, for a run that is starting. `known`
    * is the version the session already holds.
    */
   harnessSnapshot(known?: string): Promise<HarnessSnapshot>;
@@ -170,31 +132,4 @@ export interface HarnessIdentity extends HarnessEventSink {
     session: string,
     writes: MemoryWrite[]
   ): Promise<MemoryWriteResult[]>;
-  credentialLead(): Promise<CredentialLead>;
-  credentialSpend(id: string, resetAt: number): Promise<CredentialLead>;
-  credentialReject(id: string): Promise<CredentialLead>;
-  /** Clear every spent and rejected mark. */
-  credentialReopen(): Promise<CredentialLead>;
-  /** Add a signed-in credential. Never replaces: a secret held is its entry. */
-  credentialAdd(input: {
-    secret: string;
-    label: string;
-    addedBy: string;
-  }): Promise<
-    { ok: true; id: string; added: boolean } | { ok: false; reason: string }
-  >;
-}
-
-/** The identity's pool, in the shape egress leases through. */
-export function credentialLease(
-  identity: Pick<
-    HarnessIdentity,
-    "credentialLead" | "credentialSpend" | "credentialReject"
-  >
-): CredentialLease {
-  return {
-    lead: () => identity.credentialLead(),
-    spend: (id, resetAt) => identity.credentialSpend(id, resetAt),
-    reject: (id) => identity.credentialReject(id)
-  };
 }

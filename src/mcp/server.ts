@@ -10,16 +10,17 @@
  * session's egress passes through), never from the request: a CLI can name any
  * context it likes in a body, and none it does not run in by where it is.
  *
- * Core's tools only. A tenant's plugin tools reach a CLI the day a tenant
- * needs one there.
+ * Core's tools, and any a deployment adds ({@link ToolServerOptions.tools}):
+ * a tool of its own that a CLI's model calls, run here with the call's scope.
  */
 
 import { getAgentByName, type Agent } from "agents";
 import { createMcpHandler } from "agents/mcp/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { AskReceipt, HarnessAddress } from "../contract/harness.js";
-import type { AuthKind } from "../contract/identity.js";
+import type { z } from "zod";
 import {
+  IDENTITY_TOOLS,
   identityToolsFor,
   type IdentityToolTarget,
   type ToolFileReader
@@ -43,11 +44,54 @@ export interface ToolScope {
    * `artifact_create` then takes a file's `path` as well as `content`.
    */
   readFile?: ToolFileReader;
+  /**
+   * The object the conversation's session runs in, when the caller holds it,
+   * handed to a deployment's tools as {@link ToolCall.sessionObject}. Plugins'
+   * session egress passes the session sandbox's stub.
+   */
+  sessionObject?: unknown;
+}
+
+/**
+ * A tool a deployment serves beside core's. A throw is the call's error,
+ * worded for the model, as a refusal of core's own tools is.
+ */
+export interface ServedTool<Input = unknown> {
+  name: string;
+  description: string;
+  inputSchema: z.ZodType<Input>;
+  run(call: ToolCall, input: Input): Promise<string>;
+}
+
+/** One call of a {@link ServedTool}: who it is for, and what it may reach. */
+export interface ToolCall {
+  /**
+   * The identity's stub, as `getAgentByName` returned it: the deployment's
+   * step agent, whose own RPCs a tool calls once it names that class.
+   */
+  identity: unknown;
+  agent: HarnessAddress;
+  contextId: string;
+  /** The session the conversation runs in, which core's tools record as `by`. */
+  by: string;
+  env: unknown;
+  /** The scope's {@link ToolScope.sessionObject}. */
+  sessionObject?: unknown;
 }
 
 export interface ToolServerOptions {
   /** The pathname the server answers on. @default "/mcp" */
   route?: string;
+  /**
+   * The deployment's own tools, offered beside core's to every conversation.
+   * A name core's tools hold, or another of these, is refused here.
+   */
+  tools?: readonly ServedTool[];
+  /**
+   * What the server says of the deployment's tools, after what it says of
+   * core's ({@link toolServerInstructions}).
+   */
+  instructions?: string;
 }
 
 export interface ToolServer {
@@ -59,28 +103,23 @@ export interface ToolServer {
 }
 
 /**
- * What the server says of itself at `initialize`, for an agent on
- * subscriptions or not. A CLI that defers MCP tools until the model loads them
- * (Codex) shows this as the server's description, the one line its model reads
- * before it knows the tools are there; one that loads them up front (Claude
- * Code) adds it to the system prompt.
+ * What the server says of core's tools at `initialize`. A CLI that defers MCP
+ * tools until the model loads them (Codex) shows this as the server's
+ * description, the one line its model reads before it knows the tools are
+ * there; one that loads them up front (Claude Code) adds it to the system
+ * prompt.
  */
-export function toolServerInstructions(subscription: boolean): string {
+export function toolServerInstructions(): string {
   return [
     `Your link to the person you work for. To ask them something, call ${ASK_USER_TOOL_NAME} and end your turn: their answer arrives as a message of its own.`,
     "Make documents for them, such as a plan or a report, with artifact_create, and read or revise one with artifact_read and artifact_edit.",
-    "Read and change your own definition (your soul, skills and MCP servers) with the definition_ tools.",
-    ...(subscription
-      ? ["auth_list and auth_logout manage the subscriptions you run on."]
-      : [])
+    "Read and change your own definition (your soul, skills and MCP servers) with the definition_ tools."
   ].join(" ");
 }
 
 /** What the server calls on the identity (`StepAgent`). */
 type ToolIdentity = IdentityToolTarget & {
-  toolScope(
-    contextId: string
-  ): Promise<{ session: string; auth: AuthKind } | null>;
+  toolScope(contextId: string): Promise<{ session: string } | null>;
   toolAsk(
     contextId: string,
     askId: string,
@@ -89,6 +128,20 @@ type ToolIdentity = IdentityToolTarget & {
 };
 
 export function createToolServer(options: ToolServerOptions = {}): ToolServer {
+  const taken = new Set([
+    ASK_USER_TOOL_NAME,
+    ...IDENTITY_TOOLS.map((t) => t.name)
+  ]);
+  for (const tool of options.tools ?? []) {
+    if (taken.has(tool.name))
+      throw new Error(
+        `the tool server already serves a tool named ${tool.name}`
+      );
+    taken.add(tool.name);
+  }
+  const instructions = [toolServerInstructions(), options.instructions]
+    .filter(Boolean)
+    .join(" ");
   return {
     async fetch(request, env, scope) {
       const namespace = namespaceOf(env, scope);
@@ -102,7 +155,11 @@ export function createToolServer(options: ToolServerOptions = {}): ToolServer {
       // Per request: the scope is the server's, and a handler fixes its
       // context when it is built.
       const handler = createMcpHandler(
-        () => serverFor(identity, scope, known),
+        () =>
+          serverFor(identity, scope, known.session, env, {
+            tools: options.tools ?? [],
+            instructions
+          }),
         { route: options.route ?? "/mcp" }
       );
       return handler.fetch(request);
@@ -112,13 +169,15 @@ export function createToolServer(options: ToolServerOptions = {}): ToolServer {
 
 function serverFor(
   identity: ToolIdentity,
-  { contextId, readFile }: ToolScope,
-  known: { session: string; auth: AuthKind }
+  scope: ToolScope,
+  session: string,
+  env: unknown,
+  served: { tools: readonly ServedTool[]; instructions: string }
 ): McpServer {
-  const subscription = known.auth === "subscription";
+  const { contextId, readFile } = scope;
   const server = new McpServer(
     { name: "dynamicagents-core", version: "1.0.0" },
-    { instructions: toolServerInstructions(subscription) }
+    { instructions: served.instructions }
   );
   server.registerTool(
     ASK_USER_TOOL_NAME,
@@ -134,11 +193,28 @@ function serverFor(
         return ASKED;
       })
   );
-  for (const tool of identityToolsFor(subscription, readFile)) {
+  for (const tool of identityToolsFor(readFile)) {
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },
-      (input: unknown) => answer(() => tool.run(identity, known.session, input))
+      (input: unknown) => answer(() => tool.run(identity, session, input))
+    );
+  }
+  const call: ToolCall = {
+    identity,
+    agent: scope.agent,
+    contextId,
+    by: session,
+    env,
+    ...(scope.sessionObject === undefined
+      ? {}
+      : { sessionObject: scope.sessionObject })
+  };
+  for (const tool of served.tools) {
+    server.registerTool(
+      tool.name,
+      { description: tool.description, inputSchema: tool.inputSchema },
+      (input: unknown) => answer(() => tool.run(call, input))
     );
   }
   return server;

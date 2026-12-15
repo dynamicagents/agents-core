@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
+import { z } from "zod";
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import {
@@ -16,11 +17,13 @@ import { mcpClient } from "./client.js";
 import {
   createToolServer,
   toolServerInstructions,
-  type ToolScope
+  type ServedTool,
+  type ToolScope,
+  type ToolServer
 } from "./server.js";
+import type { Definition } from "../contract/identity.js";
 import worker, {
   FAKE_TENANT,
-  SUBSCRIPTION_TENANT,
   TEST_SOUL,
   THINK_TENANT,
   fakeSessionName,
@@ -39,13 +42,12 @@ const server = createToolServer();
 
 const BINDING: Record<string, string> = {
   [THINK_TENANT]: "TEST_AGENT",
-  [SUBSCRIPTION_TENANT]: "SUBSCRIPTION_AGENT",
   [FAKE_TENANT]: "FAKE_AGENT"
 };
 
-function into(scope: ToolScope): typeof fetch {
+function into(scope: ToolScope, through: ToolServer = server): typeof fetch {
   return (input, init) =>
-    server.fetch(new Request(input, init), testEnv, scope);
+    through.fetch(new Request(input, init), testEnv, scope);
 }
 
 /** A conversation on `tenant`, with one finished message so it is known. */
@@ -68,14 +70,40 @@ async function conversation(tenant: string, first = "echo:hi") {
   return { harness, contextId, scope, first };
 }
 
-async function connected(scope: ToolScope): Promise<Client> {
+async function connected(
+  scope: ToolScope,
+  through: ToolServer = server
+): Promise<Client> {
   const client = new Client({ name: "spec", version: "1.0.0" });
   await client.connect(
     new StreamableHTTPClientTransport(new URL(ENDPOINT), {
-      fetch: into(scope)
+      fetch: into(scope, through)
     })
   );
   return client;
+}
+
+/** A deployment's tool: reports its call, and reads the soul through `identity`. */
+const echoCall: ServedTool<{ say: string }> = {
+  name: "echo_call",
+  description: "Report the call.",
+  inputSchema: z.object({ say: z.string() }),
+  run: async (call, { say }) => {
+    const identity = call.identity as { definitionRead(): Promise<Definition> };
+    return JSON.stringify({
+      say,
+      agent: call.agent,
+      contextId: call.contextId,
+      by: call.by,
+      sessionObject: call.sessionObject ?? null,
+      soul: (await identity.definitionRead()).soul,
+      env: call.env === testEnv
+    });
+  }
+};
+
+function textOf(result: unknown): string {
+  return (result as { content: { text: string }[] }).content[0]!.text;
 }
 
 const initialize = () =>
@@ -138,33 +166,22 @@ describe("the tool server", () => {
     ).toEqual([403, "no such conversation runs on that agent"]);
   });
 
-  it("offers the subscription tools only to an agent on subscriptions, and names what it offers", async () => {
-    const names: Record<string, string[]> = {};
-    const instructions: Record<string, string | undefined> = {};
-    for (const tenant of [THINK_TENANT, SUBSCRIPTION_TENANT]) {
-      const { harness, contextId, scope, first } = await conversation(tenant);
-      using _ = harness.interceptGate();
-      const task = await harness.send(first, { contextId });
-      await harness.waitForTerminal(task.id);
-      const client = await connected(scope);
-      names[tenant] = (await client.listTools()).tools.map((t) => t.name);
-      instructions[tenant] = client.getInstructions();
-      await client.close();
-    }
+  it("names what it offers", async () => {
+    const { harness, contextId, scope, first } =
+      await conversation(THINK_TENANT);
+    using _ = harness.interceptGate();
+    const task = await harness.send(first, { contextId });
+    await harness.waitForTerminal(task.id);
+    const client = await connected(scope);
+    const names = (await client.listTools()).tools.map((t) => t.name);
     // What a CLI that defers the tools shows its model: the server's own
-    // description, naming what it offers this agent.
-    expect(instructions[THINK_TENANT]).toBe(toolServerInstructions(false));
-    expect(instructions[SUBSCRIPTION_TENANT]).toBe(
-      toolServerInstructions(true)
-    );
-    for (const tenant of [THINK_TENANT, SUBSCRIPTION_TENANT]) {
-      for (const name of names[tenant]!.filter(
-        (n) => !n.startsWith("definition_")
-      ))
-        expect(instructions[tenant]).toContain(name);
-    }
-    expect(instructions[THINK_TENANT]).not.toContain("auth_list");
-    expect(names[THINK_TENANT]).toEqual(
+    // description, naming what it offers.
+    const instructions = client.getInstructions();
+    await client.close();
+    expect(instructions).toBe(toolServerInstructions());
+    for (const name of names.filter((n) => !n.startsWith("definition_")))
+      expect(instructions).toContain(name);
+    expect(names).toEqual(
       expect.arrayContaining([
         "ask_user",
         "definition_read",
@@ -173,15 +190,66 @@ describe("the tool server", () => {
         "artifact_read"
       ])
     );
-    expect(names[THINK_TENANT]).not.toContain("auth_list");
-    expect(names[SUBSCRIPTION_TENANT]).toEqual(
-      expect.arrayContaining([
-        "ask_user",
-        "definition_read",
-        "auth_list",
-        "auth_logout"
-      ])
+    expect(names.filter((n) => n.startsWith("auth_"))).toEqual([]);
+  });
+
+  it("serves a deployment's own tools beside core's, with the call's scope", async () => {
+    const { harness, contextId, scope, first } =
+      await conversation(THINK_TENANT);
+    using _ = harness.interceptGate();
+    const task = await harness.send(first, { contextId });
+    await harness.waitForTerminal(task.id);
+    const served = createToolServer({
+      tools: [echoCall as ServedTool],
+      instructions: "echo_call reports the call."
+    });
+    const sessionObject = { name: "the session's object" };
+    const client = await connected({ ...scope, sessionObject }, served);
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    const instructions = client.getInstructions();
+    const result = await client.callTool({
+      name: "echo_call",
+      arguments: { say: "hi" }
+    });
+    const refused = await client.callTool({
+      name: "echo_call",
+      arguments: { say: 1 }
+    });
+    await client.close();
+
+    expect(names).toEqual(expect.arrayContaining(["ask_user", "echo_call"]));
+    expect(instructions).toBe(
+      `${toolServerInstructions()} echo_call reports the call.`
     );
+    const call = JSON.parse(textOf(result)) as Record<string, unknown>;
+    expect(call).toEqual({
+      say: "hi",
+      agent: scope.agent,
+      contextId,
+      by: expect.stringMatching(/\S/),
+      sessionObject,
+      soul: TEST_SOUL,
+      env: true
+    });
+    expect(refused.isError).toBe(true);
+  });
+
+  it("refuses a deployment's tool whose name is already served", () => {
+    expect(() =>
+      createToolServer({
+        tools: [{ ...echoCall, name: "ask_user" } as ServedTool]
+      })
+    ).toThrow(/already serves a tool named ask_user/);
+    expect(() =>
+      createToolServer({
+        tools: [{ ...echoCall, name: "definition_read" } as ServedTool]
+      })
+    ).toThrow(/definition_read/);
+    expect(() =>
+      createToolServer({
+        tools: [echoCall as ServedTool, echoCall as ServedTool]
+      })
+    ).toThrow(/echo_call/);
   });
 
   it("reads the Definition through core's own client", async () => {

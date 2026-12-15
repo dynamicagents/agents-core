@@ -414,9 +414,7 @@ export abstract class ThinkSessionAgent<
       tools[Cls.spec.name] = this.subAgentTool(Cls);
     }
     // Last, so a plugin cannot shadow the tools the lifecycle reads.
-    for (const identityTool of identityToolsFor(
-      this.identitySnapshot.auth() === "subscription"
-    )) {
+    for (const identityTool of identityToolsFor()) {
       tools[identityTool.name] = tool({
         description: identityTool.description,
         inputSchema: identityTool.inputSchema,

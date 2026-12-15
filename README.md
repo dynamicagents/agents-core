@@ -203,12 +203,12 @@ authorization of its own; nothing here reads one.
 A task is a pipeline of steps, and these roles run it, each the only owner of its
 state:
 
-| role                | core's class                   | owns                                                                                                                                                                                       |
-| ------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **task host**       | `TaskHost` (`/task`)           | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                                                                              |
-| **task workflow**   | `TaskWorkflow` (`/workflow`)   | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                                                                             |
-| **step agent**      | `StepAgent` (`/agent`)         | one caller's agent: its step jobs, handed to the session of each job's A2A context and reported from its runs, and what every session of it shares (the Definition, memory, subscriptions) |
-| **harness session** | `ThinkSessionAgent` (`/agent`) | one A2A context's conversation: a Think agent, a facet of the step agent, that runs the input it is given and reports each run                                                             |
+| role                | core's class                   | owns                                                                                                                                                                        |
+| ------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **task host**       | `TaskHost` (`/task`)           | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                                                               |
+| **task workflow**   | `TaskWorkflow` (`/workflow`)   | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                                                              |
+| **step agent**      | `StepAgent` (`/agent`)         | one caller's agent: its step jobs, handed to the session of each job's A2A context and reported from its runs, and what every session of it shares (the Definition, memory) |
+| **harness session** | `ThinkSessionAgent` (`/agent`) | one A2A context's conversation: a Think agent, a facet of the step agent, that runs the input it is given and reports each run                                              |
 
 `SendMessage` reaches the host, which records the task and starts its workflow. Every
 word the gate hears comes from the host; a step agent speaks no A2A. A tenant with one
@@ -241,10 +241,8 @@ export class MyAgentTasks extends TaskHost<Env> {
 }
 
 export class MyAgent extends StepAgent<Env> {
-  // Whether this agent's conversations share a memory, and whether its model
-  // runs on an API key or on subscriptions people sign in with.
+  // Whether this agent's conversations share a memory.
   protected readonly memory = true;
-  protected readonly auth = "api";
 
   // What this agent is until someone edits it: read as each run starts.
   protected definitionDefaults() {
@@ -289,13 +287,10 @@ Skills checks, an MCP server that is not `https`. A session reads the Definition
 run starts, so an edit reaches each conversation from its next run. The step agent is
 the caller's, so is its Definition: one caller's edits never reach another's.
 
-**Memory and subscriptions.** With `memory` on, a caller's conversations share one
-memory, which the model reads in its context and writes with `set_context`. A write
-made from a copy another conversation has since changed is refused and shown what memory
-now reads, so neither erases the other. With `auth: "subscription"` the agent holds a pool of credentials people
-signed in with, which a CLI harness's egress leases from (`credentialLease`), and the
-model may list and remove them (`auth_list`, `auth_logout`). An agent on an API key
-holds none.
+**Memory.** With `memory` on, a caller's conversations share one memory, which the
+model reads in its context and writes with `set_context`. A write made from a copy
+another conversation has since changed is refused and shown what memory now reads, so
+neither erases the other.
 
 **An agent stays on its harness.** A harness names its `kind`, and the first to open a
 session of a caller's step agent is the one it runs on: its memory and conversations
@@ -570,24 +565,24 @@ see.
 Each area is its own subpath, so importing the contract does not drag in Think, and the
 test harness cannot reach a production bundle.
 
-| Subpath                                   | What's in it                                                                                                                                                  |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), the `Harness` contract, env slices, `withAbort`, `truncateOutput`, `sha256Hex`         |
-| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                                                  |
-| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, `OneStepWorkflow`, the job and report types                                                                              |
-| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ThinkSessionAgent`, core's tools (`ask_user`, `search_history`)                                                                                 |
-| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a session dispatches                                                                                                                    |
-| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                                                          |
-| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                        |
-| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                              |
-| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                                     |
-| `@dynamicagents/agents-core/artifacts`    | `handleArtifactRoute`, the viewer and the markdown it serves, the link format, the card types a note carries                                                  |
-| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                                    |
-| `@dynamicagents/agents-core/mcp/server`   | `createToolServer()`: core's tools served over MCP to a harness whose model runs in a CLI, and `toolServerInstructions`, what it says of them at `initialize` |
-| `@dynamicagents/agents-core/harness`      | `SessionRuns` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session on a plain Durable Object                          |
-| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                                 |
-| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                                    |
-| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                                    |
+| Subpath                                   | What's in it                                                                                                                                                                                                                        |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), the `Harness` contract, env slices, `withAbort`, `truncateOutput`, `sha256Hex`                                                                               |
+| `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                                                                                                                        |
+| `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, `OneStepWorkflow`, the job and report types                                                                                                                                                    |
+| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ThinkSessionAgent`, core's tools (`ask_user`, `search_history`)                                                                                                                                                       |
+| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a session dispatches                                                                                                                                                                                          |
+| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                                                                                                                                |
+| `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                                                                                              |
+| `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                                                                                                    |
+| `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                                                                                                           |
+| `@dynamicagents/agents-core/artifacts`    | `handleArtifactRoute`, the viewer and the markdown it serves, the link format, the card types a note carries                                                                                                                        |
+| `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                                                                                                          |
+| `@dynamicagents/agents-core/mcp/server`   | `createToolServer()`: core's tools served over MCP to a harness whose model runs in a CLI, with a deployment's own beside them (`tools`, each a `ServedTool`), and `toolServerInstructions`, what it says of core's at `initialize` |
+| `@dynamicagents/agents-core/harness`      | `SessionRuns` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session on a plain Durable Object                                                                                                |
+| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                                                                                                       |
+| `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                                                                                                          |
+| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                                                                                                          |
 
 `/testing*` and `/eslint` are structurally incapable of entering a runtime graph, and
 `npm run verify:exports` asserts exactly that before every publish.
