@@ -251,8 +251,7 @@ describe("the Definition", () => {
     expect(first.definition?.soul).toBe(TEST_SOUL);
     expect(await agent.harnessSnapshot(first.version)).toEqual({
       version: first.version,
-      memory: [],
-      auth: "api"
+      memory: []
     });
 
     await agent.definitionSetSoul("edited", "spec");

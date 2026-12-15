@@ -35,7 +35,6 @@ import {
   type HarnessAsk
 } from "../src/contract/harness.js";
 import type {
-  AuthKind,
   DefinitionDefaults,
   HarnessSnapshot
 } from "../src/contract/identity.js";
@@ -98,8 +97,8 @@ export interface TestEnv extends CoreEnv {
   FAKE_AGENT: DurableObjectNamespace<FakeAgent>;
   FAKE_SESSION: DurableObjectNamespace<FakeSession>;
   THINK_HOST: DurableObjectNamespace<ThinkHost>;
-  SUBSCRIPTION_HOST: DurableObjectNamespace<SubscriptionHost>;
-  SUBSCRIPTION_AGENT: DurableObjectNamespace<SubscriptionAgent>;
+  NO_MEMORY_HOST: DurableObjectNamespace<NoMemoryHost>;
+  NO_MEMORY_AGENT: DurableObjectNamespace<NoMemoryAgent>;
   ONE_STEP_TASK: Workflow<TaskParams>;
 }
 
@@ -972,7 +971,6 @@ export class TestAgent extends StepAgent<TestEnv> {
   /** The session class this agent's contexts run in. */
   protected readonly sessionClass: typeof TestSession = TestSession;
   protected readonly memory: boolean = true;
-  protected readonly auth: AuthKind = "api";
 
   /** {@link TEST_SOUL}, or what a spec deployed. */
   protected definitionDefaults(): DefinitionDefaults {
@@ -1307,10 +1305,9 @@ export class NoProgressAgent extends TestAgent {
   protected override readonly sessionClass = NoProgressSession;
 }
 
-/** An identity on subscriptions, keeping no memory. */
-export class SubscriptionAgent extends TestAgent {
+/** An identity keeping no memory. */
+export class NoMemoryAgent extends TestAgent {
   protected override readonly memory = false;
-  protected override readonly auth = "subscription";
 }
 
 /** One task on the host, as JSON. */
@@ -1880,7 +1877,6 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 /** A step agent on the fake harness: a context's session is a top-level one. */
 export class FakeAgent extends StepAgent<TestEnv> {
   protected readonly memory = true;
-  protected readonly auth = "api";
 
   protected definitionDefaults(): DefinitionDefaults {
     return { soul: TEST_SOUL };
@@ -1963,12 +1959,12 @@ export class ThinkHost extends TaskHost<TestEnv> {
   protected readonly reconcile = RECONCILE;
 }
 
-/** A tenant on the default workflow whose identity holds subscriptions. */
-export class SubscriptionHost extends TaskHost<TestEnv> {
+/** A tenant on the default workflow whose identity keeps no memory. */
+export class NoMemoryHost extends TaskHost<TestEnv> {
   protected readonly copy = COPY;
   protected readonly workflowBinding = "ONE_STEP_TASK";
-  protected readonly hostBinding = "SUBSCRIPTION_HOST";
-  protected readonly stepAgentBinding = "SUBSCRIPTION_AGENT";
+  protected readonly hostBinding = "NO_MEMORY_HOST";
+  protected readonly stepAgentBinding = "NO_MEMORY_AGENT";
   protected readonly reconcile = RECONCILE;
 }
 
@@ -2002,8 +1998,8 @@ export const testHost = defineAgent({
 export const FAKE_TENANT = "fake";
 /** The tenant on {@link ThinkHost}. */
 export const THINK_TENANT = "think";
-/** The tenant on {@link SubscriptionHost}. */
-export const SUBSCRIPTION_TENANT = "subscription";
+/** The tenant on {@link NoMemoryHost}. */
+export const NO_MEMORY_TENANT = "no-memory";
 
 const a2a = createA2AWorker<TestEnv>({
   manifest,
@@ -2020,9 +2016,9 @@ const a2a = createA2AWorker<TestEnv>({
       agent: (env: TestEnv) => env.THINK_HOST
     }),
     defineAgent({
-      tenant: SUBSCRIPTION_TENANT,
+      tenant: NO_MEMORY_TENANT,
       manifest,
-      agent: (env: TestEnv) => env.SUBSCRIPTION_HOST
+      agent: (env: TestEnv) => env.NO_MEMORY_HOST
     })
   ]
 });

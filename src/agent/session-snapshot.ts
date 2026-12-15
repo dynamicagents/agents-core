@@ -1,7 +1,6 @@
 import type { HarnessAddress } from "../contract/harness.js";
 import {
   MEMORY_FILE,
-  type AuthKind,
   type DefinitionSkill,
   type HarnessSnapshot,
   type McpServerEntry
@@ -29,7 +28,6 @@ interface StoredSnapshot {
   run_id: string;
   identity_json: string;
   version: string;
-  auth: string;
   memory_on: number;
   prepared: number;
 }
@@ -54,11 +52,17 @@ export class SessionSnapshot {
       run_id TEXT NOT NULL,
       identity_json TEXT NOT NULL,
       version TEXT NOT NULL,
-      auth TEXT NOT NULL,
       memory_on INTEGER NOT NULL,
       prepared INTEGER NOT NULL DEFAULT 0,
       taken_at INTEGER NOT NULL
     )`;
+    // A table made while a snapshot carried the agent's auth kind holds that
+    // column `NOT NULL`, which every write below would fail.
+    if (
+      this.sql<{ n: number }>`SELECT COUNT(*) AS n
+        FROM pragma_table_info('da_session_snapshot') WHERE name = 'auth'`[0]?.n
+    )
+      this.sql`ALTER TABLE da_session_snapshot DROP COLUMN auth`;
     this.sql`CREATE TABLE IF NOT EXISTS da_session_soul (
       k INTEGER PRIMARY KEY CHECK (k = 1),
       soul TEXT NOT NULL
@@ -89,7 +93,7 @@ export class SessionSnapshot {
   #row(): StoredSnapshot | undefined {
     this.#ensure();
     return this.sql<StoredSnapshot>`
-      SELECT run_id, identity_json, version, auth, memory_on, prepared
+      SELECT run_id, identity_json, version, memory_on, prepared
       FROM da_session_snapshot WHERE k = 1`[0];
   }
 
@@ -130,10 +134,6 @@ export class SessionSnapshot {
         soul: string;
       }>`SELECT soul FROM da_session_soul WHERE k = 1`[0]?.soul ?? ""
     );
-  }
-
-  auth(): AuthKind {
-    return this.#row()?.auth === "subscription" ? "subscription" : "api";
   }
 
   memoryOn(): boolean {
@@ -235,12 +235,12 @@ export class SessionSnapshot {
     this.transaction(() => {
       const definition = snapshot.definition;
       this.sql`INSERT INTO da_session_snapshot (k, run_id, identity_json,
-          version, auth, memory_on, prepared, taken_at)
+          version, memory_on, prepared, taken_at)
         VALUES (1, ${runId}, ${JSON.stringify(identity)}, ${snapshot.version},
-          ${snapshot.auth}, ${snapshot.memory ? 1 : 0}, 0, ${Date.now()})
+          ${snapshot.memory ? 1 : 0}, 0, ${Date.now()})
         ON CONFLICT (k) DO UPDATE SET run_id = excluded.run_id,
           identity_json = excluded.identity_json, version = excluded.version,
-          auth = excluded.auth, memory_on = excluded.memory_on,
+          memory_on = excluded.memory_on,
           prepared = 0, taken_at = excluded.taken_at`;
       if (definition) {
         this.sql`INSERT INTO da_session_soul (k, soul)

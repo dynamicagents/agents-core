@@ -28,9 +28,6 @@ import {
   type OperationResult
 } from "../contract/harness.js";
 import type {
-  AuthKind,
-  CredentialEntry,
-  CredentialLead,
   Definition,
   DefinitionDefaults,
   DefinitionSkill,
@@ -56,7 +53,6 @@ import {
   type ArtifactRead,
   type Refusal
 } from "./artifacts.js";
-import { CredentialPool } from "./credentials.js";
 import { HarnessPin, harnessChanged } from "./harness-pin.js";
 import {
   DefinitionStore,
@@ -125,12 +121,12 @@ interface HostStub {
  *
  * It also holds what every session of the identity shares, which each reads
  * before a run ({@link file://../contract/identity.ts HarnessIdentity}): the
- * Definition, stored as edits over {@link StepAgent.definitionDefaults}; the
- * memory; and the credential pool.
+ * Definition, stored as edits over {@link StepAgent.definitionDefaults}; and
+ * the memory.
  *
  * A subclass names its harness ({@link StepAgent.harness}), its Config
- * ({@link StepAgent.memory}, {@link StepAgent.auth}) and its Definition's
- * defaults; the model and its numbers are the session's.
+ * ({@link StepAgent.memory}) and its Definition's defaults; the model and its
+ * numbers are the session's.
  *
  * Every method a caller reaches over RPC is a native `async` method, and an
  * override keeps it one.
@@ -165,12 +161,6 @@ export abstract class StepAgent<
     (fn) => this.ctx.storage.transactionSync(fn)
   );
 
-  /** The subscriptions this identity runs on. */
-  readonly credentialPool = new CredentialPool(
-    (strings, ...values) => this.sql(strings, ...values),
-    (fn) => this.ctx.storage.transactionSync(fn)
-  );
-
   /** The artifacts this identity wrote, in Cloudflare Artifacts. */
   readonly artifactStore = new IdentityArtifacts(
     (strings, ...values) => this.sql(strings, ...values),
@@ -199,9 +189,6 @@ export abstract class StepAgent<
    * each conversation starts with nothing of the others.
    */
   protected abstract readonly memory: boolean;
-
-  /** How this agent's model traffic is paid for. Config. */
-  protected abstract readonly auth: AuthKind;
 
   /**
    * The Definition in code: the soul, skills and MCP servers people's edits
@@ -331,8 +318,7 @@ export abstract class StepAgent<
     return {
       version,
       ...(version === known ? {} : { definition }),
-      memory: this.memory ? this.memoryStore.files() : null,
-      auth: this.auth
+      memory: this.memory ? this.memoryStore.files() : null
     };
   }
 
@@ -405,83 +391,15 @@ export abstract class StepAgent<
     );
   }
 
-  /**
-   * Why this agent has no pool, or `null` when it is on subscriptions: the
-   * pool exists only for one.
-   */
-  #noPool(): { ok: false; reason: string } | null {
-    return this.auth === "subscription"
-      ? null
-      : {
-          ok: false,
-          reason: `${this.constructor.name} runs on an API key, and holds no subscriptions`
-        };
-  }
-
-  async credentialLead(): Promise<CredentialLead> {
-    return this.#noPool() ?? this.credentialPool.lead(Date.now());
-  }
-
-  async credentialSpend(id: string, resetAt: number): Promise<CredentialLead> {
-    return this.#noPool() ?? this.credentialPool.spend(id, resetAt, Date.now());
-  }
-
-  async credentialReject(id: string): Promise<CredentialLead> {
-    return this.#noPool() ?? this.credentialPool.reject(id, Date.now());
-  }
-
-  async credentialReopen(): Promise<CredentialLead> {
-    return this.#noPool() ?? this.credentialPool.reopen(Date.now());
-  }
-
-  async credentialAdd(input: {
-    secret: string;
-    label: string;
-    addedBy: string;
-  }): Promise<
-    { ok: true; id: string; added: boolean } | { ok: false; reason: string }
-  > {
-    const refused = this.#noPool();
-    if (refused) return refused;
-    const added = this.credentialPool.add({
-      ...input,
-      fingerprint: await fingerprint(input.secret),
-      now: Date.now()
-    });
-    return { ok: true, ...added };
-  }
-
-  async credentialReplace(entryId: string, secret: string): Promise<Outcome> {
-    const refused = this.#noPool();
-    if (refused) return refused;
-    return this.credentialPool.replace(
-      entryId,
-      secret,
-      await fingerprint(secret),
-      Date.now()
-    );
-  }
-
-  async credentialRemove(entryId: string): Promise<Outcome> {
-    return this.#noPool() ?? this.credentialPool.remove(entryId);
-  }
-
-  /** Every entry, without its credential: none on an API key. */
-  async credentialList(): Promise<CredentialEntry[]> {
-    return this.#noPool() ? [] : this.credentialPool.list(Date.now());
-  }
-
   // --- the tool server ------------------------------------------------------------
 
   /**
-   * The session a context runs in here, and the auth kind its tools follow:
-   * `null` when no conversation runs under that context on this agent.
+   * The session a context runs in here: `null` when no conversation runs under
+   * that context on this agent.
    */
-  async toolScope(
-    contextId: string
-  ): Promise<{ session: string; auth: AuthKind } | null> {
+  async toolScope(contextId: string): Promise<{ session: string } | null> {
     const session = this.ledger.sessionOf(contextId);
-    return session ? { session, auth: this.auth } : null;
+    return session ? { session } : null;
   }
 
   /**
@@ -1376,11 +1294,6 @@ export abstract class StepAgent<
       });
     }
   }
-}
-
-/** A credential's id: the same rule egress keys a credential's state by. */
-async function fingerprint(secret: string): Promise<string> {
-  return (await sha256Hex(secret)).slice(0, 16);
 }
 
 /** {@link StepAgent.thinkHarness}'s kind, as pinned. */
