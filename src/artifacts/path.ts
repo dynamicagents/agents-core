@@ -81,3 +81,16 @@ export function artifactViewerUrl(
 ): string {
   return `${origin}${artifactPath(kind, token)}`;
 }
+
+/**
+ * A link as a thread is given it: markdown, labelled, since its token is long
+ * and a gate renders the label in its place. The label stays on one line and
+ * cannot close the brackets around it.
+ */
+export function labelledLink(label: string, url: string): string {
+  const text = label
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\[\]]/g, "\\$&");
+  return `[${text}](${url})`;
+}

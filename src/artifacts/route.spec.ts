@@ -263,9 +263,7 @@ describe("a transcript's stream", () => {
     const token = await link({
       kind: "transcript",
       agent: { binding: "PAGED_IDENTITY", name: "identity" },
-      session: "session",
-      runId: "run-1",
-      from: 0
+      runId: "run-1"
     });
 
     const response = await handleArtifactRoute(
@@ -299,9 +297,7 @@ describe("a transcript's stream", () => {
     const token = await link({
       kind: "transcript",
       agent: { binding: "PAGED_IDENTITY", name: "identity" },
-      session: "session",
-      runId: "run-1",
-      from: 0
+      runId: "run-1"
     });
     const response = await handleArtifactRoute(
       new Request(`${ORIGIN}/a/transcript/${token}`, {

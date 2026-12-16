@@ -11,8 +11,9 @@ import {
 import { SelfOrigin } from "../a2a/self-origin.js";
 import { assertArtifactsBound } from "../artifacts/binding.js";
 import { signLink } from "../artifacts/link.js";
-import { artifactViewerUrl } from "../artifacts/path.js";
+import { artifactViewerUrl, labelledLink } from "../artifacts/path.js";
 import {
+  TRANSCRIPT_LINK_LABEL,
   TRANSCRIPT_PAGE,
   transcriptLinkKey,
   type TranscriptNote,
@@ -498,19 +499,16 @@ export abstract class StepAgent<
   }
 
   /**
-   * A page of a run's transcript: its notes after `after`, and whether the run
-   * has ended, read from the session `session` names. `gone` for a session this
-   * identity does not hold, or one whose events from `after` were swept.
+   * A page of a run's transcript: its notes after `after`, or from the run's
+   * start when that is later, and whether the run has ended. `gone` for a run
+   * this identity does not know, or one whose events from there were swept.
    */
-  async transcript(
-    session: string,
-    runId: string,
-    after: number
-  ): Promise<TranscriptPage> {
-    const context = this.ledger.contextOf(session);
-    if (!context) return { gone: true };
+  async transcript(runId: string, after: number): Promise<TranscriptPage> {
+    const run = this.ledger.runOf(runId);
+    if (!run) return { gone: true };
+    after = Math.max(after, run.startSeq - 1);
     const events = await (
-      await this.#session(context.contextId)
+      await this.#session(run.contextId)
     ).events({ after, limit: TRANSCRIPT_PAGE });
     if (events.length > 0 && events[0]!.seq > after + 1) return { gone: true };
     const notes: TranscriptNote[] = [];
@@ -954,7 +952,7 @@ export abstract class StepAgent<
         const start = this.ledger.claimLink(contextId, event.runId, event.seq);
         if (start) {
           effects.push(() =>
-            this.#linkTranscript(op.stepJobId, contextId, event.runId, start)
+            this.#linkTranscript(op.stepJobId, event.runId, start.startedAt)
           );
         }
         break;
@@ -1250,30 +1248,25 @@ export abstract class StepAgent<
    */
   async #linkTranscript(
     stepJobId: string,
-    contextId: string,
     runId: string,
-    start: { startSeq: number; startedAt: number }
+    startedAt: number
   ): Promise<void> {
     const job = this.ledger.job(stepJobId);
-    const session = this.ledger.sessionOf(contextId);
-    if (!job || !session) return;
+    if (!job) return;
     this.#origin.note(job.jku);
     const origin = this.#origin.peek();
     if (origin === undefined) return;
     const token = await signLink(
       this.env.A2A_SIGNING_KEY,
-      {
-        kind: "transcript",
-        agent: job.agent,
-        session,
-        runId,
-        from: start.startSeq - 1
-      },
-      start.startedAt + TASK_RETENTION_MS
+      { kind: "transcript", agent: job.agent, runId },
+      startedAt + TASK_RETENTION_MS
     );
     await this.#progress(
       stepJobId,
-      artifactViewerUrl(origin, "transcript", token),
+      labelledLink(
+        TRANSCRIPT_LINK_LABEL,
+        artifactViewerUrl(origin, "transcript", token)
+      ),
       transcriptLinkKey(runId)
     );
   }

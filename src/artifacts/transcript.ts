@@ -36,6 +36,9 @@ export type TranscriptPage =
 /** How many of a session's events one read of a transcript takes. */
 export const TRANSCRIPT_PAGE = 100;
 
+/** What a run's link reads as in the thread it is posted to. */
+export const TRANSCRIPT_LINK_LABEL = "Transcript";
+
 /** The event key a run's link goes to the thread under, once. */
 export function transcriptLinkKey(runId: string): string {
   return `transcript:${runId}`;

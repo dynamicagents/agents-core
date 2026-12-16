@@ -66,11 +66,7 @@ const TRANSCRIPT_READS = 200;
 
 /** The identity a transcript link names, as the route calls it. */
 interface TranscriptSource {
-  transcript(
-    session: string,
-    runId: string,
-    after: number
-  ): Promise<TranscriptPage>;
+  transcript(runId: string, after: number): Promise<TranscriptPage>;
 }
 
 type TranscriptClaims = Extract<LinkClaims, { kind: "transcript" }>;
@@ -286,13 +282,9 @@ async function readTranscript(
   const notes: TranscriptNote[] = [];
   let ended: OperationResult | null = null;
   let more = true;
-  let cursor = claims.from;
+  let cursor = 0;
   for (let read = 0; read < TRANSCRIPT_READS && more; read++) {
-    const page = await identity.transcript(
-      claims.session,
-      claims.runId,
-      cursor
-    );
+    const page = await identity.transcript(claims.runId, cursor);
     if (page.gone) {
       if (read === 0) return null;
       break;
@@ -324,11 +316,8 @@ async function transcriptStream(
   identity: TranscriptSource,
   claims: TranscriptClaims
 ): Promise<Response> {
-  let cursor = Math.max(
-    claims.from,
-    resumeFrom(request.headers.get("last-event-id"))
-  );
-  const first = await identity.transcript(claims.session, claims.runId, cursor);
+  let cursor = resumeFrom(request.headers.get("last-event-id"));
+  const first = await identity.transcript(claims.runId, cursor);
   if (first.gone) return notFoundResponse();
 
   const { readable, writable } = new TransformStream<Uint8Array>();
@@ -384,7 +373,7 @@ async function transcriptStream(
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
         await write(": ping\n\n");
       }
-      page = await identity.transcript(claims.session, claims.runId, cursor);
+      page = await identity.transcript(claims.runId, cursor);
     }
   };
   // A reader that left fails the next write, which ends the loop.

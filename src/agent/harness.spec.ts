@@ -243,8 +243,12 @@ describe("a run's transcript link", () => {
       )
       .map((c) => c.text!);
 
+  /** The URL a posted link opens, which reads as its kind in the thread. */
+  const urlOf = (text: string) =>
+    /^\[Transcript\]\((https?:\/\/[^\s)]+)\)$/.exec(text)?.[1];
+
   it("is posted once, at the run's first note, and opens that run whatever harness ran it", async () => {
-    const { harness, scope } = tenant();
+    const { harness, scope, session } = tenant();
     using _ = harness.interceptGate();
     const contextId = crypto.randomUUID();
 
@@ -256,25 +260,24 @@ describe("a run's transcript link", () => {
     const links = linksTo(harness, noted.id);
     expect(links).toHaveLength(1);
 
+    const url = urlOf(links[0]!);
+    expect(url).toBeDefined();
     const claims = await verifyLink(
       testEnv.A2A_SIGNING_KEY,
-      links[0]!.split("/a/transcript/")[1]!
+      url!.split("/a/transcript/")[1]!
     );
+    // Nothing the identity finds itself: the link is posted whole.
     expect(claims).toEqual({
       kind: "transcript",
       agent: { binding: "FAKE_AGENT", name: scope },
-      session: fakeSessionName(scope, contextId),
-      runId: expect.any(String),
-      // The first run's start and end come before it.
-      from: 2
+      runId: expect.any(String)
     });
+    // The first run's start and end, swept: a read from before the run
+    // starts at the run, whose events the session still keeps.
+    await (await session(contextId)).debugSweepBefore(3);
     const identity = await getAgentByName(testEnv.FAKE_AGENT, scope);
     if (claims?.kind !== "transcript") throw new Error("not a transcript");
-    const page = await identity.transcript(
-      claims.session,
-      claims.runId,
-      claims.from
-    );
+    const page = await identity.transcript(claims.runId, 0);
     expect(page).toMatchObject({
       gone: false,
       notes: [{ key: "one" }, { key: "two" }],

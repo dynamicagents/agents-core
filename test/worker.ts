@@ -1773,6 +1773,12 @@ export class FakeSession extends Agent<TestEnv> {
     this.sql`INSERT OR IGNORE INTO fake_drops VALUES (${seq})`;
   }
 
+  /** Delete the events before `seq`, as a sweep of ended runs would. */
+  async debugSweepBefore(seq: number): Promise<void> {
+    this.#ensure();
+    this.sql`DELETE FROM fake_events WHERE seq < ${seq}`;
+  }
+
   /** Every event, and which went out. */
   async debugEvents(): Promise<string> {
     this.#ensure();

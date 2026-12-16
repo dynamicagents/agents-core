@@ -486,7 +486,9 @@ edit what another one made. Where the tool server's scope reads the conversation
 workspace (`readFile`), `artifact_create` takes a file's `path` instead of its
 `content`: UTF-8 text, up to 1 MiB. An edit names the version it was made from and is refused,
 naming the live one, when another edit landed first; each `old_text` must occur exactly
-once. A document is markdown or HTML. An HTML document's scripts run in a frame
+once. `artifact_create` returns the link as markdown reading as the document's title, for
+the model to post as it is, so a thread shows the title rather than the token. A document
+is markdown or HTML. An HTML document's scripts run in a frame
 sandboxed to scripts alone, an opaque origin with no forms, no popups and no navigating
 the page away, and its raw response carries the same sandbox as a CSP.
 
@@ -497,7 +499,7 @@ deletes the repository, and its links, signed to expire with it, stop opening.
 **A run's transcript is its session's own events.** A sub-agent's notes are the account
 of what a run did, and a thread is the wrong place for dozens of them, so each is
 recorded on the session, and at a run's first note the step agent posts one link to them
-in their place, whatever harness ran it. The link streams the notes live and ends with
+in their place, whatever harness ran it, as markdown reading `Transcript`. The link streams the notes live and ends with
 the state the run ended in. Each session run has its own, so concurrent runs never share
 a page.
 
@@ -523,7 +525,8 @@ ended. Slack's link expander is served the page whatever it accepts, recognised 
 documented user agent.
 
 **A link is a token signed with `A2A_SIGNING_KEY`.** It names what it opens and when it
-stops, and anyone holding it can read that. It carries a `typ` of its own and none of
+stops, and anyone holding it can read that. A transcript's names only the identity and
+the run, which the identity finds in its own ledger. It carries a `typ` of its own and none of
 the `jku`, `aud` or `iss` a caller's token carries, so it never passes as one. Rotating
 the key ends every link signed with the old one, the link `artifact_create` returned
 included; an approval asked after it carries a link signed with the new key.

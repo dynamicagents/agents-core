@@ -223,7 +223,13 @@ async function cancel(harness: AgentHarness, taskId: string) {
 
 /** The links a task's thread was given to its runs' transcripts. */
 function transcriptLinks(harness: AgentHarness, taskId: string): string[] {
-  return working(harness, taskId).filter((text) => text.includes("/a/"));
+  return working(harness, taskId)
+    .filter((text) => text.includes("/a/"))
+    .map((text) => {
+      const url = /^\[Transcript\]\((https?:\/\/[^\s)]+)\)$/.exec(text)?.[1];
+      if (!url) throw new Error(`a link posted unlabelled: ${text}`);
+      return url;
+    });
 }
 
 /**
@@ -1489,8 +1495,8 @@ describe("a run's transcript", () => {
     expect(text).toContain("completed");
   });
 
-  /** A link names its session, which the identity may no longer hold. */
-  it("opens nothing for a session its identity does not hold", async () => {
+  /** A link names its run, which the identity may no longer hold. */
+  it("opens nothing for a run its identity does not know", async () => {
     const { harness } = harnessFor("pages-gone");
     using _ = harness.interceptGate();
 
@@ -1498,17 +1504,13 @@ describe("a run's transcript", () => {
     await harness.waitForTerminal(accepted.id);
     const [link] = transcriptLinks(harness, accepted.id);
     const origin = link!.slice(0, link!.lastIndexOf("/a/"));
-    const {
-      exp,
-      iat: _iat,
-      ...claims
-    } = decodeJwt(link!.split("/a/transcript/")[1]!);
+    const { exp, ...claims } = decodeJwt(link!.split("/a/transcript/")[1]!);
     const elsewhere = artifactViewerUrl(
       origin,
       "transcript",
       await signLink(
         testEnv.A2A_SIGNING_KEY,
-        { ...claims, session: "a-session-never-held" } as LinkClaims,
+        { ...claims, runId: "run:never-held" } as LinkClaims,
         exp! * 1000
       )
     );

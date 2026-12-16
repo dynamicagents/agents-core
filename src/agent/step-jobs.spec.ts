@@ -406,6 +406,17 @@ describe("a run's transcript link", () => {
     });
   });
 
+  it("finds a run from its id alone, which its link names", async () => {
+    await withLedger((ledger) => {
+      ledger.runStarted("c1", "run:a", 4);
+      ledger.runStarted("c2", "run:b", 9);
+      expect(ledger.runOf("run:b")).toEqual({ contextId: "c2", startSeq: 9 });
+      expect(ledger.runOf("run:never")).toBeNull();
+      ledger.sweep(Date.now() + 1);
+      expect(ledger.runOf("run:a")).toBeNull();
+    });
+  });
+
   it("starts at its first note for a run whose start was never read", async () => {
     await withLedger((ledger) => {
       expect(ledger.claimLink("c1", "run:2", 5)).toMatchObject({

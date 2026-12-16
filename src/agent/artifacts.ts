@@ -1,6 +1,6 @@
 import type { ArtifactsBinding } from "../artifacts/binding.js";
 import { signLink, verifyLink } from "../artifacts/link.js";
-import { artifactViewerUrl } from "../artifacts/path.js";
+import { artifactViewerUrl, labelledLink } from "../artifacts/path.js";
 import {
   ARTIFACT_FILES,
   commitEdit,
@@ -43,7 +43,10 @@ export interface ArtifactCreated {
   ok: true;
   artifact: string;
   version: string;
-  /** The link to it, when this deployment's origin is known. */
+  /**
+   * The link to it as markdown labelled with its title, ready to post, when
+   * this deployment's origin is known.
+   */
   link?: string;
   expiresAt: number;
 }
@@ -180,7 +183,14 @@ export class IdentityArtifacts {
       ok: true,
       artifact: repo,
       version,
-      ...(origin ? { link: artifactViewerUrl(origin, "document", link) } : {}),
+      ...(origin
+        ? {
+            link: labelledLink(
+              input.title,
+              artifactViewerUrl(origin, "document", link)
+            )
+          }
+        : {}),
       expiresAt
     };
   }
