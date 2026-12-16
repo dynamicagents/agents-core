@@ -89,7 +89,10 @@ export type AskReceipt = { asked: true } | { asked: false; reason: string };
 
 /** Everything a session reports, numbered from 1 without gaps. */
 export type HarnessEvent = { seq: number } &
-  /** The session went busy with these operations. */
+  /**
+   * The session went busy with these operations. `runId` is never reused by
+   * any session of the identity: a transcript link names the run alone.
+   */
   (
     | { type: "run-start"; runId: string; operations: string[] }
     /** An operation joined the running run. */

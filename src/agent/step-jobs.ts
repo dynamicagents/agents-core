@@ -884,15 +884,16 @@ export class StepJobs {
   }
 
   /**
-   * Where a run started, and the context it ran in, or `null` once swept. A
-   * run id is random ({@link file://../harness/session-runs.ts SessionRuns}),
-   * so it names one context's run.
+   * Where a run started, and the context it ran in, or `null` once swept. Also
+   * `null` for an id two contexts share, against the harness contract: a link
+   * to it opens nothing rather than another context's run.
    */
   runOf(runId: string): { contextId: string; startSeq: number } | null {
     this.#ensure();
-    const row = this.sql<{ context_id: string; start_seq: number }>`
+    const rows = this.sql<{ context_id: string; start_seq: number }>`
       SELECT context_id, start_seq FROM da_step_runs
-      WHERE run_id = ${runId}`[0];
+      WHERE run_id = ${runId} LIMIT 2`;
+    const row = rows.length === 1 ? rows[0]! : null;
     return row ? { contextId: row.context_id, startSeq: row.start_seq } : null;
   }
 

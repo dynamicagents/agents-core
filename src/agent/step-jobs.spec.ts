@@ -417,6 +417,16 @@ describe("a run's transcript link", () => {
     });
   });
 
+  /** A harness that reuses run ids breaks the contract; its links fail closed. */
+  it("finds no run whose id two contexts share", async () => {
+    await withLedger((ledger) => {
+      ledger.runStarted("c1", "run:1", 4);
+      expect(ledger.runOf("run:1")).toEqual({ contextId: "c1", startSeq: 4 });
+      ledger.runStarted("c2", "run:1", 9);
+      expect(ledger.runOf("run:1")).toBeNull();
+    });
+  });
+
   it("starts at its first note for a run whose start was never read", async () => {
     await withLedger((ledger) => {
       expect(ledger.claimLink("c1", "run:2", 5)).toMatchObject({
