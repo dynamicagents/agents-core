@@ -190,6 +190,9 @@ export class StepJobs {
       linked INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (context_id, run_id)
     )`;
+    // A transcript link names its run alone.
+    this.sql`CREATE INDEX IF NOT EXISTS da_step_runs_run
+      ON da_step_runs (run_id)`;
     this.#ensured = true;
   }
 
@@ -878,6 +881,20 @@ export class StepJobs {
     this.sql`INSERT OR IGNORE INTO da_step_runs
       (context_id, run_id, start_seq, started_at)
       VALUES (${contextId}, ${runId}, ${seq}, ${Date.now()})`;
+  }
+
+  /**
+   * Where a run started, and the context it ran in, or `null` once swept. Also
+   * `null` for an id two contexts share, against the harness contract: a link
+   * to it opens nothing rather than another context's run.
+   */
+  runOf(runId: string): { contextId: string; startSeq: number } | null {
+    this.#ensure();
+    const rows = this.sql<{ context_id: string; start_seq: number }>`
+      SELECT context_id, start_seq FROM da_step_runs
+      WHERE run_id = ${runId} LIMIT 2`;
+    const row = rows.length === 1 ? rows[0]! : null;
+    return row ? { contextId: row.context_id, startSeq: row.start_seq } : null;
   }
 
   /**

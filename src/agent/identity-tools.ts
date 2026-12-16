@@ -118,7 +118,7 @@ const artifactExpiry = z
     `How many days to keep it, ${ARTIFACT_DEFAULT_DAYS} unless the person needs it longer.`
   );
 
-const ARTIFACT_CREATE_DESCRIPTION = `Make a document for the person, such as a plan or a report: you get its id, its first version and a link to give them. Markdown unless you say html; an HTML document's scripts run sandboxed, with no access to the page or the person's session. It is kept ${ARTIFACT_DEFAULT_DAYS} days unless you say otherwise, up to ${ARTIFACT_MAX_DAYS}, counted from now: edits do not extend it.`;
+const ARTIFACT_CREATE_DESCRIPTION = `Make a document for the person, such as a plan or a report: you get its id, its first version and a link to give them, which reads as its title: post the link as it is. Markdown unless you say html; an HTML document's scripts run sandboxed, with no access to the page or the person's session. It is kept ${ARTIFACT_DEFAULT_DAYS} days unless you say otherwise, up to ${ARTIFACT_MAX_DAYS}, counted from now: edits do not extend it.`;
 
 /**
  * `artifact_create`, whose document is `content`; with `files`, it is
@@ -155,7 +155,9 @@ function artifactCreate(files?: ToolFileReader): IdentityTool {
       name: ARTIFACT_CREATE,
       description: ARTIFACT_CREATE_DESCRIPTION,
       inputSchema: z.object({
-        title: nonBlank.describe("What it is, in a few words."),
+        title: nonBlank.describe(
+          "What it is, in a few words. Its link reads as this."
+        ),
         content: nonBlank.describe("The whole document."),
         format: artifactFormat,
         expires_in_days: artifactExpiry
@@ -167,7 +169,9 @@ function artifactCreate(files?: ToolFileReader): IdentityTool {
     name: ARTIFACT_CREATE,
     description: `${ARTIFACT_CREATE_DESCRIPTION} Give the document as content, or as the path of a file in your workspace that holds it.`,
     inputSchema: z.object({
-      title: nonBlank.describe("What it is, in a few words."),
+      title: nonBlank.describe(
+        "What it is, in a few words. Its link reads as this."
+      ),
       content: nonBlank
         .optional()
         .describe("The whole document. Give this or path."),

@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { artifactPath, artifactViewerUrl, parseArtifactPath } from "./path.js";
+import {
+  artifactPath,
+  artifactViewerUrl,
+  labelledLink,
+  parseArtifactPath
+} from "./path.js";
 
 /**
  * The grammar the route and the links share. What is worth pinning is the
@@ -75,6 +80,21 @@ describe("artifactViewerUrl", () => {
     });
     expect(artifactPath("transcript", TOKEN, "events")).toBe(
       `/a/transcript/${TOKEN}/events`
+    );
+  });
+});
+
+describe("labelledLink", () => {
+  const url = `https://agent.example/a/document/${TOKEN}`;
+
+  it("reads as its label", () => {
+    expect(labelledLink("Release plan", url)).toBe(`[Release plan](${url})`);
+  });
+
+  /** A title is the model's: it may hold anything a label cannot. */
+  it("keeps a label on one line, inside its brackets", () => {
+    expect(labelledLink("  Plan [v2]\n for \\ review ", url)).toBe(
+      `[Plan \\[v2\\] for \\\\ review](${url})`
     );
   });
 });

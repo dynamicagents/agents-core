@@ -20,8 +20,10 @@ import { ARTIFACT_FILES, type ArtifactFormat } from "./repo.js";
  * and {@link verifyLink} refuses a token without that `typ` or with a `jku`.
  *
  * **Its payload is readable by whoever holds the link.** It names a repository,
- * or an identity, a session's hashed name and a run: less than the page the
- * link opens, which is why it is signed and not encrypted.
+ * or an identity and a run: less than the page the link opens, which is why it
+ * is signed and not encrypted. Every claim lengthens a link people are handed,
+ * so a transcript's names nothing its identity can find itself: the run's
+ * session and start are in the identity's ledger, kept as long as the link.
  *
  * Rotating the key ends every link signed with the old one.
  */
@@ -36,11 +38,7 @@ export type LinkClaims =
       kind: "transcript";
       /** The identity whose session ran it. */
       agent: HarnessAddress;
-      /** The session's name, which its identity maps to its context. */
-      session: string;
       runId: string;
-      /** The last event before the run's first. */
-      from: number;
     };
 
 type Key = Awaited<ReturnType<typeof importJWK>>;
@@ -69,7 +67,6 @@ export async function signLink(
   const { sign } = await keysFor(signingKey);
   return new SignJWT({ ...claims })
     .setProtectedHeader({ alg: A2A_JWS_ALG, typ: LINK_TYP })
-    .setIssuedAt()
     .setExpirationTime(Math.floor(expiresAt / 1000))
     .sign(sign);
 }
@@ -111,16 +108,12 @@ function claimsOf(payload: Record<string, unknown>): LinkClaims | null {
     payload.kind === "transcript" &&
     typeof agent?.binding === "string" &&
     typeof agent.name === "string" &&
-    typeof payload.session === "string" &&
-    typeof payload.runId === "string" &&
-    typeof payload.from === "number"
+    typeof payload.runId === "string"
   ) {
     return {
       kind: "transcript",
       agent: { binding: agent.binding, name: agent.name },
-      session: payload.session,
-      runId: payload.runId,
-      from: payload.from
+      runId: payload.runId
     };
   }
   return null;
