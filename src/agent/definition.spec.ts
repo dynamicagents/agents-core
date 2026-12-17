@@ -295,6 +295,34 @@ describe("a Definition's skills", () => {
   });
 });
 
+describe("a conversation that starts with skills in its Definition", () => {
+  it("is shown them in its first system prompt, with no reminder", async () => {
+    const harness = createAgentHarness({
+      worker,
+      env: testEnv,
+      tenant: THINK_TENANT,
+      identity: {
+        key: `definition:${crypto.randomUUID()}`,
+        name: "Spec Caller",
+        kind: "custom"
+      }
+    });
+    using _ = harness.interceptGate();
+    const agent = await identity(harness.callerScope);
+    await agent.definitionAddSkill(skill("greeting"), "spec");
+
+    const first = await harness.send("prompt?", {
+      contextId: crypto.randomUUID()
+    });
+    const [system, message] = (
+      await harness.waitForTerminal(first.id)
+    ).text.split("\n---\n");
+    expect(system).toContain("- greeting: Use it for greeting.");
+    expect(system).not.toContain("No skills are available.");
+    expect(message).toBe("prompt?");
+  });
+});
+
 describe("an edit one conversation makes", () => {
   it("reaches another conversation's next piece of work", async () => {
     const harness = createAgentHarness({

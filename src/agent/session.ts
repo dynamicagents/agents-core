@@ -387,6 +387,21 @@ export abstract class ThinkSessionAgent<
   }
 
   /**
+   * Until the session has answered, its prompt is rendered afresh before Think
+   * freezes it. Think freezes the blocks it read at start-up, and a session
+   * starts before its first run's snapshot, so the Definition's skills would
+   * reach the model only as Think's reminder, on every call, beside a prompt
+   * saying there are none. Think lists the skills again ahead of this, and no
+   * prompt is cached before a first answer, so the refresh costs no cache hit.
+   */
+  protected override async _buildBaseSystemPrompt(): Promise<string> {
+    if (!this.messages.some((message) => message.role === "assistant")) {
+      await this.context.refreshSystemPrompt();
+    }
+    return super._buildBaseSystemPrompt();
+  }
+
+  /**
    * The plugins' blocks, the memory the identity's sessions share when it
    * keeps one, and the verified caller. A subclass puts its own blocks first:
    * `[mine, ...super.configureContext()]`.
