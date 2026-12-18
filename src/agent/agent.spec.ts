@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { TaskState } from "@a2a-js/sdk";
-import type { UIMessage } from "ai";
 import {
   HITL_REQUEST_TYPE,
   type HitlAnswer,
@@ -23,12 +22,12 @@ import { signLink, type LinkClaims } from "../artifacts/link.js";
 import { artifactViewerUrl } from "../artifacts/path.js";
 import type { ArtifactsEnv } from "../env.js";
 import { askedVersion } from "./artifacts.js";
-import { ASKED, UNAPPROVABLE_ARTIFACT } from "./tools.js";
+import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import { RUN_ABORTED } from "../contract/harness.js";
 import type { StepJob, TaskParams } from "../workflow/types.js";
 import worker, {
   COPY,
-  EARLIER_NOTE_AT,
+  SCRIPTED_HARNESS,
   type JobDebug,
   type TestAgent,
   type TestEnv
@@ -39,7 +38,8 @@ import worker, {
  * goes in as a gate-signed `SendMessage` to the host, runs as a one-step
  * pipeline's job on a test agent, and comes out as push callbacks. The agent is
  * read only for what a callback cannot carry: the job's ledger, its reports,
- * and whether a sub-agent actually stopped.
+ * and whether its work actually stopped. The agent runs on the scripted harness
+ * in `test/worker.ts`, so what it does with a run holds for any harness.
  *
  * **One caller per spec.** An object runs its turns one at a time, so two specs
  * sharing one would serialize and see each other's callbacks.
@@ -47,16 +47,14 @@ import worker, {
 
 const testEnv = env as unknown as TestEnv;
 
-type AgentBinding = "TEST_AGENT" | "CAPPED_AGENT" | "NOPROGRESS_AGENT";
-
-function harnessFor(label: string, binding: AgentBinding = "TEST_AGENT") {
+function harnessFor(label: string) {
   const key = `${label}:${crypto.randomUUID()}`;
   const harness = createAgentHarness({
     worker,
     env: testEnv,
     identity: { key, name: "Spec Caller", kind: "custom" }
   });
-  const ns = testEnv[binding] as DurableObjectNamespace<TestAgent>;
+  const ns = testEnv.TEST_AGENT;
   /** A stub an abort broke stays broken, so the reads take a fresh one. */
   // Named by the caller's **scope**, which is the identity key bound to the
   // gate origin that signed for it: the edge routes a turn there, so a
@@ -72,12 +70,17 @@ function harnessFor(label: string, binding: AgentBinding = "TEST_AGENT") {
     JSON.parse(await stub().debugJob(stepJobId)) as JobDebug;
   const settled = async (taskId: string): Promise<number[]> =>
     JSON.parse(await stub().debugSettled(taskId)) as number[];
-  /** The keys the agent has parked in `test_hold`, and the release for one. */
+  /** The keys the agent has parked in `hold:`, and the release for one. */
   const holding = (): Promise<string[]> => stub().debugHolding();
   const release = (key: string): Promise<void> => stub().releaseHold(key);
-  /** The stored transcript of the session a one-step task's job ran in. */
-  const messages = async (taskId: string): Promise<UIMessage[]> =>
-    JSON.parse(await stub().debugMessages(`${taskId}:main`)) as UIMessage[];
+  /** What the session a one-step task's job ran in took in and said. */
+  const messages = async (
+    taskId: string
+  ): Promise<{ role: string; text: string }[]> =>
+    JSON.parse(await stub().debugMessages(`${taskId}:main`)) as {
+      role: string;
+      text: string;
+    }[];
   return {
     harness,
     /**
@@ -273,16 +276,6 @@ async function transcriptOf(
   return read;
 }
 
-/** The texts of the one transcript a task's thread was given. */
-async function transcriptEntries(
-  harness: AgentHarness,
-  taskId: string
-): Promise<string[]> {
-  const [link] = transcriptLinks(harness, taskId);
-  if (!link) return [];
-  return (await transcriptOf(link)).entries.map((entry) => entry.text);
-}
-
 /**
  * An instance that has already ended, for a job seeded straight into the
  * ledger: its reports are refused and dropped, as a stopped task's are.
@@ -317,6 +310,8 @@ function seedJob(instance: TestAgent, workflowId: string): StepJob {
     host: { binding: "TEST_HOST", name: instance.name },
     agent: { binding: "TEST_AGENT", name: instance.name }
   };
+  // As opening its session would have.
+  instance.harnessPin.claim(SCRIPTED_HARNESS);
   instance.ledger.accept(job, job.input);
   instance.ledger.endOp(`stepjob:${job.stepJobId}`, null);
   instance.ledger.markWorking(job.stepJobId);
@@ -402,119 +397,6 @@ describe("a one-step task", () => {
   });
 
   /** Stored reasoning is counted toward compaction and read by nobody. */
-  it("stores what the model said, and none of its reasoning", async () => {
-    const { harness, messages } = harnessFor("reasoning");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("reason:considered");
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toBe("considered");
-
-    const replies = (await messages(accepted.id))
-      .filter((m) => m.role === "assistant")
-      .flatMap((m) => m.parts);
-    expect(replies).toContainEqual(
-      expect.objectContaining({ type: "text", text: "considered" })
-    );
-    expect(replies.map((p) => p.type)).not.toContain("reasoning");
-  });
-});
-
-/**
- * The pre-tool-call flush — see `onChunk` in `src/agent/agent.ts` — read where a
- * caller reads it, as working callbacks. It hangs off `ai`'s streamed text part,
- * whose `text` the hook buffers, so a release that renames or regroups that part
- * takes every progress line with it while the turn still settles correctly and
- * the suite stays green. Nothing but a spec that streams a real turn sees it.
- *
- * Both specs park the step's tool in `test_hold` and read the progress line
- * before releasing it, so "the tool has not returned" is a fact the spec holds
- * open rather than a duration it hopes to outlive: a flush moved to `onStepEnd`
- * has nothing to push until the release, which the read never reaches.
- */
-describe("what the model says before a tool call", () => {
-  it("reaches the caller while the tool is still running", async () => {
-    const { harness, holding, release } = harnessFor("flush");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("narrate:held");
-    await until("the step's tool to park", holding, (keys) =>
-      keys.includes("held")
-    );
-    // Streamed in several deltas, and joined and trimmed into one line.
-    await until(
-      "the first sentence",
-      () => working(harness, accepted.id),
-      (texts) => texts.includes("First, waiting.")
-    );
-    // The point of the flush, and what the hold is for: the call that sentence
-    // preceded is still in flight, so the step's end is waiting on this spec.
-    expect(await holding()).toContain("held");
-
-    await release("held");
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toBe("narrated");
-    // A step resets the buffer, so the next step's sentence goes on its own and
-    // the first is not repeated. The turn's reply is not a progress line.
-    expect(working(harness, accepted.id)).toEqual([
-      "First, waiting.",
-      "Then marking."
-    ]);
-  });
-
-  it("is pushed to the agent while its turn still runs", async () => {
-    const { scope, stub, holding, release, jobDebug } =
-      harnessFor("flush-push");
-    const job = directJob(scope, "narrate:pushed", await endedInstance());
-    await stub().startStepJob(job);
-    await until("the step's tool to park", holding, (keys) =>
-      keys.includes("pushed")
-    );
-    // Past the run's start: the sentence, said inside the turn.
-    await until(
-      "the sentence to arrive",
-      () =>
-        runInDurableObject(stub(), (instance: TestAgent) =>
-          instance.ledger.cursor(job.contextId)
-        ),
-      (seq) => seq >= 2
-    );
-    expect(await holding()).toContain("pushed");
-
-    await release("pushed");
-    await until(
-      "the run to end",
-      () => jobDebug(job.stepJobId),
-      (d) => d.ops.every((o) => o.state === "ended")
-    );
-  });
-
-  it("is flushed once a step, on the first tool call", async () => {
-    const { harness, debug, holding, release } = harnessFor("flush-latch");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("twocalls:held");
-    // The step's last call parks, so what follows reads an open step.
-    await until("the step's last call to park", holding, (keys) =>
-      keys.includes("held")
-    );
-    await until(
-      "the first sentence",
-      () => working(harness, accepted.id),
-      (texts) => texts.includes("Before the first.")
-    );
-    expect(await holding()).toContain("held");
-
-    await release("held");
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toBe("both ran");
-    // Said between the two calls, and dropped: a step pushes one line, or a
-    // model that narrates every call of a parallel step floods the caller. Read
-    // once the task has settled, so nothing is still on its way.
-    expect(working(harness, accepted.id)).toEqual(["Before the first."]);
-    // One call marked and the other parked, so the step really made both.
-    expect((await debug(accepted.id)).marks).toBe(1);
-  });
 });
 
 describe("cancellation", () => {
@@ -555,8 +437,9 @@ describe("a message to a busy context", () => {
     using _ = harness.interceptGate();
     const contextId = crypto.randomUUID();
 
-    // Its first step parks in a tool; its second would mark.
-    const first = await harness.send("narrate:s", { contextId });
+    // Its first turn parks until released, and the input that joins it waits
+    // for the run's next one.
+    const first = await harness.send("hold:s", { contextId });
     await until("the hold", holding, (keys) => keys.includes("s"));
     const second = await harness.send("echo:second", { contextId });
     await until(
@@ -570,11 +453,8 @@ describe("a message to a busy context", () => {
     expect((await harness.waitForTerminal(second.id)).text).toBe("second");
     const transcript = await messages(first.id);
     expect(
-      transcript
-        .filter((m) => m.role === "user")
-        .map((m) => m.parts.map((p) => (p.type === "text" ? p.text : "")))
-    ).toEqual([["narrate:s"], ["echo:second"]]);
-    expect(JSON.stringify(transcript)).not.toContain("test_mark");
+      transcript.filter((m) => m.role === "user").map((m) => m.text)
+    ).toEqual(["hold:s", "echo:second"]);
     expect((await debug(first.id)).ops[0]?.runId).toBe(
       (await debug(second.id)).ops[0]?.runId
     );
@@ -984,41 +864,6 @@ describe("asking the caller to approve an artifact", () => {
     expect(await approvedOf(stub, artifact)).toBe(edited.version);
   });
 
-  /**
-   * The model asks the way its history shows asking. An answered question
-   * left there as prose (no tool, no artifact) is an example of asking in
-   * prose, and a model shown enough of them stops calling the tool.
-   */
-  it("leaves the question in the history as the call it was, artifact and all", async () => {
-    const { harness, stub, messages } = harnessFor("approve-history");
-    using _ = harness.interceptGate();
-    const { artifact, version, ask } = await plan(stub);
-
-    const accepted = await harness.send(`approve-artifact:${ask}`);
-    const [parked] = await asked(harness, accepted.id);
-    await harness.answer(accepted.id, questionOf(parked).requestId, {
-      q1: { optionIds: ["approve"] }
-    });
-    await harness.waitForTerminal(accepted.id);
-
-    const parts = (await messages(accepted.id)).flatMap(
-      (m) => m.parts as unknown[]
-    );
-    expect(parts).toContainEqual(
-      expect.objectContaining({
-        type: "tool-ask_user",
-        state: "output-available",
-        input: {
-          questions: [{ question: "Approve this?", artifact, version }]
-        },
-        output: ASKED
-      })
-    );
-    expect(parts).not.toContainEqual(
-      expect.objectContaining({ type: "text", text: "Approve this?" })
-    );
-  });
-
   it("marks nothing for a rejection or a comment", async () => {
     const { harness, stub } = harnessFor("approve-no");
     using _ = harness.interceptGate();
@@ -1154,111 +999,7 @@ describe("asking the caller to approve an artifact", () => {
   });
 });
 
-describe("an awaited sub-agent", () => {
-  it("answers with the child's result, and files its note once", async () => {
-    const { harness, debug } = harnessFor("delegate");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("delegate:sleep:1");
-    const done = await harness.waitForTerminal(accepted.id);
-    // Think's own summary of the run: everything the child said.
-    expect(done.text).toContain("child did: sleep:1");
-
-    const state = await debug(accepted.id);
-    expect(state.work).toEqual([
-      expect.objectContaining({ kind: "awaited", open: false, settled: true })
-    ]);
-    // Three notes back to back, and the thread is still given the link once.
-    const links = transcriptLinks(harness, accepted.id);
-    expect(links).toHaveLength(1);
-    const read = await transcriptOf(links[0]!);
-    // The narration, then the tool call as a card its result completes.
-    expect(read.entries.map((entry) => entry.text)).toEqual([
-      "working on sleep:1",
-      "child_sleep",
-      "child_sleep"
-    ]);
-    expect(read.settled).toBe("completed");
-    const [narration, call, result] = read.entries;
-    expect(narration?.detail).toBeUndefined();
-    expect(call?.detail).toMatchObject({
-      status: "running",
-      title: "child_sleep",
-      sections: [{ label: "Input", format: "code" }]
-    });
-    expect(call?.detail?.sections?.[0]?.body).toContain('"seconds": 1');
-    expect(result?.detail).toMatchObject({
-      ref: call?.detail?.ref,
-      status: "ok",
-      sections: [{ label: "Output", format: "code" }]
-    });
-    expect(result?.detail?.sections?.[0]?.body).toContain('"slept": 1');
-  });
-
-  it("files a note at the time the child says it happened", async () => {
-    const { harness } = harnessFor("delegate-at");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("delegate:note-at");
-    await harness.waitForTerminal(accepted.id);
-    const [link] = transcriptLinks(harness, accepted.id);
-    const read = await transcriptOf(link!);
-    expect(
-      read.entries.find((entry) => entry.text === "an earlier note")?.at
-    ).toBe(EARLIER_NOTE_AT);
-  });
-
-  it("files a note the live path missed, from the replay", async () => {
-    const { harness, debug } = harnessFor("noprogress", "NOPROGRESS_AGENT");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("noprogress:delegate:sleep:1");
-    await harness.waitForTerminal(accepted.id);
-    const runId = (await debug(accepted.id)).work[0]!.workId;
-
-    // The entries below are what a run whose live notes all landed reads too:
-    // the replay dedupes on the note's key. So what makes them the replay's
-    // work is this, asserted first: the live path filed none of them, one drop
-    // for each entry the transcript ends with.
-    const ns = testEnv.NOPROGRESS_AGENT;
-    const dropped = await ns
-      .get(ns.idFromName(harness.callerScope))
-      .debugDroppedNotes(`${accepted.id}:main`);
-    expect(dropped).toEqual([runId, runId, runId]);
-
-    await until(
-      "the replayed note",
-      () => transcriptEntries(harness, accepted.id),
-      (entries) => entries.length >= 3
-    );
-    expect(await transcriptEntries(harness, accepted.id)).toEqual([
-      "working on sleep:1",
-      "child_sleep",
-      "child_sleep"
-    ]);
-  });
-
-  it("is stopped when the task is canceled", async () => {
-    const { harness, debug } = harnessFor("delegate-cancel");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("delegate:sleep:20");
-    await until(
-      "the child to start",
-      () => debug(accepted.id),
-      (d) => d.runs.length === 1
-    );
-    await cancel(harness, accepted.id);
-    await pause(2_000);
-
-    const state = await debug(accepted.id);
-    expect(state.row?.state).toBe("canceled");
-    expect(state.runs[0].status).not.toBe("completed");
-    expect(terminals(harness, accepted.id)).toHaveLength(0);
-  });
-});
-
-describe("a detached sub-agent", () => {
+describe("background work", () => {
   it("keeps the job working until the run reports, then answers once", async () => {
     const { harness, debug } = harnessFor("bg");
     using _ = harness.interceptGate();
@@ -1298,131 +1039,6 @@ describe("a detached sub-agent", () => {
     expect(done.text).toContain("child did: sleep:4");
     expect(terminals(harness, accepted.id)).toHaveLength(1);
   });
-
-  it("is stopped with the task, and its late finish is ignored", async () => {
-    const { harness, debug } = harnessFor("bg-cancel");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("bgdelegate:sleep:20");
-    await until(
-      "the run to start",
-      () => debug(accepted.id),
-      (d) => d.work.length === 1 && d.work[0].open
-    );
-    await cancel(harness, accepted.id);
-    await until(
-      "the job to stop",
-      () => debug(accepted.id),
-      (d) => d.row?.state === "canceled" && !d.work[0].open
-    );
-    await pause(1_000);
-
-    const state = await debug(accepted.id);
-    expect(state.runs[0].status).not.toBe("completed");
-    expect(terminals(harness, accepted.id)).toHaveLength(0);
-  });
-
-  it("starts nothing for a job stopped while it prepares, and releases what was prepared", async () => {
-    const { harness, debug } = harnessFor("bg-prepare");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("bgdelegate:slowprep");
-    // Pushed as the tool call starts, so `prepare` is running.
-    await harness.waitForState(accepted.id, "TASK_STATE_WORKING");
-    await cancel(harness, accepted.id);
-
-    const state = await until(
-      "the prepared run to be released",
-      () => debug(accepted.id),
-      (d) => d.released.length === 1
-    );
-    expect(state.released[0].status).toBe("aborted");
-    expect(state.work).toEqual([]);
-    expect(state.row?.state).toBe("canceled");
-  });
-
-  it("does not leave the job open when the dispatch is refused, and releases what was prepared", async () => {
-    const { harness, debug } = harnessFor("capped", "CAPPED_AGENT");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("capped:bgdelegate:sleep:1");
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.state).toBe("TASK_STATE_COMPLETED");
-
-    const state = await debug(accepted.id);
-    expect(state.work).toEqual([
-      expect.objectContaining({ open: false, settled: true })
-    ]);
-    expect(state.released).toEqual([
-      expect.objectContaining({ status: "error" })
-    ]);
-  });
-
-  it("reports a run the runtime cut twice whole, though its turn is two messages", async () => {
-    const { harness, stub, debug } = harnessFor("bg-cut");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("bgdelegate:cut:2");
-    for (const n of [1, 2]) {
-      await until(
-        `the run's park ${n}`,
-        () => debug(accepted.id),
-        (d) => (d.runs[0]?.parks ?? 0) >= n
-      );
-      // The abort rejects the call that made it.
-      await runInDurableObject(stub(), (_instance, state) => {
-        state.abort("cut");
-      }).catch(() => {});
-    }
-    // Reading the run wakes the evicted child to recover. Left alone, it waits
-    // for the parent's next reconcile, and those come further apart each time.
-    await until(
-      "the run to finish",
-      () => debug(accepted.id),
-      (d) => d.runs[0]?.status === "completed"
-    );
-
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toContain("step 1.\nstep 2.\nthe answer.");
-    // The reason `SubAgent` reads the summary itself: Think's own is the first
-    // message alone, "step 1.". Were this one message, Think's would do.
-    expect((await debug(accepted.id)).runs[0].assistantMessages).toBe(2);
-  });
-
-  /**
-   * A deploy replaces a run's object as readily as its parent's. A run that has
-   * worked longer than Think's staleness cutoff for a submission
-   * (`submissionRecoveryStaleMs`, which `SubAgent` leaves at Think's default)
-   * is continued all the same: the cutoff does not reach an agent-tool run.
-   */
-  it("continues a run cut after it has worked longer than Think's staleness cutoff", async () => {
-    const { harness, stub, debug } = harnessFor("bg-stale-cut");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("bgdelegate:cut:1");
-    const runId = await until(
-      "the run's park",
-      () => debug(accepted.id),
-      (d) => (d.runs[0]?.parks ?? 0) >= 1
-    ).then((d) => d.runs[0]!.runId);
-    // Something to age: a turn with no fiber, task run or stream would pass
-    // for the wrong reason.
-    expect(
-      await stub().debugAgeRun(`${accepted.id}:main`, runId, 16 * 60_000)
-    ).toBeGreaterThan(0);
-    await runInDurableObject(stub(), (_instance, state) => {
-      state.abort("cut");
-    }).catch(() => {});
-
-    await until(
-      "the run to finish",
-      () => debug(accepted.id),
-      (d) => d.runs[0]?.status === "completed",
-      45_000
-    );
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.text).toContain("the answer.");
-  });
 });
 
 /**
@@ -1431,10 +1047,10 @@ describe("a detached sub-agent", () => {
  */
 describe("a run's transcript", () => {
   /**
-   * One page per run, whichever of its sub-agents wrote: the link goes to the
+   * One page per run, whichever of its runs of work wrote: the link goes to the
    * thread once, and each writer's notes are told apart by their label.
    */
-  it("is the run's, one link for every sub-agent in it, and settles with the run", async () => {
+  it("is the run's, one link for every run of work in it, and settles with the run", async () => {
     const { harness } = harnessFor("pages-two");
     using _ = harness.interceptGate();
 
@@ -1471,10 +1087,10 @@ describe("a run's transcript", () => {
     // none of them.
     expect(
       (await transcriptOf(one!)).entries.map((entry) => entry.text)
-    ).toEqual(["working on sleep:1", "child_sleep", "child_sleep"]);
+    ).toEqual(["working on sleep:1", "ran sleep:1", "child did: sleep:1"]);
     expect(
       (await transcriptOf(two!)).entries.map((entry) => entry.text)
-    ).toEqual(["working on sleep:2", "child_sleep", "child_sleep"]);
+    ).toEqual(["working on sleep:2", "ran sleep:2", "child did: sleep:2"]);
   });
 
   it("is the run's notes as markdown to a reader that did not ask for HTML", async () => {
@@ -1551,18 +1167,6 @@ describe("a run's transcript", () => {
   });
 
   /** A writer's note key is its own: another's under the same key is another note. */
-  it("keeps the notes of two writers that share a key", async () => {
-    const { harness } = harnessFor("pages-shared-key");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("bgdelegate2:note-at|note-at");
-    await harness.waitForTerminal(accepted.id);
-    const [link] = transcriptLinks(harness, accepted.id);
-    const read = await transcriptOf(link!);
-    expect(
-      read.entries.filter((entry) => entry.text === "an earlier note")
-    ).toHaveLength(2);
-  });
 
   it("resumes a reader from the last entry it had", async () => {
     const { harness } = harnessFor("pages-resume");
@@ -1603,7 +1207,7 @@ describe("a run's transcript", () => {
 
 /**
  * Nothing waits behind a question. A result that lands while the job waits on
- * the person gets its turn in Think's order, and may ask again: a job holds as
+ * the person gets its turn in its session's order, and may ask again: a job holds as
  * many questions open as it asks, each answered on its own.
  */
 describe("a result that lands while the person is being asked", () => {
@@ -1681,85 +1285,7 @@ describe("a result that lands while the person is being asked", () => {
   });
 });
 
-describe("a turn the runtime cuts", () => {
-  /** Longer than the runtime lets an alarm invocation run. */
-  const CEILING_AGE_MS = 16 * 60_000;
-
-  /**
-   * Reset the object mid-step, its turn aged as one the runtime cuts at its
-   * ceiling is: Think reads a turn's age from its chat fiber, its task run and
-   * its stream. `beforeCut` writes in the same call, so it holds past the
-   * abort.
-   */
-  async function cutMidStep(
-    { stub, debug }: ReturnType<typeof harnessFor>,
-    taskId: string
-  ): Promise<void> {
-    await until(
-      "the turn to start",
-      () => debug(taskId),
-      (d) => d.row?.state === "working"
-    );
-    await pause(1_000);
-    // Something to age: a turn with no fiber, task run or stream would pass
-    // for the wrong reason.
-    expect(
-      await stub().debugAge(`${taskId}:main`, CEILING_AGE_MS)
-    ).toBeGreaterThan(0);
-    await stub().debugEvictSession(`${taskId}:main`);
-  }
-
-  /** How many times the session says `text`: once per turn that ended. */
-  async function said(
-    messages: (taskId: string) => Promise<UIMessage[]>,
-    taskId: string,
-    text: string
-  ): Promise<number> {
-    return (await messages(taskId))
-      .flatMap((m) => m.parts)
-      .filter((p) => p.type === "text" && p.text === text).length;
-  }
-
-  it("is continued under its submission, and its job reports once", async () => {
-    const agent = harnessFor("cut");
-    const { harness, stub, debug, messages } = agent;
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("wait:4");
-    await cutMidStep(agent, accepted.id);
-
-    const done = await harness.waitForTerminal(accepted.id);
-    expect(done.state).toBe("TASK_STATE_COMPLETED");
-    await pause(500);
-    expect(terminals(harness, accepted.id)).toHaveLength(1);
-    expect(reportsOf(await debug(accepted.id))).toEqual(["idle"]);
-    expect(await stub().debugSubmissions(`${accepted.id}:main`)).toEqual([
-      "completed"
-    ]);
-    expect(await said(messages, accepted.id, "waited 4")).toBe(1);
-  });
-
-  it("is declined once its run was stopped, and its session takes the next input", async () => {
-    const agent = harnessFor("cut-cancel");
-    const { harness, stub, debug, messages } = agent;
-    using _ = harness.interceptGate();
-
-    const contextId = crypto.randomUUID();
-    const accepted = await harness.send("wait:4", { contextId });
-    await cutMidStep(agent, accepted.id);
-    await cancel(harness, accepted.id);
-
-    const next = await harness.send("echo:after", { contextId });
-    expect((await harness.waitForTerminal(next.id)).text).toBe("after");
-    expect(terminals(harness, accepted.id)).toHaveLength(0);
-    expect((await debug(accepted.id)).row?.state).toBe("canceled");
-    const statuses = await stub().debugSubmissions(`${accepted.id}:main`);
-    expect(statuses.filter((s) => s === "completed")).toHaveLength(1);
-    expect(await said(messages, accepted.id, "waited 4")).toBe(0);
-  });
-});
-
-describe("recovering what an eviction cut short", () => {
+describe("an answer relayed again", () => {
   it("takes an answer its workflow relays twice as one turn", async () => {
     const { agent, jobDebug } = harnessFor("answer");
     const ended = await endedInstance();
@@ -1929,7 +1455,7 @@ describe("the end of a task", () => {
   it("stops a run that the notice before it left live", async () => {
     const { scope, stub, holding, jobDebug, settled } =
       harnessFor("settle-retry");
-    const job = directJob(scope, "narrate:unstopped", await endedInstance());
+    const job = directJob(scope, "hold:unstopped", await endedInstance());
     await stub().startStepJob(job);
     await until("the hold", holding, (keys) => keys.includes("unstopped"));
     // The first notice closed the job, and was cut before stopping its run.
@@ -1949,45 +1475,5 @@ describe("the end of a task", () => {
       () => settled(job.taskId),
       (states) => states.length > 0
     );
-  });
-});
-
-describe("a context's session", () => {
-  it("arms its own retention", async () => {
-    const { harness, stub } = harnessFor("retention");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("echo:kept");
-    await harness.waitForTerminal(accepted.id);
-    expect(await stub().debugScheduledTasks(`${accepted.id}:main`)).toContain(
-      "a2aRetention"
-    );
-  });
-});
-
-describe("a turn whose run ends while it runs", () => {
-  it("stops at its next step", async () => {
-    const { harness, stub, debug, messages } = harnessFor("closing");
-    using _ = harness.interceptGate();
-
-    const accepted = await harness.send("closing:2");
-    await until(
-      "the turn to start",
-      () => debug(accepted.id),
-      (d) => d.row?.state === "working"
-    );
-    await pause(500);
-    // Ended with no abort, as a run is whose stop missed a continuation.
-    await stub().debugEndRun(`${accepted.id}:main`);
-    await pause(4_000);
-
-    const state = await debug(accepted.id);
-    expect(state.marks).toBe(0);
-    expect(state.reports).toEqual([]);
-    const said = (await messages(accepted.id))
-      .flatMap((m) => m.parts)
-      .some((p) => p.type === "text" && p.text === "went on");
-    expect(said).toBe(false);
-    await cancel(harness, accepted.id);
   });
 });

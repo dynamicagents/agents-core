@@ -10,31 +10,27 @@
   "main": "test/worker.ts",
   "compatibility_date": "2026-07-01",
 
-  // The Agents SDK and Think reach for Node builtins (`node:async_hooks`
-  // among others).
+  // The Agents SDK reaches for Node builtins (`node:async_hooks` among
+  // others).
   "compatibility_flags": ["nodejs_compat"],
-
-  // `StepAgent` requires it. Nothing in the suite calls it: every model is a
-  // scripted one, and `vitest.config.ts` keeps the binding local.
-  "ai": { "binding": "AI" },
 
   "durable_objects": {
     "bindings": [
       // The task host the edge addresses, and the step agents its pipeline
-      // runs jobs on. The host's `hostBinding` names its key here: a
-      // workflow's callbacks and steps reach it through that, not its class.
+      // runs jobs on, whose contexts run in `SCRIPTED_SESSION`. The host's
+      // `hostBinding` names its key here: a workflow's callbacks and steps
+      // reach it through that, not its class.
       { "name": "TEST_HOST", "class_name": "TestHost" },
       { "name": "TEST_AGENT", "class_name": "TestAgent" },
       { "name": "TEST_STEP_B", "class_name": "TestStepB" },
-      { "name": "CAPPED_AGENT", "class_name": "CappedAgent" },
-      { "name": "NOPROGRESS_AGENT", "class_name": "NoProgressAgent" },
-      // Tenants on the default workflow: one on a fake harness whose
-      // sessions are objects of their own, one on the `think` harness.
+      // Tenants on the default workflow: one on a fake harness, one on the
+      // scripted harness. Each harness's sessions are objects of their own.
       { "name": "FAKE_HOST", "class_name": "FakeHost" },
       { "name": "FAKE_AGENT", "class_name": "FakeAgent" },
       { "name": "FAKE_SESSION", "class_name": "FakeSession" },
-      { "name": "THINK_HOST", "class_name": "ThinkHost" },
-      // A tenant whose identity keeps no memory, on the `think` harness.
+      { "name": "SCRIPTED_SESSION", "class_name": "ScriptedSession" },
+      { "name": "ONE_STEP_HOST", "class_name": "OneStepHost" },
+      // A tenant whose identity keeps no memory, on the scripted harness.
       { "name": "NO_MEMORY_HOST", "class_name": "NoMemoryHost" },
       { "name": "NO_MEMORY_AGENT", "class_name": "NoMemoryAgent" },
       // The `/alarm` specs' hosts, `PlainScheduled` and `DelegatingScheduled` —
@@ -65,9 +61,6 @@
   // simulator, whose git remote is on 127.0.0.1.
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "default" }],
 
-  // The sub-agent facets are absent on purpose: a facet lives beneath the agent
-  // that created it and needs no binding or tag in a deployment. The pool needs
-  // one to create it at all, which `vitest.config.ts` adds for tests only.
   "migrations": [
     {
       "tag": "v1",
@@ -109,6 +102,12 @@
         { "from": "SubscriptionHost", "to": "NoMemoryHost" },
         { "from": "SubscriptionAgent", "to": "NoMemoryAgent" }
       ]
+    },
+    {
+      "tag": "v9",
+      "new_sqlite_classes": ["ScriptedSession"],
+      "renamed_classes": [{ "from": "ThinkHost", "to": "OneStepHost" }],
+      "deleted_classes": ["CappedAgent", "NoProgressAgent"]
     }
   ]
 }

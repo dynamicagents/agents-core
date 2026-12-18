@@ -1,7 +1,9 @@
 # AGENTS.md — working in `@dynamicagents/agents-core`
 
 This package is the mandatory floor under every Dynamic Agent. It is
-consumed by [`agents-plugins`](https://github.com/dynamicagents/agents-plugins)
+consumed by [`agents-harnesses`](https://github.com/dynamicagents/agents-harnesses)
+(the harnesses an agent runs on, exactly one each), by
+[`agents-plugins`](https://github.com/dynamicagents/agents-plugins)
 (optional, composable capabilities), by the projects
 [`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents)
 scaffolds, and by gates that host their built-in agents on it.
@@ -76,9 +78,9 @@ release safe.
 
 **A minor is for a break a consumer's build cannot see**, and everything else is a patch,
 a break the build names included. The line, and the order the train releases in, are the
-`releases` skill's, installed in the workspace. Core's own minors are a
-`PLUGIN_CONTRACT_VERSION` bump, a renamed env var or binding (`GATE_ORIGINS`,
-`A2A_SIGNING_KEY`), and a change to what is already persisted: the task and step-job
+`releases` skill's, installed in the workspace. Core's own minors are a renamed env
+var or binding (`GATE_ORIGINS`, `A2A_SIGNING_KEY`), and a change to what is already
+persisted: the task and step-job
 ledgers, the identity's Definition edits and memory, a session's
 snapshot of them, the workflow's event types and payloads, the identity's artifact
 rows, a cassette's format.
@@ -88,13 +90,13 @@ ref while it is still unreleased: `dist/` is not committed, and npm runs `prepar
 when installing a git dependency. `husky || true` because husky exits non-zero
 outside a git checkout, which is exactly the consumer-install case.
 
-The root carries the plugin contract, the env slices, and the dependency-free
-helpers a plugin's tools reach for — `withAbort`, `truncateOutput`, `sha256Hex`.
-Those are here rather than in the plugins that use them because
-`@dynamicagents/agents-plugins` fails any subpath whose module graph reaches a sibling's,
-so this package is the only home two plugins can both import from; a helper with
-one plugin's worth of use belongs in that plugin. Every other area is its own
-subpath export. The rules below follow from that, and every one of them has
+The root carries the contracts a harness implements and calls, the env slices, and
+the dependency-free helpers a harness's or a plugin's tools reach for — `withAbort`,
+`truncateOutput`, `sha256Hex`. Those are here rather than in the packages that use
+them because agents-harnesses and agents-plugins each fail any subpath whose module
+graph reaches a sibling's, so this package is the only home two of their subpaths
+can both import from; a helper with one subpath's worth of use belongs there. Every
+other area is its own subpath export. The rules below follow from that, and every one of them has
 already been violated once:
 
 - **Always write `.js` on relative imports.** `moduleResolution: "Bundler"`
@@ -119,11 +121,11 @@ already been violated once:
   dependency into a flat `node_modules`, so an undeclared import resolves here
   and nowhere stricter — pnpm and Yarn PnP both refuse it, and so does npm the
   moment the intermediate package restructures. Two imports once reached a
-  published subpath this way: `@ai-sdk/provider` into `/testing` (through `ai`'s
+  published subpath this way: `@ai-sdk/provider` into a model fake (through `ai`'s
   copy) and `@typescript-eslint/utils` into `/eslint` (through
   `typescript-eslint`). Both were fixed, and between them they show the two
   remedies available. Prefer the re-export from a package already declared —
-  `/testing` takes the mock model from `ai/test` rather than `@ai-sdk/provider`
+  the fake took its mock model from `ai/test` rather than `@ai-sdk/provider`
   — and where the import is genuinely needed, declare it as an **optional
   peer**, as `/eslint` does. `verify:exports` fails on this.
 
@@ -132,12 +134,15 @@ confirming it emits: a subpath that resolves to a missing file is invisible unti
 someone imports it.
 
 **A subpath names a domain a consumer builds with, never a package it is built
-on.** Core's `think` harness lives in `/agent`, beside the step agent that drives
-it, so a `/think` would name a package rather than a domain, grow into a bucket, and
-turn an upstream rename into a breaking one here. What a plugin exports as data,
-`SubAgentSpec`, and what it implements, the `Harness` contract, are contract, at the
-root, so a plugin never imports the runtime that hosts it. `/mcp` passes that test the way `/a2a` does:
-a wire protocol, not a library.
+on.** What a harness implements, the `Harness` contract, and the identity it calls,
+`HarnessIdentity`, are contract, at the root. `/mcp` passes that test the way `/a2a`
+does: a wire protocol, not a library.
+
+**Core imports no harness, and nothing a harness is built on.** A step agent reaches
+the loop it runs on through `Harness` (`src/contract/harness.ts`) and nothing else:
+the harnesses build on core, and the plugins on them. The `no-restricted-imports`
+rule in `eslint.config.js` names `@cloudflare/think`, agents-harnesses and
+agents-plugins, so the line holds in review and not only in the dependency list.
 
 **`/mcp` wraps `@modelcontextprotocol/client` and re-exports none of it.** The
 protocol is the SDK's; the subpath adds only what a tool needs on top — a failure
@@ -152,9 +157,9 @@ holds the rest — in particular why no `authProvider` is configured, and which
 headers a caller may not set.
 
 **`/harness` is what a session of any harness keeps its runs on**: the run ledger and
-the push of its events, for a session another package hosts on a plain Durable Object,
-such as a sandbox. It imports nothing of Think, so that session never loads it, and core's
-`think` session runs on the same ledger, so what a run is has one home.
+the push of its events. It imports nothing of any harness's loop, and every harness
+keeps its runs on it, a session on a plain Durable Object and a `think` session in its
+facet alike, so what a run is has one home.
 
 **`/mcp/server` is its own subpath** because it needs `@modelcontextprotocol/server`,
 an **optional peer**: only a deployment with a CLI harness imports it, and `/mcp`'s
@@ -168,21 +173,16 @@ any. `src/mcp/server.ts` holds the rest.
 
 ## Contract changes
 
-`PLUGIN_CONTRACT_VERSION` in `src/contract/plugin.ts` is asserted at DO start, so
-a plugin built against a different core fails with a readable message instead of
-a structural-type error several frames away.
+The contracts at the root, `Harness` (`src/contract/harness.ts`) and
+`HarnessIdentity` (`src/contract/identity.ts`), are what agents-harnesses implements
+and calls. A change to either is a train release (agents-core → agents-harnesses →
+agents-plugins → the apps on them), so one repo is always briefly behind; whether it
+is a patch or a minor is the `releases` skill's. A harness's events are persisted in
+its session's log and read across a deploy, so a change to `HarnessEvent` is a
+change to what is already persisted.
 
-The contract is **additive-only within a minor**: new capabilities arrive as
-optional fields on `AgentPlugin`, in a patch. Removing or re-typing an existing field
-bumps `PLUGIN_CONTRACT_VERSION`, and that is a minor: a plugin already on the registry was
-compiled against the old contract, so a consumer's build never sees the change, and the
-skew surfaces at DO start. Remember that a contract change is a three-repo
-publish train (agents-core → agents-plugins → the apps on them), so one repo is always briefly behind.
-
-> **A contract version no plugin has been published against can still change
-> without a bump.** The bump exists to stop a _published_ plugin failing with a
-> structural-type error several frames from its cause; until one exists, there is
-> nothing for it to protect. Check the registry, not `main`, before deciding.
+The plugin contract and `PLUGIN_CONTRACT_VERSION` are the `think` harness's, and
+agents-harnesses' `AGENTS.md` holds their rules.
 
 ---
 
@@ -192,17 +192,17 @@ publish train (agents-core → agents-plugins → the apps on them), so one repo
 it runs to are the tenant's, and core ships no default for either.**
 
 A harness runs one A2A context's work, against the contract in
-`src/contract/harness.ts`. Core ships Think's: Think runs the turn (the loop,
-recovery, compaction, agent tools, actions), and a plugin may ship a harness of its
-own. Core wraps it in a task, split across these roles, each the only owner of its
-state:
+`src/contract/harness.ts`. Core ships none: agents-harnesses holds them, and each
+runs the turn its own way (`think`'s loop, recovery and compaction, or a CLI in a
+container). Core wraps it in a task, split across these roles, each the only owner
+of its state:
 
-| role                                  | where                  | owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| task host (`TaskHost`)                | `src/task/`            | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                                                                                                                                                                                                                                                                     |
-| task workflow (`TaskWorkflow`)        | `src/workflow/`        | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                                                                                                                                                                                                                                                                         |
-| step agent (`StepAgent`)              | `src/agent/`           | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now and the link to its transcript, the host's cancel of a stopped run's tasks; and what every session of the identity shares: the Definition's edits (`src/agent/definition.ts`), memory (`src/agent/memory.ts`), the artifacts it wrote and when each expires (`src/agent/artifacts.ts`) |
-| harness session (`ThinkSessionAgent`) | `src/agent/session.ts` | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/harness/session-runs.ts`, which another package's harness runs its sessions on) a run's transcript is read from, work that outlives a turn                                                                                                                                                                                                                                         |
+| role                           | where            | owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| task host (`TaskHost`)         | `src/task/`      | the A2A task: its guarded ledger (`src/task/tasks.ts`), the push channel, the delivery outbox, the cancel ordering, retention, the end-of-task notice                                                                                                                                                                                                                                                                                                                     |
+| task workflow (`TaskWorkflow`) | `src/workflow/`  | the sequence of a task's steps and the state between them; the job ids and event types both sides derive (`src/workflow/keys.ts`)                                                                                                                                                                                                                                                                                                                                         |
+| step agent (`StepAgent`)       | `src/agent/`     | one caller's step jobs: their guarded ledger (`src/agent/step-jobs.ts`), each job's operations, the mapping from a run's events to its jobs' reports, the task a run works for now and the link to its transcript, the host's cancel of a stopped run's tasks; and what every session of the identity shares: the Definition's edits (`src/agent/definition.ts`), memory (`src/agent/memory.ts`), the artifacts it wrote and when each expires (`src/agent/artifacts.ts`) |
+| harness session                | agents-harnesses | one context's runs: the inbox a busy run is steered from, the numbered event log (`src/harness/session-runs.ts`, which every harness runs its sessions on) a run's transcript is read from, work that outlives a turn                                                                                                                                                                                                                                                     |
 
 Every one of those is an ordering an agent cannot vary and still be correct: a cancel
 decided by a probe instead of the guarded write's verdict is a canceled task that
@@ -218,7 +218,7 @@ still calls back `completed`.
 - What every harness of an identity shares, the Definition and memory, and the
   tools that edit them (`src/agent/identity-tools.ts`)
   → the step agent, through `HarnessIdentity` (`src/contract/identity.ts`).
-  A session reads it once per run (`src/agent/session-snapshot.ts`).
+  A session reads it once per run, through `harnessSnapshot`.
 - What an artifact is: one repository on the `ARTIFACTS` binding, its versions,
   its approvals on an append-only `approvals` branch (`src/artifacts/repo.ts`),
   the link that opens it (`src/artifacts/link.ts`) and the page it opens on
@@ -250,43 +250,17 @@ What is genuinely per-agent is explicit and mandatory:
   budget: the gate cancels a task that has not settled within the hour, so a
   ceiling below that is arbitrary, and one above it is never reached.
 
-So when adding to `/task`, `/workflow`, `/agent` or `/subagent`, the test is not
+So when adding to `/task`, `/workflow` or `/agent`, the test is not
 "does an agent vary here" but "**could an agent vary here and still be correct**". A
 cancellation ordering cannot. A sentence the model reads always can.
 
-**Build on Think's primitives in a shape Think could absorb.** Where core is ahead of
-Think (a run spanning turns, a steer, the A2A edge) it is written on Think's own hooks
-(`onSubmissionStatus`, `beforeToolCall`, `runAgentTool`'s `onFinish`, `schedule`,
-`queue`) and on agents' `AgentWorkflow`, rather than around them, and named the way
-Think names things, so the day Think grows the same feature the port is a deletion.
-
-### Model providers
-
-A provider is a function returning one `LanguageModel` for `getModel()`. `src/model/`
-ships two, both over the `AI` binding and both through AI Gateway: `workersAIModel`
-for a `@cf/...` Workers AI id, and `catalogModel` for a `"<provider>/<model>"` slug
-from the gateway's provider catalog. Both are built with agents' own `createAI`, so
-the gateway options, the log fields and the error shapes are one implementation rather
-than two. There is no fallback model on either, and `createAI`'s `fallback` list is
-deliberately left empty: a transient failure is retried by the AI SDK (`maxRetries`,
-which `beforeTurn` can tune) and an interrupted turn is continued by Think's chat
-recovery.
-
-**A catalog slug takes one of two transports, and which one costs something.** A slug
-that is not OpenAI's goes down the run path, whose streams carry a run id and resume
-where a dropped connection left off. An `openai/*` slug is built as OpenAI's own
-Responses model and routed provider-native, which is what its reasoning models need in
-order to take function tools, and which carries no run id: a stream that dies there
-ends its turn and fails its step job, and the work carries on through the workflow's
-retry rather than through a continuation. `src/model/catalog.ts` is the home of that
-trade, and of why no provider credential leaves the Worker on either path.
-
-Nothing here classifies a disconnect into Think's bounded recovery, and that is the
-line below rather than an omission: `classifyChatError` covers context overflow, and
-`src/agent/session.ts` says what every other error costs and how a consumer widens it.
-
-Everything deployment-specific stays out: which AI Gateway, which credential, how to
-classify an error beyond the context-overflow classifier. Those are the agent's.
+**Build on the platform's primitives in a shape it could absorb.** Where core is
+ahead of the Agents SDK (a run spanning turns, a steer, the A2A edge) it is written
+on agents' own hooks (`schedule`, `queue`, `AgentWorkflow`) rather than around them,
+and named the way agents names things, so the day the SDK grows the same feature the
+port is a deletion. A harness holds itself to its own loop's primitives the same way,
+and agents-harnesses' `AGENTS.md` says how, with the model providers the `think`
+harness ships.
 
 ---
 
@@ -324,25 +298,12 @@ release the range admits that nothing here has ever run.
 
 **Bound a peer ceiling only where the package has actually been breaking.** Open
 is the default — the vitest plugin peer under _The VCR harness_ is the worked
-example, and it says why. `agents` and `@cloudflare/think` have ceilings because both
-have broken across most of their recent minors and core is coupled to them about
-as deeply as a consumer can be — Think's base class and hooks, `Agent`, `Session`,
-and every subpath core reaches past the root. That ceiling is not a number anyone has to remember to revisit:
+example, and it says why. `agents` has a ceiling because it has broken across most
+of its recent minors and core is coupled to it about as deeply as a consumer can be
+— `Agent`, its schedule and queue, `AgentWorkflow`, and every subpath core reaches
+past the root. That ceiling is not a number anyone has to remember to revisit:
 `--latest` reports when a release lands outside it, so widening it becomes a
 deliberate act after a green suite rather than a guess made in advance.
-
-**`just-bash` is a peer this package never imports**, and it is declared for the
-reason `@cloudflare/computer` is: a consumer should be told what it is
-installing rather than receive it as a peer of a peer. Think imports
-`agents/skills/runner`, which imports `just-bash`, so it is in the module graph
-of anything that bundles this package, and `agents` declares it only as an
-_optional_ peer. It used to arrive free as a real dependency of
-`@cloudflare/computer`, which moved it to an optional peer of its own, and the
-day that happened every consumer's build began failing on an unresolved import
-with nothing in any manifest naming the cause. The range is the intersection of
-what `agents` and `@cloudflare/computer` ask for. Nothing here calls it, so no
-import will ever tell you it is missing: `verify:peer-ranges` is the only thing
-holding it.
 
 **`vitest` has a ceiling for a failure that is not core's**, and it is the one to
 re-read on a dependency round. On vitest 5 the Workers pool crashes workerd
@@ -389,8 +350,9 @@ cloudflare/workers-sdk#16523 was the proposed fix, chunking the oversized messag
 under the limit, and it was closed unmerged, so nothing upstream has landed. The
 suite is still the measurement rather than any of those: **check
 cloudflare/workers-sdk#16349 when bumping**, and re-run rather than take a closed
-issue as proof this is fixed. When it is, agents-core, agents-plugins and the
-toolchain `create-dynamicagents` writes into a new project move to vitest 5 in
+issue as proof this is fixed. When it is, agents-core, agents-harnesses,
+agents-plugins and the toolchain `create-dynamicagents` writes into a new project
+move to vitest 5 in
 one round and the ceiling lifts with them. They move together because the pin is
 the train's rather than each suite's, not because every suite is in the same
 state: plugins has measured its own on the vitest 5 line and lost no worker to
@@ -418,12 +380,15 @@ the file was regenerated without `--include-env=false` and so carries a global
 `Env`.
 
 Specs live next to the code they test (`src/**/*.spec.ts`) and run inside
-workerd, because a Think agent drives `ctx.storage.sql`, alarms and facets, none
-of which have a Node-side stand-in. `wrangler.jsonc` and `test/worker.ts` exist
+workerd, because a step agent and its sessions drive `ctx.storage.sql`, alarms and
+Workflows, none of which have a Node-side stand-in. `wrangler.jsonc` and `test/worker.ts` exist
 only to give the pool something to bind — they are dev-only and excluded from the
 published tarball. `src/agent/agent.spec.ts` and `src/workflow/workflow.spec.ts`
 drive every lifecycle scenario through the real A2A edge — host, workflow, step
-agent — and assert on the push callbacks.
+agent — and assert on the push callbacks. The session under them is a scripted
+harness (`ScriptedSession` in `test/worker.ts`), built on `/harness` and `/alarm` the
+way a harness in another package is, so core's own suite runs no loop of anyone's;
+each harness's own suite is in agents-harnesses.
 
 Two things `npm test` alone will not catch, so run `npm run check` before
 pushing: vitest transpiles specs without typechecking them, and formatting and

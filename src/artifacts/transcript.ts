@@ -1,5 +1,5 @@
 /**
- * A run's transcript: the notes its sub-agents filed, kept as the session's
+ * A run's transcript: the notes its work filed, such as a sub-agent's, kept as the session's
  * own `note` events and read through the identity behind a link. Nothing
  * stores a transcript apart from the session that ran it, so it lives exactly
  * as long as the session keeps its events.

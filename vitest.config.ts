@@ -8,8 +8,8 @@ import { GATE_ORIGIN, TEST_AGENT_PRIVATE_JWK } from "./src/testing/fixtures.js";
  * Two projects, because the harness has two realms and both need covering.
  *
  * **`workers`** — almost everything. Specs run inside workerd, not Node: that is
- * not a preference, a Think agent drives `ctx.storage.sql`, alarms and facets,
- * none of which have a Node-side stand-in. The pool boots the real runtime with
+ * not a preference, a step agent drives `ctx.storage.sql`, alarms and
+ * Workflows, none of which have a Node-side stand-in. The pool boots the real runtime with
  * the Durable Objects declared in `wrangler.jsonc`, and `test/worker.ts` is the
  * host that owns them.
  *
@@ -52,27 +52,10 @@ export default defineConfig({
               bindings: {
                 A2A_SIGNING_KEY: JSON.stringify(TEST_AGENT_PRIVATE_JWK),
                 GATE_ORIGINS: JSON.stringify([GATE_ORIGIN])
-              },
-              // Test-only bindings for the session and sub-agent facets. A
-              // deployment needs none, since facet storage is created beneath
-              // the bound parent, but the pool only marks *bound* classes as
-              // Durable Object classes, so without these no facet is created.
-              durableObjects: {
-                TEST_SESSION: { className: "TestSession", useSQLite: true },
-                CAPPED_SESSION: { className: "CappedSession", useSQLite: true },
-                NOPROGRESS_SESSION: {
-                  className: "NoProgressSession",
-                  useSQLite: true
-                },
-                TEST_CHILD: { className: "TestChild", useSQLite: true },
-                TEST_BACKGROUND: {
-                  className: "TestBackground",
-                  useSQLite: true
-                }
               }
             },
-            // Workers AI has no local mode, and left unset the pool opens a
-            // remote connection per test file. Every model here is scripted.
+            // The suite runs on local bindings only: left unset, the pool opens
+            // a remote connection per test file for a binding with no local mode.
             remoteBindings: false
           })
         ],
@@ -88,7 +71,7 @@ export default defineConfig({
           // Node realm. Last chance to flush a cassette; each one is already
           // written when its test releases it, so this is only a safety net.
           globalSetup: ["./src/testing/vcr-global-setup.ts"],
-          // A lifecycle spec waits on real alarms: a detached child sleeps for
+          // A lifecycle spec waits on real alarms: background work sleeps for
           // seconds.
           testTimeout: 60_000,
           hookTimeout: 60_000

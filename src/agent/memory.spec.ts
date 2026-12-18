@@ -1,11 +1,11 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { createAgentHarness } from "../testing/harness.js";
-import { MEMORY_FILE } from "../contract/identity.js";
 import worker, {
   NO_MEMORY_TENANT,
-  THINK_TENANT,
+  ONE_STEP_TENANT,
+  SCRIPTED_MEMORY_FILE as MEMORY_FILE,
   type TestEnv
 } from "../../test/worker.js";
 
@@ -200,16 +200,16 @@ describe("an identity's memory", () => {
   });
 
   it("is shared by every conversation", async () => {
-    const harness = tenant(THINK_TENANT);
+    const harness = tenant(ONE_STEP_TENANT);
     using _ = harness.interceptGate();
     const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
 
     const wrote = await harness.send("remember:The caller drinks tea.", {
       contextId: one
     });
-    expect((await harness.waitForTerminal(wrote.id)).text).toMatch(
-      /Written to memory/
-    );
+    expect(JSON.parse((await harness.waitForTerminal(wrote.id)).text)).toEqual([
+      { path: MEMORY_FILE, applied: true, writtenAt: expect.any(Number) }
+    ]);
     const agent = await identity(harness.callerScope);
     expect((await agent.harnessSnapshot()).memory).toEqual([
       expect.objectContaining({
@@ -222,40 +222,6 @@ describe("an identity's memory", () => {
     expect((await harness.waitForTerminal(read.id)).text).toContain(
       "The caller drinks tea."
     );
-  });
-
-  it("refuses a conversation's write over a copy another has since changed, and shows it what memory now reads", async () => {
-    const harness = tenant(THINK_TENANT);
-    using _ = harness.interceptGate();
-    const agent = await identity(harness.callerScope);
-    await agent.memoryCommit("other", [
-      { path: MEMORY_FILE, content: "first", writtenAt: Date.now() }
-    ]);
-    await agent.debugHoldSnapshots(true);
-
-    const sent = await harness.send("remember-then-append:mine|appended");
-    await vi.waitFor(
-      async () => expect(await agent.debugSnapshots()).toHaveLength(1),
-      { timeout: 10_000 }
-    );
-    // Another conversation writes after this run took its copy.
-    await agent.memoryCommit("other", [
-      { path: MEMORY_FILE, content: "theirs", writtenAt: Date.now() }
-    ]);
-    await agent.debugReleaseSnapshots();
-
-    const [refused, appended] = (
-      await harness.waitForTerminal(sent.id)
-    ).text.split("\n---\n");
-    expect(refused).toMatch(/another conversation changed memory/);
-    expect(refused).toContain("theirs");
-    expect(appended).toMatch(/Written to memory/);
-    // The append built on what is stored, not on the text that was refused.
-    expect(
-      (await agent.harnessSnapshot()).memory?.find(
-        (f) => f.path === MEMORY_FILE
-      )?.content
-    ).toBe("theirs\nappended");
   });
 
   it("is absent from an identity that keeps none", async () => {

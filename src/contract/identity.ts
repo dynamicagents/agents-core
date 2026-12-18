@@ -16,9 +16,6 @@
 
 import type { HarnessEventSink } from "./harness.js";
 
-/** The memory file `think`'s writable block reads and writes. */
-export const MEMORY_FILE = "MEMORY.md";
-
 /** One file of a skill, at a path relative to the skill's folder. */
 export interface SkillFile {
   path: string;
@@ -132,4 +129,11 @@ export interface HarnessIdentity extends HarnessEventSink {
     session: string,
     writes: MemoryWrite[]
   ): Promise<MemoryWriteResult[]>;
+  /**
+   * The questions of `asked` whose artifact version the model may not put to
+   * the person, for a harness that checks an `ask_user` call before it runs.
+   */
+  harnessMayAskApproval(
+    asked: { artifact: string; version: string }[]
+  ): Promise<{ artifact: string; version: string }[]>;
 }

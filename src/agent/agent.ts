@@ -44,7 +44,6 @@ import type { CoreEnv } from "../env.js";
 import { isTerminalState, TASK_RETENTION_MS } from "../ledger.js";
 import { jobEventType } from "../workflow/keys.js";
 import type { CompleteOutcome, JobEvent, StepJob } from "../workflow/types.js";
-import type { ThinkSessionAgent } from "./session.js";
 import {
   approvalId,
   askedVersion,
@@ -81,15 +80,6 @@ const DELIVERY_RETRY = {
 
 /** A joined message's operation is `join:<stepJobId>:<messageId>`. */
 const JOIN_KEY = "join:";
-
-/**
- * A `think` session class: exported from the Worker under its own name, and
- * bound to no namespace (see {@link ThinkSessionAgent}).
- */
-export type SessionClass = new (
-  ctx: DurableObjectState,
-  env: never
-) => ThinkSessionAgent;
 
 /** What the identity reaches of its task host. */
 interface HostStub {
@@ -199,35 +189,6 @@ export abstract class StepAgent<
   protected abstract definitionDefaults():
     DefinitionDefaults | Promise<DefinitionDefaults>;
 
-  /**
-   * Core's `think` harness: each context a facet of this object, of the class
-   * given, named by the context's hash. A facet's turn runs as a job on this
-   * object's one job loop, so a caller's contexts take turns, and this
-   * object's own queued work waits for the turn too. That is intended.
-   */
-  protected thinkHarness(Cls: SessionClass): Harness {
-    return {
-      kind: THINK_HARNESS,
-      session: async (contextId) => {
-        const name = await sha256Hex(contextId);
-        const facet = async () =>
-          (await this.dynamicAgents.get(Cls, name)) as unknown as Omit<
-            HarnessSession,
-            "name"
-          >;
-        return {
-          name,
-          submit: async (input, options) =>
-            (await facet()).submit(input, options),
-          abort: async (operationId) => (await facet()).abort(operationId),
-          ask: async (askId, ask) => (await facet()).ask(askId, ask),
-          events: async (query) => (await facet()).events(query),
-          compact: async () => (await facet()).compact()
-        };
-      }
-    };
-  }
-
   override async onStart(): Promise<void> {
     // Artifacts are written and approved through the binding, so it is
     // required, and this is the cheap place to say so.
@@ -239,11 +200,6 @@ export abstract class StepAgent<
       throw new Error(
         `${this.constructor.name}'s definitionDefaults: ${problem}`
       );
-    }
-    // Conversations from before a harness named its kind are `think`'s, the
-    // one harness core shipped then, so the identity stays on it.
-    if (this.harnessPin.kind() === null && this.ledger.hasContexts()) {
-      this.harnessPin.claim(THINK_HARNESS);
     }
     const pinned = this.harnessPin.kind();
     const { kind } = this.harness();
@@ -1288,9 +1244,6 @@ export abstract class StepAgent<
     }
   }
 }
-
-/** {@link StepAgent.thinkHarness}'s kind, as pinned. */
-const THINK_HARNESS = "think";
 
 /** The progress key of a refused harness's sentence, so a retry posts it once. */
 const HARNESS_REFUSED_KEY = "harness-refused";

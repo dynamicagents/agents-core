@@ -23,9 +23,9 @@
  * below.
  *
  * **Its own subpath, deliberately.** This is for a plain `DurableObject` — the
- * sandbox object in `@dynamicagents/agents-plugins/sandbox` keeps its idle stop and
- * install watch on it — not for an agent, which schedules through
- * Think. It does import `agents` — far smaller than the whole `Agent` base
+ * sandbox object in `@dynamicagents/agents-harnesses/sandbox` keeps its idle stop
+ * and install watch on it — not for an agent, which schedules through the
+ * `Agent` base class. It does import `agents` — far smaller than the whole `Agent` base
  * class, and not zero.
  *
  * **The dependency's surface is this subpath's surface.** `Scheduler`, the job

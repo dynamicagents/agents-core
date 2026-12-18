@@ -1,7 +1,7 @@
 /**
  * The harness contract: what a step agent asks of the loop that runs one
- * context's work, whichever loop that is. Core's `think` harness implements it
- * in `/agent`; a CLI harness implements it in a plugin.
+ * context's work, whichever loop that is. The harnesses in
+ * `@dynamicagents/agents-harnesses` implement it, `think` and the CLI ones.
  *
  * Named after the agents SDK's `AgentHarness` (`agents/experimental/channels`),
  * whose own Think harness refuses a steer and whose CLI adapters cannot take one.
@@ -31,8 +31,9 @@ export interface HarnessAddress {
 export interface HarnessInput {
   parts: { type: "text"; text: string }[];
   /**
-   * Opaque to the contract. An implementation says which keys it reads; core's
-   * `think` harness reads those in `SessionTurnMetadata` (`/agent`).
+   * Opaque to the contract. A step agent's input carries `taskId`,
+   * `stepJobId`, `contextId`, `caller`, `jku`, `attempt` and, for a step with
+   * one, `role`; an implementation says which keys it reads.
    */
   metadata?: Record<string, unknown>;
 }

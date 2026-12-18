@@ -59,7 +59,7 @@ export interface DefineAgentOptions<
  * The agent is checked against {@link TaskAgent} as a **class** (the
  * `TAgent` constraint), and its stub is then used as one. Comparing the stub
  * instead — `DurableObjectStub<TAgent>`, Cloudflare's RPC type mapping run over
- * every member a Think agent inherits — exceeds TypeScript's instantiation
+ * every member an `Agent` inherits — exceeds TypeScript's instantiation
  * depth. The class comparison is cheap and catches the same mistakes.
  *
  * `resolveAgent` names the instance by the caller's **scope**, which binds the

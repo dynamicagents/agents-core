@@ -30,17 +30,6 @@
 import type { ArtifactsBinding } from "./artifacts/binding.js";
 
 /**
- * Workers AI, backing the chat loop (and whatever a plugin runs on it).
- *
- * It is also the way out to the other providers in AI Gateway's catalog, which
- * is why nothing in core takes a model credential: see
- * {@link file://./model/catalog.ts catalogModel}.
- */
-export interface AiEnv {
-  AI: Ai;
-}
-
-/**
  * The two secrets every Dynamic Agent must carry.
  *
  * - `A2A_SIGNING_KEY` — Ed25519 private JWK (JSON, **must** include `kid`). Signs
@@ -92,8 +81,13 @@ export interface ArtifactsEnv {
   A2A_SIGNING_KEY: string;
 }
 
-/** The minimum an agent Worker must bind for core to function. */
-export type CoreEnv = AiEnv & A2ASecretsEnv & ArtifactsEnv;
+/**
+ * The minimum an agent Worker must bind for core to function.
+ *
+ * No `AI`: core runs no model. A harness that does requires it where it reads
+ * it, as `@dynamicagents/agents-harnesses/think/model` does.
+ */
+export type CoreEnv = A2ASecretsEnv & ArtifactsEnv;
 
 /**
  * Parse `GATE_ORIGINS`. Accepts a JSON array (the documented form) or a

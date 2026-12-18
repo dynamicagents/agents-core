@@ -14,7 +14,7 @@ import { harnessChanged } from "./harness-pin.js";
 import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import worker, {
   FAKE_TENANT,
-  THINK_TENANT,
+  ONE_STEP_TENANT,
   fakeSessionName,
   type TestEnv
 } from "../../test/worker.js";
@@ -22,8 +22,8 @@ import worker, {
 /**
  * What a step agent does with a run, whatever loop runs it: through the A2A
  * edge, on the default workflow and a fake harness scripted by each input's
- * text (`FakeSession` in `test/worker.ts`). What the `think` session does
- * inside a run is `./session.spec.ts`'s.
+ * text (`FakeSession` in `test/worker.ts`). What a harness does inside a run
+ * is its own package's to test, agents-harnesses for every harness there.
  */
 
 const testEnv = env as unknown as TestEnv;
@@ -484,22 +484,6 @@ describe("the harness an identity runs on", () => {
     await failed(harness, task.id, why);
   });
 
-  it("is think for an identity holding conversations from before the pin, from its start", async () => {
-    const { harness, scope } = tenant();
-    using _ = harness.interceptGate();
-    const agent = await stepAgent(scope);
-    const contextId = crypto.randomUUID();
-    const before = await harness.send("plain", { contextId });
-    await harness.waitForTerminal(before.id);
-    await agent.debugUnpin();
-
-    const why = harnessChanged("think", "fake");
-    expect(await restart(agent)).toEqual([`[agent] FakeAgent: ${why}`]);
-    expect(await agent.debugPinned()).toBe("think");
-    const after = await harness.send("plain", { contextId });
-    await failed(harness, after.id, why);
-  });
-
   it("is the first to open a session of an identity holding none, though it started before", async () => {
     const { harness, scope } = tenant();
     using _ = harness.interceptGate();
@@ -519,7 +503,7 @@ describe("the default workflow", () => {
     const ran: string[] = [];
     for (const [name, text, reply] of [
       [FAKE_TENANT, "plain", "plain"],
-      [THINK_TENANT, "echo:thought", "thought"]
+      [ONE_STEP_TENANT, "echo:thought", "thought"]
     ] as const) {
       const { harness } = tenant(name);
       using _ = harness.interceptGate();

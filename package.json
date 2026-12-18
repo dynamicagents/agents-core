@@ -1,7 +1,7 @@
 {
   "name": "@dynamicagents/agents-core",
-  "version": "0.28.1",
-  "description": "Shared, mandatory foundation for Dynamic Agents on Cloudflare Workers: zero-trust A2A, a durable task host, task workflows, and step agents on @cloudflare/think.",
+  "version": "0.29.0",
+  "description": "The foundation of a Dynamic Agent on Cloudflare Workers: zero-trust A2A, the durable task around every harness run, and the contract a harness implements.",
   "keywords": [
     "a2a",
     "agent2agent",
@@ -11,8 +11,7 @@
     "agents-sdk",
     "zero-trust",
     "jwks",
-    "eddsa",
-    "think"
+    "eddsa"
   ],
   "license": "Apache-2.0",
   "author": "Dynamic Agents",
@@ -64,14 +63,6 @@
     "./workflow": {
       "types": "./dist/workflow/index.d.ts",
       "import": "./dist/workflow/index.js"
-    },
-    "./subagent": {
-      "types": "./dist/subagent/index.d.ts",
-      "import": "./dist/subagent/index.js"
-    },
-    "./model": {
-      "types": "./dist/model/index.d.ts",
-      "import": "./dist/model/index.js"
     },
     "./alarm": {
       "types": "./dist/alarm/index.d.ts",
@@ -133,22 +124,15 @@
     "zod": "^4.6.5"
   },
   "peerDependencies": {
-    "@ai-sdk/openai": "^4.0.91",
-    "@cloudflare/computer": "^0.8.0",
-    "@cloudflare/think": ">=0.23.0 <0.24.0",
     "@cloudflare/vitest-plugin": ">=1",
     "@modelcontextprotocol/client": ">=2.0.0",
     "@modelcontextprotocol/server": ">=2.4.0",
     "@typescript-eslint/utils": ">=8",
     "agents": ">=0.33.0 <0.34.0",
     "ai": "^7.0.88",
-    "just-bash": "^3.0.1",
     "vitest": ">=4 <5"
   },
   "peerDependenciesMeta": {
-    "@ai-sdk/openai": {
-      "optional": true
-    },
     "@cloudflare/vitest-plugin": {
       "optional": true
     },
@@ -163,9 +147,6 @@
     }
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^4.0.91",
-    "@cloudflare/computer": "^0.8.0",
-    "@cloudflare/think": "^0.23.0",
     "@cloudflare/vitest-plugin": "^1.4.4",
     "@dynamicagents/devkit": "^0.1.0",
     "@modelcontextprotocol/client": "^2.0.0",
@@ -176,7 +157,6 @@
     "eslint": "^10.10.0",
     "happy-dom": "^21.0.3",
     "husky": "^9.1.7",
-    "just-bash": "^3.0.1",
     "prettier": "^3.9.6",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.70.0",
