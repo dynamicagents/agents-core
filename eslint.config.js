@@ -3,6 +3,18 @@ import da from "./eslint-rules/index.js";
 
 const LINTED_FILES = ["src/**/*.ts", "test/**/*.ts"];
 
+const BOUNDARY_MESSAGE =
+  "agents-core is harness-agnostic: a step agent reaches the loop it runs on " +
+  "through the Harness contract (src/contract/harness.ts), never by importing " +
+  "one. The harnesses build on core, and the plugins on them.";
+
+/** Every module above core in the chain, and the loops a harness is built on. */
+const ABOVE_CORE = [
+  "@cloudflare/think",
+  "@dynamicagents/agents-harnesses",
+  "@dynamicagents/agents-plugins"
+];
+
 export default tseslint.config(
   {
     extends: [...tseslint.configs.recommended],
@@ -23,6 +35,21 @@ export default tseslint.config(
           argsIgnorePattern: "^_",
           varsIgnorePattern: "^_",
           caughtErrorsIgnorePattern: "^_"
+        }
+      ],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: ABOVE_CORE.map((name) => ({
+            name,
+            message: BOUNDARY_MESSAGE
+          })),
+          patterns: [
+            {
+              group: ABOVE_CORE.map((name) => `${name}/*`),
+              message: BOUNDARY_MESSAGE
+            }
+          ]
         }
       ]
     }

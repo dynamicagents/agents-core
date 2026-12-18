@@ -15,8 +15,8 @@ import {
 } from "./artifacts.js";
 
 /**
- * The tools over the identity's shared state, defined once: a `think`
- * session offers them as its own tools, and the tool server offers them to a
+ * The tools over the identity's shared state, defined once: the `think`
+ * harness offers them as its own tools, and the tool server offers them to a
  * CLI harness over MCP. Each runs on the identity, by RPC. A refusal throws its
  * reason, which the model reads as the call's error and can act on.
  *

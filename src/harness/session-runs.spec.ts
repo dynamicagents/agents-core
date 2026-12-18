@@ -4,7 +4,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
 import type { TestEnv } from "../../test/worker.js";
 import { TASK_RETENTION_MS } from "../ledger.js";
-import { SessionRuns } from "./session-runs.js";
+import { sessionRunsOn } from "./push.js";
+import type { SessionRuns } from "./session-runs.js";
 
 /**
  * The run ledger's guarded writes, one invariant each. Every one reaches a step
@@ -15,20 +16,12 @@ const testEnv = env as unknown as TestEnv;
 
 /** A run ledger over a fresh object's SQLite. */
 async function withRuns<R>(fn: (runs: SessionRuns) => R): Promise<R> {
-  const stub = testEnv.TEST_SESSION.get(
-    testEnv.TEST_SESSION.idFromName(`runs:${crypto.randomUUID()}`)
+  const stub = testEnv.SCRIPTED_SESSION.getByName(
+    `runs:${crypto.randomUUID()}`
   );
-  return runInDurableObject(stub, (instance, state) => {
-    const agent = instance as unknown as {
-      sql: ConstructorParameters<typeof SessionRuns>[0];
-    };
-    return fn(
-      new SessionRuns(
-        (s, ...v) => agent.sql(s, ...v),
-        (run) => state.storage.transactionSync(run)
-      )
-    );
-  });
+  return runInDurableObject(stub, (_instance, state) =>
+    fn(sessionRunsOn(state.storage))
+  );
 }
 
 const REPORT_TO = { binding: "TEST_AGENT", name: "k" };

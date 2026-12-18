@@ -8,7 +8,7 @@ import { SessionRuns } from "./session-runs.js";
 export const SESSION_EVENT_PAGE = 100;
 
 /**
- * How a push that failed is tried again: what core's `think` session gives its
+ * How a push that failed is tried again: what the `think` session gives its
  * queued push, so a session reports at the same pace whichever harness it is.
  */
 export const SESSION_PUSH_RETRY = {
@@ -91,7 +91,7 @@ export interface SessionEventOutboxOptions {
 
 /**
  * A session's events, pushed now with a lifecycle job behind them as the
- * retry, for a session on a plain Durable Object. Core's `think` session uses
+ * retry, for a session on a plain Durable Object. The `think` session uses
  * Think's own queue instead, around the same {@link pushSessionEvents}.
  *
  * The job is queued before the push is tried, so an object evicted mid-push

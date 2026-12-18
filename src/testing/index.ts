@@ -21,22 +21,6 @@ export {
   type VcrReleaseResult
 } from "./vcr-shared.js";
 
-export {
-  askApproval,
-  askForm,
-  askUser,
-  call,
-  inspectingModel,
-  mockModel,
-  reply,
-  scriptedModel,
-  throwingModel,
-  type MockStep,
-  type ModelCall,
-  type ModelPrompt,
-  type ModelTurnView
-} from "./mock-model.js";
-
 export { makeGateToken, type GateTokenOptions } from "./auth.js";
 export {
   AGENT_ORIGIN,

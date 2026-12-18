@@ -8,9 +8,8 @@ import type { Sql, Transaction } from "../ledger.js";
 /**
  * A harness session's ledger, on the session object's own SQLite: the
  * operations it accepted, the runs they landed in, the work that keeps a run
- * open across turns, and the numbered events that report all of it. Core's
- * `think` session keeps it, and `/harness` exports it for a session another
- * package hosts.
+ * open across turns, and the numbered events that report all of it. Every
+ * harness session keeps it, through `/harness`.
  *
  * These rules hold it together:
  *
@@ -67,7 +66,7 @@ export interface WorkRow {
   /** The A2A task the run was dispatched for. */
   taskId: string;
   kind: WorkKind;
-  /** The sub-agent class. */
+  /** What the work is, such as a sub-agent's class. */
   name: string;
   /** What the spec's `prepare` returned, for its `settle`. */
   runtime: Record<string, unknown> | undefined;

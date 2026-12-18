@@ -1,13 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { createAgentHarness } from "../testing/harness.js";
 import type { DefinitionSkill } from "../contract/identity.js";
 import { defaultsProblem } from "./definition.js";
 import worker, {
   TEST_SOUL,
-  THINK_TENANT,
+  ONE_STEP_TENANT,
   type TestEnv
 } from "../../test/worker.js";
 
@@ -270,7 +269,7 @@ describe("a Definition's skills", () => {
     const harness = createAgentHarness({
       worker,
       env: testEnv,
-      tenant: THINK_TENANT,
+      tenant: ONE_STEP_TENANT,
       identity: {
         key: `definition:${crypto.randomUUID()}`,
         name: "Spec Caller",
@@ -281,7 +280,7 @@ describe("a Definition's skills", () => {
     const contextId = crypto.randomUUID();
     const first = await harness.send("prompt?", { contextId });
     expect((await harness.waitForTerminal(first.id)).text).toContain(
-      "No skills are available."
+      "SKILLS: none"
     );
 
     const agent = await identity(harness.callerScope);
@@ -296,75 +295,12 @@ describe("a Definition's skills", () => {
   });
 });
 
-describe("a conversation that starts with skills in its Definition", () => {
-  it("is shown them in its first system prompt, with no reminder", async () => {
-    const harness = createAgentHarness({
-      worker,
-      env: testEnv,
-      tenant: THINK_TENANT,
-      identity: {
-        key: `definition:${crypto.randomUUID()}`,
-        name: "Spec Caller",
-        kind: "custom"
-      }
-    });
-    using _ = harness.interceptGate();
-    const agent = await identity(harness.callerScope);
-    await agent.definitionAddSkill(skill("greeting"), "spec");
-
-    const first = await harness.send("prompt?", {
-      contextId: crypto.randomUUID()
-    });
-    const [system, message] = (
-      await harness.waitForTerminal(first.id)
-    ).text.split("\n---\n");
-    expect(system).toContain("- greeting: Use it for greeting.");
-    expect(system).not.toContain("No skills are available.");
-    expect(message).toBe("prompt?");
-  });
-
-  it("keeps the prompt it froze once it has answered, across an eviction", async () => {
-    // From the first answer a change is Think's reminder, and the history that
-    // says so has to be back before the prompt is built on a woken session.
-    const harness = createAgentHarness({
-      worker,
-      env: testEnv,
-      tenant: THINK_TENANT,
-      identity: {
-        key: `definition:${crypto.randomUUID()}`,
-        name: "Spec Caller",
-        kind: "custom"
-      }
-    });
-    using _ = harness.interceptGate();
-    const agent = await identity(harness.callerScope);
-    await agent.definitionAddSkill(skill("greeting"), "spec");
-    const contextId = crypto.randomUUID();
-    const first = await harness.send("prompt?", { contextId });
-    await harness.waitForTerminal(first.id);
-
-    await agent.definitionAddSkill(skill("farewell"), "spec");
-    // The session is the agent's facet, so it goes with it.
-    await runInDurableObject(agent, (_instance, state) => {
-      state.abort("cut");
-    }).catch(() => {});
-
-    const later = await harness.send("prompt?", { contextId });
-    const [system, message] = (
-      await harness.waitForTerminal(later.id)
-    ).text.split("\n---\n");
-    expect(system).toContain("- greeting: Use it for greeting.");
-    expect(system).not.toContain("farewell");
-    expect(message).toContain("- farewell: Use it for farewell.");
-  });
-});
-
 describe("an edit one conversation makes", () => {
   it("reaches another conversation's next piece of work", async () => {
     const harness = createAgentHarness({
       worker,
       env: testEnv,
-      tenant: THINK_TENANT,
+      tenant: ONE_STEP_TENANT,
       identity: {
         key: `definition:${crypto.randomUUID()}`,
         name: "Spec Caller",

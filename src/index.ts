@@ -1,25 +1,18 @@
 /**
  * `@dynamicagents/agents-core` — the mandatory foundation for a Dynamic Agent.
  *
- * This root entry carries only what nearly every consumer touches: the plugin,
- * harness and identity contracts, the env slices, and the dependency-free helpers a plugin's tools
- * reach for. Everything else lives behind a subpath
- * (`/task`, `/workflow`, `/agent`, `/subagent`, `/model`, `/a2a`, `/worker`,
- * `/alarm`, `/artifacts`, `/mcp`, `/testing`), so importing the contract does not pull in Think, and importing
- * the test harness never reaches a production bundle.
+ * This root entry carries only what nearly every consumer touches: the harness
+ * and identity contracts, the env slices, and the dependency-free helpers a
+ * tool reaches for. Everything else lives behind a subpath (`/task`,
+ * `/workflow`, `/agent`, `/harness`, `/a2a`, `/worker`, `/alarm`,
+ * `/artifacts`, `/mcp`, `/testing`), and importing the test harness never
+ * reaches a production bundle. The harnesses themselves, `think` included, are
+ * `@dynamicagents/agents-harnesses`.
  */
 
 export {
-  MEMORY_FILE,
-  PLUGIN_CONTRACT_VERSION,
-  PluginSetupError,
   RUN_ABORTED,
-  assemblePlugins,
-  definePlugin,
-  restrictTools,
-  type AgentPlugin,
   type AskReceipt,
-  type AssembledPlugins,
   type Definition,
   type DefinitionDefaults,
   type DefinitionSkill,
@@ -40,15 +33,8 @@ export {
   type MemoryWriteResult,
   type OperationResult,
   type Outcome,
-  type PluginContext,
-  type PluginContextBlock,
-  type PluginRequirements,
   type Receipt,
-  type RestrictToolsOptions,
   type SkillFile,
-  type SubAgentPrepareContext,
-  type SubAgentSettleContext,
-  type SubAgentSpec,
   type SubmitOptions
 } from "./contract/index.js";
 

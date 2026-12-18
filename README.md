@@ -3,13 +3,15 @@
 **The mandatory foundation for a Dynamic Agent on Cloudflare Workers.**
 
 Zero-trust A2A (signed AgentCard, gate-JWT verification, no shared secrets), and
-the durable task around agents on [`@cloudflare/think`](https://www.npmjs.com/package/@cloudflare/think):
-a host that owns the A2A task, a workflow that runs it as a pipeline of steps, and step
-agents whose jobs outlive the turns that start them — accept, ask, cancel, delegate,
-deliver.
+the durable task around every agent's work: a host that owns the A2A task, a workflow
+that runs it as a pipeline of steps, and step agents whose jobs outlive the turns that
+start them — accept, ask, cancel, delegate, deliver.
 
-Think runs the turn. You bring the model and the prompts. Core brings everything you
-cannot choose not to have.
+A harness runs the turn, and an agent runs exactly one: `think` on
+[`@cloudflare/think`](https://www.npmjs.com/package/@cloudflare/think), or a CLI such as
+Claude Code or Codex in a container, from
+[`agents-harnesses`](https://github.com/dynamicagents/agents-harnesses). Core holds the
+contract a harness implements, and everything you cannot choose not to have.
 
 ```bash
 npm install @dynamicagents/agents-core
@@ -17,6 +19,7 @@ npm install @dynamicagents/agents-core
 
 > The agent side of Dynamic Agents:
 > **`@dynamicagents/agents-core`** (this) ·
+> [`agents-harnesses`](https://github.com/dynamicagents/agents-harnesses) (the loop an agent runs on: one of them) ·
 > [`agents-plugins`](https://github.com/dynamicagents/agents-plugins) (optional, composable capabilities) ·
 > [`create-dynamicagents`](https://github.com/dynamicagents/create-dynamicagents) (scaffolds an agent that composes them: `npm create dynamicagents`).
 >
@@ -33,8 +36,8 @@ That answer — and the durable machinery for accepting a turn, running it, and
 delivering a result out of band — is identical for every agent. It is also the part
 that is easy to get subtly and silently wrong.
 
-So it ships once, here, with the security-critical paths pinned by tests. Anything
-optional is a plugin. Anything opinionated belongs to your app.
+So it ships once, here, with the security-critical paths pinned by tests. The loop is
+a harness. Anything optional is a plugin. Anything opinionated belongs to your app.
 
 ---
 
@@ -198,17 +201,22 @@ authorization of its own; nothing here reads one.
 > to hold over state already written, moves the affected objects to a Durable Object class
 > the old names were never written to: a new class name and a migration of its own.
 
-### 3. Write your host, your agent and its session
+### 3. Write your host and your agent, on a harness
 
 A task is a pipeline of steps, and these roles run it, each the only owner of its
 state:
 
-| role                | core's class                   | owns                                                                                                                                                                        |
-| ------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **task host**       | `TaskHost` (`/task`)           | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                                                               |
-| **task workflow**   | `TaskWorkflow` (`/workflow`)   | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                                                              |
-| **step agent**      | `StepAgent` (`/agent`)         | one caller's agent: its step jobs, handed to the session of each job's A2A context and reported from its runs, and what every session of it shares (the Definition, memory) |
-| **harness session** | `ThinkSessionAgent` (`/agent`) | one A2A context's conversation: a Think agent, a facet of the step agent, that runs the input it is given and reports each run                                              |
+| role                | core's class                 | owns                                                                                                                                                                        |
+| ------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **task host**       | `TaskHost` (`/task`)         | the A2A task: its ledger, the push channel, the delivery outbox, cancellation                                                                                               |
+| **task workflow**   | `TaskWorkflow` (`/workflow`) | the sequence of steps and the state between them, one Workflow instance per task, id = task id                                                                              |
+| **step agent**      | `StepAgent` (`/agent`)       | one caller's agent: its step jobs, handed to the session of each job's A2A context and reported from its runs, and what every session of it shares (the Definition, memory) |
+| **harness session** | `Harness` (the root)         | one A2A context's conversation, in the harness the step agent runs on: it runs the input it is given and reports each run                                                   |
+
+The harness is the one role core does not implement: it is the contract
+(`src/contract/harness.ts`), and
+[`@dynamicagents/agents-harnesses`](https://github.com/dynamicagents/agents-harnesses)
+holds the harnesses. The example below runs on `think`.
 
 `SendMessage` reaches the host, which records the task and starts its workflow. Every
 word the gate hears comes from the host; a step agent speaks no A2A. A tenant with one
@@ -216,11 +224,15 @@ agent binds core's `OneStepWorkflow` and writes no pipeline:
 
 ```ts
 import { TaskHost } from "@dynamicagents/agents-core/task";
-import { StepAgent, ThinkSessionAgent } from "@dynamicagents/agents-core/agent";
+import { StepAgent } from "@dynamicagents/agents-core/agent";
+import {
+  ThinkSessionAgent,
+  thinkHarness
+} from "@dynamicagents/agents-harnesses/think";
 import {
   gatewayLogFields,
   workersAIModel
-} from "@dynamicagents/agents-core/model";
+} from "@dynamicagents/agents-harnesses/think/model";
 
 export { OneStepWorkflow } from "@dynamicagents/agents-core/workflow";
 
@@ -250,7 +262,7 @@ export class MyAgent extends StepAgent<Env> {
   }
 
   protected harness() {
-    return this.thinkHarness(MySession);
+    return thinkHarness(this, MySession);
   }
 }
 
@@ -269,15 +281,16 @@ export class MySession extends ThinkSessionAgent<Env> {
 ```
 
 **A context is a session.** The step agent runs each A2A `contextId` in a session of
-its own, so a thread's messages share one conversation. A caller's sessions take
-turns: each is a facet of the caller's step agent, and their turns run one at a time
-on its job loop, so while one thread's turn runs, the caller's other threads wait for
-it. Two callers never wait on each other. A gate that sends no `contextId` gets a new
-one per message, and a new session with it.
+its own, so a thread's messages share one conversation. Where a session lives is its
+harness's: a `think` session is a facet of the caller's step agent, whose turns take
+turns on its job loop, and a CLI's is an object with a container of its own. Two
+callers never wait on each other. A gate that sends no `contextId` gets a new one per
+message, and a new session with it.
 
 **An agent is its Definition.** The soul the model works by, its skills (Agent Skills
 folders) and the MCP servers it connects to. `definitionDefaults()` is the base, and the
-model edits the rest with core's tools: `definition_read`, `definition_set_soul`,
+model edits the rest with core's identity tools, which every harness offers it:
+`definition_read`, `definition_set_soul`,
 `definition_add_skill`, `definition_remove_skill`, `definition_add_mcp` and
 `definition_remove_mcp`. Each edit is kept over the defaults, so an unedited soul or
 default skill follows every deploy, an edited one keeps its edit, and a removed default
@@ -287,10 +300,10 @@ Skills checks, an MCP server that is not `https`. A session reads the Definition
 run starts, so an edit reaches each conversation from its next run. The step agent is
 the caller's, so is its Definition: one caller's edits never reach another's.
 
-**Memory.** With `memory` on, a caller's conversations share one memory, which the
-model reads in its context and writes with `set_context`. A write made from a copy
-another conversation has since changed is refused and shown what memory now reads, so
-neither erases the other.
+**Memory.** With `memory` on, a caller's conversations share one memory: files on the
+identity, which each session reads as a run starts and writes back through
+`memoryCommit`. A write made from a copy another conversation has since changed is
+refused with what memory now reads, so neither erases the other.
 
 **An agent stays on its harness.** A harness names its `kind`, and the first to open a
 session of a caller's step agent is the one it runs on: its memory and conversations
@@ -299,22 +312,22 @@ another kind, it opens no session. Each task fails, telling the person why, the 
 in flight when the object starts included, and the object logs an error as it starts.
 It runs again once deployed on its own harness. To run on another, deploy a new agent
 under a binding of its own, which starts empty. A step agent holding conversations from
-before a harness named its kind is on `think`, the one harness core shipped then.
+before a harness named its kind is on `think`, the one harness there was then.
 
 **A message to a busy session steers it.** A session is busy for a run: from the input
-that woke it until nothing it was given is left unread and no detached sub-agent it
-started is still out. An input that arrives meanwhile is read by the model at its next
-step boundary, and every task whose input the run took ends with the run, on the same
-reply. A message the gate sends onto an open task, rather than as a new one, is an
+that woke it until nothing it was given is left unread and no detached work it
+started is still out. An input that arrives meanwhile is taken into the run at its
+next step boundary, and every task whose input the run took ends with the run, on the
+same reply. A message the gate sends onto an open task, rather than as a new one, is an
 input to that task's job in the same way. Stopping one of a run's tasks stops the run,
 and cancels every task in it: the gate is told of each cancel it did not ask for. The
 session and what it said stay, and the next message starts a new run in it.
 
-**A run asks, and goes on.** Core gives the model `ask_user`: every question it needs
-answered in one call, which the host asks the caller. The call returns at once, the
-run goes on, and each answer is an input of its own, steered into the run like any
-other. A job holds as many requests open as it asks. Core also gives it
-`search_history` over the conversation's own full-text index. A choice always takes a
+**A run asks, and goes on.** Core defines `ask_user`, which every harness offers the
+model: every question it needs answered in one call, which the host asks the caller.
+The call returns at once, the run goes on, and each answer is an input of its own,
+steered into the run like any other. A job holds as many requests open as it asks. A
+choice always takes a
 typed answer too, and an answer that does not fit the questions is refused to the gate
 with why. A question naming an `artifact` and a `version` of it is an approval: it
 carries the artifact's id and a link to that version, the caller answers Approve, Reject
@@ -327,16 +340,13 @@ authority to read rather than to approve), and it is checked when the model call
 again that the artifact is still this identity's, so an agent widening the gate widens
 what may be asked and not what may be marked.
 
-A turn runs inside the object's alarm, which the runtime stops after fifteen minutes.
-A turn cut there is continued while its run is open, at the cost of the step in
-flight, so a turn holds only steps that finish within it: work that can run longer
-belongs outside it, in a detached sub-agent. A turn of a run that has ended is not
-recovered, and every tool it calls is refused.
+How long a turn may run, and what becomes of one the runtime cuts, are the harness's
+to say: its own README says how.
 
 What a job's `role` means, and what a retry should look at, are the agent's to say:
 `formatStepJobInput(job)` on the step agent briefs the model ahead of the input, and
-the session's `turnMetadata()` gives `beforeTurn` the job (`stepJobId`, `role`,
-`attempt`), to shape the tools a role may call.
+the input's metadata carries the job (`stepJobId`, `role`, `attempt`) to the harness,
+to shape the tools a role may call: `think` hands it to `beforeTurn`.
 
 **A pipeline of more steps** subclasses `TaskWorkflow` and names its own binding in
 `workflowBinding`:
@@ -436,52 +446,24 @@ the two A2A secrets, and the `ARTIFACTS` binding from step 5.
 
 ### 4. Delegate, if your agent delegates
 
-A sub-agent is a Think agent of its own — a `SubAgent` — dispatched through Think's
-agent tools. Describe it as a `SubAgentSpec`, bind the spec to a class, and list the
-class in the session's `getSubAgents()`; core offers the model one tool per sub-agent.
-
-```ts
-import type { SubAgentSpec } from "@dynamicagents/agents-core";
-import { SubAgent } from "@dynamicagents/agents-core/subagent";
-
-const RESEARCH: SubAgentSpec<{ task: string }> = {
-  name: "research",
-  description: "Look something up and report back.",
-  inputSchema: z.object({ task: z.string() }),
-  soul: "You research one question thoroughly.",
-  formatInput: ({ task }) => task
-};
-
-export class Researcher extends SubAgent<Env> {
-  static override spec = RESEARCH;
-  getModel() {
-    return workersAIModel(this.env, { modelId: "@cf/zai-org/glm-5.2" });
-  }
-}
-```
-
-**Awaited or detached, nothing in between.** A Think turn lives inside one invocation
-and is cut after at most fifteen minutes, and an awaited run in flight at the cut is
-lost. So a sub-agent that may run longer declares `detached: true`: the call returns at
-once, the session's run stays open while the sub-agent's is, and its result arrives
-as an input of the run that started it. Every other sub-agent is awaited and finishes
-inside the turn. A run ends on the turn that leaves no detached run open.
-
-`prepare` and `settle` bracket each run on the parent: acquire what the run needs and
-no model can supply, and release it once, on every terminal.
+Delegating is the harness's: a `think` session dispatches sub-agents, Think agents of
+their own (`SubAgent`, in `@dynamicagents/agents-harnesses/think`), and a CLI delegates
+however the CLI does. What core holds is the run around it. Work a run leaves going in
+the background keeps that run open, and its result is an input of the run that started
+it, so the job answers once, on the run's last word.
 
 ### 5. Wire the artifacts binding: it is required
 
 An agent writes documents for the person it works for, such as a plan to approve or a
-report, and a sub-agent narrates itself, whatever it says before a tool call being a
-note for the person following the task. Both are artifacts, served from the agent's own
+report, and a run narrates its work, such as what a sub-agent says before a tool call,
+in notes for the person following the task. Both are artifacts, served from the agent's own
 Worker under `/a/<kind>/<token>`, where the kind is `document` or `transcript`. A path
 naming no kind, or another than its token's, is redirected to the one it names.
 
 **An artifact is a git repository** on Cloudflare Artifacts, one per document, and each
 version is a commit. The identity owns its artifacts: `artifact_create`,
-`artifact_edit` and `artifact_read` are identity tools, so a Think session and a harness
-whose model runs in a CLI both have them, and every conversation of the identity can
+`artifact_edit` and `artifact_read` are identity tools, so a `think` session and a CLI
+harness both have them, and every conversation of the identity can
 edit what another one made. Where the tool server's scope reads the conversation's
 workspace (`readFile`), `artifact_create` takes a file's `path` instead of its
 `content`: UTF-8 text, up to 1 MiB. An edit names the version it was made from and is refused,
@@ -496,7 +478,7 @@ the page away, and its raw response carries the same sandbox as a CSP.
 otherwise, and a year at most. Edits do not extend it. The identity's retention sweep
 deletes the repository, and its links, signed to expire with it, stop opening.
 
-**A run's transcript is its session's own events.** A sub-agent's notes are the account
+**A run's transcript is its session's own events.** A run's notes are the account
 of what a run did, and a thread is the wrong place for dozens of them, so each is
 recorded on the session, and at a run's first note the step agent posts one link to them
 in their place, whatever harness ran it, as markdown reading `Transcript`. The link streams the notes live and ends with
@@ -565,17 +547,15 @@ see.
 
 ## Exports
 
-Each area is its own subpath, so importing the contract does not drag in Think, and the
-test harness cannot reach a production bundle.
+Each area is its own subpath, so importing the edge does not drag in the workflow, and
+the test harness cannot reach a production bundle.
 
 | Subpath                                   | What's in it                                                                                                                                                                                                                        |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@dynamicagents/agents-core`              | the plugin contract (`definePlugin`, `restrictTools`, `SubAgentSpec`), the `Harness` contract, env slices, `withAbort`, `truncateOutput`, `sha256Hex`                                                                               |
+| `@dynamicagents/agents-core`              | the `Harness` contract and the identity a session reads, env slices, `withAbort`, `truncateOutput`, `sha256Hex`                                                                                                                     |
 | `@dynamicagents/agents-core/task`         | `TaskHost`, the owner of a caller's A2A tasks, and `A2ACopy`                                                                                                                                                                        |
 | `@dynamicagents/agents-core/workflow`     | `TaskWorkflow` and its step helpers, `OneStepWorkflow`, the job and report types                                                                                                                                                    |
-| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ThinkSessionAgent`, core's tools (`ask_user`, `search_history`)                                                                                                                                                       |
-| `@dynamicagents/agents-core/subagent`     | `SubAgent`, the child a session dispatches                                                                                                                                                                                          |
-| `@dynamicagents/agents-core/model`        | `workersAIModel`, `catalogModel`, `gatewayLogFields`                                                                                                                                                                                |
+| `@dynamicagents/agents-core/agent`        | `StepAgent`, `ask_user`'s definition, and the identity tools every harness offers                                                                                                                                                   |
 | `@dynamicagents/agents-core/a2a`          | card signing, JWKS, gate-JWT verify, push notify, task store, executor                                                                                                                                                              |
 | `@dynamicagents/agents-core/worker`       | `createA2AWorker()`, `defineAgent()` — the whole zero-trust edge                                                                                                                                                                    |
 | `@dynamicagents/agents-core/alarm`        | many deadlines over one Durable Object alarm, for a plain `DurableObject`                                                                                                                                                           |
@@ -583,7 +563,7 @@ test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core/mcp`          | `mcpClient` — calling an MCP server from the Worker, over the official SDK                                                                                                                                                          |
 | `@dynamicagents/agents-core/mcp/server`   | `createToolServer()`: core's tools served over MCP to a harness whose model runs in a CLI, with a deployment's own beside them (`tools`, each a `ServedTool`), and `toolServerInstructions`, what it says of core's at `initialize` |
 | `@dynamicagents/agents-core/harness`      | `SessionRuns` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session on a plain Durable Object                                                                                                |
-| `@dynamicagents/agents-core/testing`      | VCR, scripted models, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                                                                                                       |
+| `@dynamicagents/agents-core/testing`      | VCR, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                                                                                                                        |
 | `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                                                                                                          |
 | `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                                                                                                          |
 
@@ -657,40 +637,13 @@ evicted instance still holds open.
 
 ## Plugins
 
-A capability is a plugin. Core never imports one — your agent installs it in
-`getPlugins()`, which keeps bundle size proportional to what you actually installed.
-The contract has Think's own shape: tools, actions and prompt blocks.
-
-```ts
-import { definePlugin } from "@dynamicagents/agents-core";
-
-export const scraper = (config: { apiKey: string }) =>
-  definePlugin({
-    name: "scraper",
-    tools: (ctx) => ({ fetch_page: fetchPageTool(config, ctx) }),
-    context: [
-      {
-        provider: { get: async () => "You can fetch a page and summarize it." }
-      }
-    ],
-    requires: { secrets: ["SCRAPER_API_KEY"] }
-  });
-```
-
-`tools` is synchronous, because Think's `getTools()` is. `actions` are Think actions:
-tools with an idempotency ledger, so a recovered turn never repeats a side effect. A
-plugin's blocks are namespaced under its name. A plugin that describes a sub-agent
-exports its `SubAgentSpec` as data; the agent binds it to a class.
-
-The agent assembles its plugins at DO start — never mid-request — and fails on a
-duplicate plugin name, a missing declared binding, or a `PLUGIN_CONTRACT_VERSION`
-mismatch; two plugins offering one tool fail the first turn. Because agents-core,
-agents-plugins and the apps on them ship from separate repos, one is always briefly behind; the
-version assert turns the skew into a readable sentence instead of a structural-type
-error several frames from its cause.
-
-`restrictTools(plugin, { allow })` narrows what an agent takes from a plugin — "my
-sub-agents can run a shell, I cannot" — while the plugin's `requires` still holds.
+A capability is a plugin, and plugins are the `think` harness's: a Think session
+installs them in `getPlugins()`. Their contract (`definePlugin`, `AgentPlugin`,
+`restrictTools`, `PLUGIN_CONTRACT_VERSION`) is in
+[`@dynamicagents/agents-harnesses/think`](https://github.com/dynamicagents/agents-harnesses),
+and the capabilities are in
+[`@dynamicagents/agents-plugins`](https://github.com/dynamicagents/agents-plugins). Core
+imports neither: a lint rule holds that line.
 
 ---
 
@@ -723,12 +676,10 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
   `127.0.0.1` at a port it picks, so a spec that writes artifacts adds
   `allowNetworkHosts: ["127.0.0.1"]`: a host without a port matches any.
 
-- **Fakes** — scripted streaming models, so a Think turn runs with no model call at
-  all. `scriptedModel(rule)` answers each call from the message that started the turn,
-  which is the shape that survives a task spanning several turns; `mockModel(...steps)`
-  plays a fixed sequence.
 - **Fixtures** — Ed25519 keypairs and a gate-JWT signer, so the zero-trust path is
-  exercisable end to end without a real gate.
+  exercisable end to end without a real gate. The model fakes a Think turn runs on,
+  `scriptedModel` and `mockModel`, are the `think` harness's, in
+  `@dynamicagents/agents-harnesses/think/testing`.
 - **`createAgentHarness`** — the assembly of all of the above: send one A2A turn the
   way a gate does, and capture what comes back.
 
@@ -758,13 +709,14 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 - **Prompt copy of any kind.** Not a soul, not a user-facing failure message: the
   host's `copy` is abstract, because a run must never execute under an identity
   nobody chose.
-- **A loop.** Think runs the turn. Core adds the task host, the workflow, the step
-  job and the session's runs around it.
+- **A loop.** A harness runs the turn, and core holds none of them: they are in
+  agents-harnesses. Core adds the task host, the workflow, the step job and the
+  session's runs around it.
 - **Numbers.** Model ids, compaction thresholds, output ceilings are the agent's.
   There are no budgets: the gate cancels a task that has not settled within the
   hour.
-- **A model fallback.** A transient failure is retried by the AI SDK and an
-  interrupted turn is continued by Think's recovery.
+- **A model fallback.** Retrying a model, and continuing an interrupted turn, are the
+  harness's.
 - Browser tools, shell, a workspace backend. All optional → plugins.
 
 ---
@@ -775,12 +727,14 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 - **Bindings:** `AI`, per tenant a task host, its workflow and its step agents,
   `ARTIFACTS` (a Cloudflare Artifacts namespace)
 - **Secrets:** `A2A_SIGNING_KEY`, `GATE_ORIGINS`
-- **Peers, never bundled:** `@cloudflare/think`, `@cloudflare/computer`, `agents`, `ai`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` for `/mcp/server` only
+- **Peers, never bundled:** `agents`, `ai`, `@modelcontextprotocol/client`, and
+  `@modelcontextprotocol/server` for `/mcp/server` only. A harness's own peers come
+  with agents-harnesses, such as `@cloudflare/think` for `think`
 
-That last point is not stylistic: two copies of `agents` in one Worker breaks the
-`Session` / `SessionMessage` types and every `instanceof`. For local development
-across the three repos use `file:` overrides, or `npm pack` plus a tarball install —
-**not `npm link`**, which duplicates peer dependencies.
+That last point is not stylistic: two copies of `agents` in one Worker breaks its
+types and every `instanceof`. For local development across the repos use `file:`
+overrides, or `npm pack` plus a tarball install — **not `npm link`**, which
+duplicates peer dependencies.
 
 ---
 

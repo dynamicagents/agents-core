@@ -25,7 +25,7 @@ import type { Definition } from "../contract/identity.js";
 import worker, {
   FAKE_TENANT,
   TEST_SOUL,
-  THINK_TENANT,
+  ONE_STEP_TENANT,
   fakeSessionName,
   type TestEnv
 } from "../../test/worker.js";
@@ -41,7 +41,7 @@ const ENDPOINT = "https://tools.test/mcp";
 const server = createToolServer();
 
 const BINDING: Record<string, string> = {
-  [THINK_TENANT]: "TEST_AGENT",
+  [ONE_STEP_TENANT]: "TEST_AGENT",
   [FAKE_TENANT]: "FAKE_AGENT"
 };
 
@@ -168,7 +168,7 @@ describe("the tool server", () => {
 
   it("names what it offers", async () => {
     const { harness, contextId, scope, first } =
-      await conversation(THINK_TENANT);
+      await conversation(ONE_STEP_TENANT);
     using _ = harness.interceptGate();
     const task = await harness.send(first, { contextId });
     await harness.waitForTerminal(task.id);
@@ -195,7 +195,7 @@ describe("the tool server", () => {
 
   it("serves a deployment's own tools beside core's, with the call's scope", async () => {
     const { harness, contextId, scope, first } =
-      await conversation(THINK_TENANT);
+      await conversation(ONE_STEP_TENANT);
     using _ = harness.interceptGate();
     const task = await harness.send(first, { contextId });
     await harness.waitForTerminal(task.id);
@@ -254,7 +254,7 @@ describe("the tool server", () => {
 
   it("reads the Definition through core's own client", async () => {
     const { harness, contextId, scope, first } =
-      await conversation(THINK_TENANT);
+      await conversation(ONE_STEP_TENANT);
     using _ = harness.interceptGate();
     const task = await harness.send(first, { contextId });
     await harness.waitForTerminal(task.id);
@@ -273,7 +273,7 @@ describe("the tool server", () => {
 
   it("makes, edits and reads an artifact, and refuses an edit from a stale version", async () => {
     const { harness, contextId, scope, first } =
-      await conversation(THINK_TENANT);
+      await conversation(ONE_STEP_TENANT);
     using _ = harness.interceptGate();
     const task = await harness.send(first, { contextId });
     await harness.waitForTerminal(task.id);
@@ -326,7 +326,7 @@ describe("the tool server", () => {
 
   it("takes an artifact's document from a file when the scope reads the workspace", async () => {
     const { harness, contextId, scope, first } =
-      await conversation(THINK_TENANT);
+      await conversation(ONE_STEP_TENANT);
     using _ = harness.interceptGate();
     const task = await harness.send(first, { contextId });
     await harness.waitForTerminal(task.id);

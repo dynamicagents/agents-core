@@ -10,7 +10,7 @@ import { z } from "zod";
 
 /**
  * The tools core gives every agent. None of them is prompt copy: each is a
- * protocol fact (asking the caller, reading history), described once.
+ * protocol fact (asking the caller), described once.
  */
 
 const nonBlank = (label: string) =>
@@ -128,8 +128,8 @@ export const ASK_USER_DESCRIPTION =
   "Ask the person you are working for, and stop. Put every question you need answered now in this one call: they answer them together, and the answers arrive as a message of their own. Give each option a short label, say what it means in its description, and show it in an example when seeing it helps. Use it when you cannot go on well without a decision or a fact only they have, not to announce what you are about to do, and not to confirm what you already know.";
 
 /**
- * Ask the person the task is for. The definition alone: an agent offers it
- * through {@link askUserToolFor}, which records the question.
+ * Ask the person the task is for. The definition alone: a harness offers it
+ * with an `execute` that records the question, and answers {@link ASKED}.
  */
 export const askUserTool: Tool<AskUserInput> = tool({
   description: ASK_USER_DESCRIPTION,
@@ -216,81 +216,4 @@ export function expiredRequestText(request: HitlRequestData): string {
 /** What a request asks, in a line: its prompt, or its first question. */
 function requestTitle(request: HitlRequestData): string {
   return request.prompt ?? request.questions[0]?.prompt ?? "";
-}
-
-/**
- * `ask_user` as an agent offers it: each `artifact` checked when the model
- * calls it, and the question recorded by `ask`, keyed by the call. A refused
- * one fails the call, and the model reads the error and carries on.
- *
- * It returns {@link ASKED} at once and the run goes on: the task parks on the
- * question, and the answer arrives as an input of its own, steered in if the
- * run is still going. `needsApproval` would park the submission instead,
- * which holds the run.
- */
-export function askUserToolFor(
-  mayAskApproval: (artifact: string, version: string) => Promise<boolean>,
-  ask: (input: AskUserInput, toolCallId: string) => Promise<void>
-): typeof askUserTool {
-  return {
-    ...askUserTool,
-    execute: async (input: AskUserInput, { toolCallId }) => {
-      await ask(input, toolCallId);
-      return ASKED;
-    },
-    inputSchema: askUserInputSchema.superRefine(async ({ questions }, ctx) => {
-      for (const [i, q] of questions.entries()) {
-        // A version left out is the schema's own refusal, above.
-        if (q.artifact === undefined || q.version === undefined) continue;
-        if (!(await mayAskApproval(q.artifact, q.version))) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["questions", i, "artifact"],
-            message: UNAPPROVABLE_ARTIFACT
-          });
-        }
-      }
-    })
-  };
-}
-
-// --- search_history ----------------------------------------------------------
-
-export const SEARCH_HISTORY_TOOL_NAME = "search_history";
-
-/** One hit, as the model reads it. */
-export interface HistoryHit {
-  role: string;
-  content: string;
-  createdAt?: string;
-}
-
-/**
- * Full-text search over this conversation's own history, compacted rows
- * included — compaction folds rows into a summary for the prompt and keeps
- * them in storage, so an old detail is still findable here.
- */
-export function searchHistoryTool(
-  search: (query: string, limit: number) => Promise<HistoryHit[]>
-): Tool<{ query: string; limit?: number }> {
-  return tool({
-    description:
-      "Search everything said earlier in this conversation with the caller, including what has scrolled out of view. Use it before asking the caller something they may already have told you.",
-    inputSchema: z.object({
-      query: nonBlank("query").describe(
-        "Words to look for. Matches whole words, not meaning."
-      ),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(50)
-        .optional()
-        .describe("How many matches to return. Defaults to 10.")
-    }),
-    execute: async ({ query, limit }) => {
-      const hits = await search(query, limit ?? 10);
-      return hits.length > 0 ? hits : "Nothing earlier matches that.";
-    }
-  });
 }

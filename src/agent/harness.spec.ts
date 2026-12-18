@@ -14,7 +14,7 @@ import { harnessChanged } from "./harness-pin.js";
 import { UNAPPROVABLE_ARTIFACT } from "./tools.js";
 import worker, {
   FAKE_TENANT,
-  THINK_TENANT,
+  ONE_STEP_TENANT,
   fakeSessionName,
   type TestEnv
 } from "../../test/worker.js";
@@ -22,8 +22,8 @@ import worker, {
 /**
  * What a step agent does with a run, whatever loop runs it: through the A2A
  * edge, on the default workflow and a fake harness scripted by each input's
- * text (`FakeSession` in `test/worker.ts`). What the `think` session does
- * inside a run is `./session.spec.ts`'s.
+ * text (`FakeSession` in `test/worker.ts`). What a harness does inside a run
+ * is its own package's to test, agents-harnesses for every harness there.
  */
 
 const testEnv = env as unknown as TestEnv;
@@ -519,7 +519,7 @@ describe("the default workflow", () => {
     const ran: string[] = [];
     for (const [name, text, reply] of [
       [FAKE_TENANT, "plain", "plain"],
-      [THINK_TENANT, "echo:thought", "thought"]
+      [ONE_STEP_TENANT, "echo:thought", "thought"]
     ] as const) {
       const { harness } = tenant(name);
       using _ = harness.interceptGate();
