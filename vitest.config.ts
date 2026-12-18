@@ -54,8 +54,8 @@ export default defineConfig({
                 GATE_ORIGINS: JSON.stringify([GATE_ORIGIN])
               }
             },
-            // Workers AI has no local mode, and left unset the pool opens a
-            // remote connection per test file. No harness here runs a model.
+            // The suite runs on local bindings only: left unset, the pool opens
+            // a remote connection per test file for a binding with no local mode.
             remoteBindings: false
           })
         ],

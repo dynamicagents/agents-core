@@ -442,8 +442,9 @@ params name its own step agent. The session class takes no binding and no migrat
 tag, because a facet lives in its step agent's storage, but the Worker exports it
 under its own class name: that name is how the step agent finds it.
 
-`Env` here is your generated one, and every class constrains it to `CoreEnv` — `AI`,
-the two A2A secrets, and the `ARTIFACTS` binding from step 5.
+`Env` here is your generated one, and every class constrains it to `CoreEnv`: the two
+A2A secrets, and the `ARTIFACTS` binding from step 5. Core runs no model, so it requires
+no `AI` binding; the harness that runs one does, as `think`'s model does.
 
 ### 4. Delegate, if your agent delegates
 
@@ -725,8 +726,9 @@ The harness both predecessor agents grew, shipped so you don't grow it a third t
 ## Requirements
 
 - **Node** ≥ 24 (for build and test only — the package itself runs on workerd)
-- **Bindings:** `AI`, per tenant a task host, its workflow and its step agents,
-  `ARTIFACTS` (a Cloudflare Artifacts namespace)
+- **Bindings:** per tenant a task host, its workflow and its step agents, and
+  `ARTIFACTS` (a Cloudflare Artifacts namespace). A harness's own come with it, such
+  as `AI` for the model a `think` session runs
 - **Secrets:** `A2A_SIGNING_KEY`, `GATE_ORIGINS`
 - **Peers, never bundled:** `agents`, `ai`, `@modelcontextprotocol/client`, and
   `@modelcontextprotocol/server` for `/mcp/server` only. A harness's own peers come

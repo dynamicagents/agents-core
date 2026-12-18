@@ -14,10 +14,6 @@
   // others).
   "compatibility_flags": ["nodejs_compat"],
 
-  // `CoreEnv` requires it. Nothing in the suite calls it: no harness here runs
-  // a model, and `vitest.config.ts` keeps the binding local.
-  "ai": { "binding": "AI" },
-
   "durable_objects": {
     "bindings": [
       // The task host the edge addresses, and the step agents its pipeline
