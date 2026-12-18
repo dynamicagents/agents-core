@@ -11,10 +11,11 @@ A harness runs the turn, and an agent runs exactly one: `think` on
 [`@cloudflare/think`](https://www.npmjs.com/package/@cloudflare/think), or a CLI such as
 Claude Code or Codex in a container, from
 [`agents-harnesses`](https://github.com/dynamicagents/agents-harnesses). Core holds the
-contract a harness implements, and everything you cannot choose not to have.
+contract a harness implements, and everything you cannot choose not to have. An agent
+installs core and the harnesses beside it, since core imports none:
 
 ```bash
-npm install @dynamicagents/agents-core
+npm install @dynamicagents/agents-core @dynamicagents/agents-harnesses
 ```
 
 > The agent side of Dynamic Agents:
@@ -216,7 +217,7 @@ state:
 The harness is the one role core does not implement: it is the contract
 (`src/contract/harness.ts`), and
 [`@dynamicagents/agents-harnesses`](https://github.com/dynamicagents/agents-harnesses)
-holds the harnesses. The example below runs on `think`.
+holds the harnesses, installed beside core. The example below runs on `think`.
 
 `SendMessage` reaches the host, which records the task and starts its workflow. Every
 word the gate hears comes from the host; a step agent speaks no A2A. A tenant with one
