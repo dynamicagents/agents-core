@@ -201,11 +201,6 @@ export abstract class StepAgent<
         `${this.constructor.name}'s definitionDefaults: ${problem}`
       );
     }
-    // Conversations from before a harness named its kind are `think`'s, the
-    // one harness there was then, so the identity stays on it.
-    if (this.harnessPin.kind() === null && this.ledger.hasContexts()) {
-      this.harnessPin.claim(UNPINNED_HARNESS);
-    }
     const pinned = this.harnessPin.kind();
     const { kind } = this.harness();
     const refused =
@@ -1249,12 +1244,6 @@ export abstract class StepAgent<
     }
   }
 }
-
-/**
- * The kind an identity from before the pin is pinned to: the `think` harness's,
- * as stored in every such identity, so it never changes.
- */
-const UNPINNED_HARNESS = "think";
 
 /** The progress key of a refused harness's sentence, so a retry posts it once. */
 const HARNESS_REFUSED_KEY = "harness-refused";

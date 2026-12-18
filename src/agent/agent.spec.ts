@@ -310,8 +310,7 @@ function seedJob(instance: TestAgent, workflowId: string): StepJob {
     host: { binding: "TEST_HOST", name: instance.name },
     agent: { binding: "TEST_AGENT", name: instance.name }
   };
-  // As opening its session would: an identity holding contexts and no pin is
-  // taken for one from before the pin, which was `think`'s.
+  // As opening its session would have.
   instance.harnessPin.claim(SCRIPTED_HARNESS);
   instance.ledger.accept(job, job.input);
   instance.ledger.endOp(`stepjob:${job.stepJobId}`, null);

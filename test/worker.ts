@@ -1677,12 +1677,6 @@ export class FakeAgent extends StepAgent<TestEnv> {
     return this.harnessPin.kind();
   }
 
-  /** Forget the pin, as an identity from before there was one has none. */
-  async debugUnpin(): Promise<void> {
-    this.harnessPin.kind();
-    this.sql`DELETE FROM da_harness_pin`;
-  }
-
   /** Every context the fake harness was asked to open, in order. */
   async debugOpened(): Promise<string[]> {
     this.sql`CREATE TABLE IF NOT EXISTS test_opened (context_id TEXT NOT NULL)`;

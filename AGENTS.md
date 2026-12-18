@@ -143,9 +143,6 @@ the loop it runs on through `Harness` (`src/contract/harness.ts`) and nothing el
 the harnesses build on core, and the plugins on them. The `no-restricted-imports`
 rule in `eslint.config.js` names `@cloudflare/think`, agents-harnesses and
 agents-plugins, so the line holds in review and not only in the dependency list.
-The one trace of a harness core keeps is a stored value: an identity whose contexts
-began before a harness named its kind is pinned to `think` (`UNPINNED_HARNESS` in
-`src/agent/agent.ts`), the one harness there was then.
 
 **`/mcp` wraps `@modelcontextprotocol/client` and re-exports none of it.** The
 protocol is the SDK's; the subpath adds only what a tool needs on top — a failure

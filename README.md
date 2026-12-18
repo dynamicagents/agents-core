@@ -312,8 +312,7 @@ are in that harness's format, and no harness reads another's. Deployed on a harn
 another kind, it opens no session. Each task fails, telling the person why, the work
 in flight when the object starts included, and the object logs an error as it starts.
 It runs again once deployed on its own harness. To run on another, deploy a new agent
-under a binding of its own, which starts empty. A step agent holding conversations from
-before a harness named its kind is on `think`, the one harness there was then.
+under a binding of its own, which starts empty.
 
 **A message to a busy session steers it.** A session is busy for a run: from the input
 that woke it until nothing it was given is left unread and no detached work it

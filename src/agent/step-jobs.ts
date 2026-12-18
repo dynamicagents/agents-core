@@ -794,12 +794,6 @@ export class StepJobs {
       WHERE state != 'ended'`.map((r) => r.step_job_id);
   }
 
-  /** Whether any context has had a session. */
-  hasContexts(): boolean {
-    this.#ensure();
-    return this.sql`SELECT 1 FROM da_step_contexts LIMIT 1`.length > 0;
-  }
-
   bindContext(contextId: string, session: string): void {
     this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_step_contexts (context_id, session)
