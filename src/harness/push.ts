@@ -103,20 +103,32 @@ export class SessionEventOutbox {
   readonly #options: SessionEventOutboxOptions;
   /** Pushes made at once, chained so they land in order. */
   #pushes: Promise<void> = Promise.resolve();
+  /** Pushes chained and not yet settled. */
+  #inFlight = 0;
 
   constructor(options: SessionEventOutboxOptions) {
     this.#options = options;
     this.job = options.job ?? "session:push";
   }
 
-  /** Push what is unsent, with the retry queued first. Throws nothing. */
+  /**
+   * Push what is unsent, with the retry queued first. Throws nothing.
+   *
+   * Owed while a push is in flight, the push is chained behind it and not
+   * waited on: the push in flight may be waiting on the very call that owes
+   * this one, a receiver calling back into the session while it takes the
+   * events (a step agent stopping a failed job's other run does). Waiting
+   * would never return.
+   */
   async owe(): Promise<void> {
     await this.#schedule(0);
-    await this.#push().catch((err: unknown) =>
+    const behind = this.#inFlight > 0;
+    const pushed = this.#push().catch((err: unknown) =>
       console.warn("[session] events not pushed, left to the retry", {
         err: String(err)
       })
     );
+    if (!behind) await pushed;
   }
 
   /**
@@ -159,6 +171,7 @@ export class SessionEventOutbox {
   }
 
   #push(): Promise<void> {
+    this.#inFlight++;
     const pushed = this.#pushes.then(async () => {
       const session = this.#options.session();
       if (session === undefined) {
@@ -173,7 +186,10 @@ export class SessionEventOutbox {
       });
     });
     // The next push waits for this one, not on its outcome.
-    this.#pushes = pushed.catch(() => {});
+    const settled = () => {
+      this.#inFlight--;
+    };
+    this.#pushes = pushed.then(settled, settled);
     return pushed;
   }
 }

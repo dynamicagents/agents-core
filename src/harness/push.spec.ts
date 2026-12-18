@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { LifecycleJobContext, LifecycleJobs } from "../alarm/index.js";
-import type { HarnessAddress } from "../contract/harness.js";
+import type { HarnessAddress, HarnessEvent } from "../contract/harness.js";
 import type { TestEnv } from "../../test/worker.js";
 import {
   SESSION_PUSH_RETRY,
@@ -133,6 +133,37 @@ describe("a session's events", () => {
       await outbox.run(due(SESSION_PUSH_RETRY.maxAttempts - 1));
       expect(pushed).toHaveLength(queued);
       expect(runs.unsent(100)).toHaveLength(2);
+    });
+  });
+
+  it("owed while a push is in flight, go after it without waiting on it", async () => {
+    await withRuns(async (runs) => {
+      const reportTo = { binding: "CALLS_BACK", name: "r" };
+      const runId = noted(runs, reportTo, "n1");
+      const received: string[][] = [];
+      // A receiver that, taking the first batch, records another event and
+      // owes it, as a step agent does when it stops a failed job's other run:
+      // its call reaches the session while the session's push waits on it.
+      const receiver = {
+        __unsafe_ensureInitialized: async () => {},
+        harnessEvents: async (_session: string, events: HarnessEvent[]) => {
+          received.push(
+            events.map((e) => (e.type === "note" ? e.key : e.type))
+          );
+          if (received.length > 1) return;
+          note(runs, runId, "n2");
+          await outbox.owe();
+        }
+      };
+      const outbox = new SessionEventOutbox({
+        runs,
+        env: { CALLS_BACK: { idFromName: String, get: () => receiver } },
+        session: () => "s",
+        jobs: recordedJobs().jobs
+      });
+      await outbox.owe();
+      expect(received).toEqual([["run-start", "n1"], ["n2"]]);
+      expect(runs.unsent(100)).toEqual([]);
     });
   });
 
