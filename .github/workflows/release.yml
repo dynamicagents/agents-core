@@ -1,6 +1,6 @@
 name: Release
 
-# The protocol, and the reason behind each of its guards, is dev-agents'
+# The protocol, and the reason behind each of its guards, is devkit's
 # `.github/workflows/npm-release.yml`. This file keeps what a called workflow
 # cannot: the trigger, and its own name, which is the one this package's npm
 # trusted publisher validates.
@@ -19,4 +19,4 @@ jobs:
     permissions:
       contents: write
       id-token: write
-    uses: dynamicagents/dev-agents/.github/workflows/npm-release.yml@main
+    uses: dynamicagents/devkit/.github/workflows/npm-release.yml@main
