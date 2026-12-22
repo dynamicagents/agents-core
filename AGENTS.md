@@ -69,7 +69,7 @@ a commit carrying that version, `.github/workflows/release.yml` calls the train'
 release protocol, which publishes it to npm over OIDC and only then cuts the tag.
 The bump is the decision to ship, and `prepack` and `prepublishOnly` are the last
 gate a tarball passes before it is immutable on the registry. The protocol is
-dev-agents' `.github/workflows/npm-release.yml`, and its comments hold the rest.
+devkit's `.github/workflows/npm-release.yml`, and its comments hold the rest.
 
 The release gate reads the **registry**, not the commit log — it asks whether
 `name@version` is already published — so a merge of many commits and one bump
