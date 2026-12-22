@@ -4,6 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { RUN_ABORTED, type HarnessEvent } from "../contract/harness.js";
 import type { TestEnv } from "../../test/worker.js";
 import { TASK_RETENTION_MS } from "../ledger.js";
+import { sqlOf } from "../storage/index.js";
 import { sessionRunsOn } from "./push.js";
 import type { SessionRuns } from "./session-runs.js";
 
@@ -322,5 +323,20 @@ describe("events", () => {
       // The run's end is not sent yet, so it stays.
       expect(runs.events(0, 100).map((e) => e.type)).toEqual(["run-end"]);
     });
+  });
+});
+
+describe("the owner of a session's run tables", () => {
+  // A renamed owner starts over at its first step, on tables already changed.
+  it("is the name released", async () => {
+    const stub = testEnv.SCRIPTED_SESSION.getByName(
+      `runs:${crypto.randomUUID()}`
+    );
+    const owners = await runInDurableObject(stub, (_instance, { storage }) => {
+      sessionRunsOn(storage);
+      return sqlOf(storage)<{ owner: string }>`
+        SELECT owner FROM da_schema`.map((r) => r.owner);
+    });
+    expect(owners).toEqual(["da_harness_runs"]);
   });
 });

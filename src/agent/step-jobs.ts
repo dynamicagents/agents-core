@@ -1,5 +1,11 @@
 import type { HitlRequestData } from "@dynamicagents/g2a-protocol";
-import { isTerminalState, type Sql, type Transaction } from "../ledger.js";
+import { isTerminalState } from "../ledger.js";
+import {
+  applySteps,
+  sqlOf,
+  type Sql,
+  type TableStep
+} from "../storage/index.js";
 import type {
   CompleteOutcome,
   JobEvent,
@@ -37,11 +43,6 @@ import type {
  *    task's settle hook. The workflow retries a failed step as soon as its
  *    report lands, and the retry would otherwise run beside the run it failed
  *    in; the hook releases what that run's work runs in.
- *
- * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: a caller's
- * object keeps these rows across every version of this code. So the schema may
- * only grow in ways that statement already covers — a changed or added column
- * needs a versioned migration.
  */
 
 /** What an operation carries to its session. */
@@ -86,8 +87,6 @@ interface StoredJob {
   context_id: string;
   state: string;
   job_json: string | null;
-  request_json: string | null;
-  answer_json: string | null;
 }
 
 interface StoredOp {
@@ -100,21 +99,9 @@ interface StoredOp {
   run_id: string | null;
 }
 
-export class StepJobs {
-  #ensured = false;
-
-  constructor(
-    private readonly sql: Sql,
-    private readonly transaction: Transaction
-  ) {}
-
-  /**
-   * Run before the first statement rather than at construction: an agent builds
-   * this in a field initializer, before its storage is usable.
-   */
-  #ensure(): void {
-    if (this.#ensured) return;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_jobs (
+const STEPS: readonly TableStep[] = [
+  (sql) => {
+    sql`CREATE TABLE IF NOT EXISTS da_step_jobs (
       step_job_id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL DEFAULT '',
       context_id TEXT NOT NULL DEFAULT '',
@@ -127,16 +114,16 @@ export class StepJobs {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_step_jobs_task
+    sql`CREATE INDEX IF NOT EXISTS da_step_jobs_task
       ON da_step_jobs (task_id, state)`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_reports (
+    sql`CREATE TABLE IF NOT EXISTS da_step_job_reports (
       step_job_id TEXT NOT NULL,
       n INTEGER NOT NULL,
       report_json TEXT NOT NULL,
       sent INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (step_job_id, n)
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_ops (
+    sql`CREATE TABLE IF NOT EXISTS da_step_job_ops (
       operation_id TEXT PRIMARY KEY,
       step_job_id TEXT NOT NULL,
       context_id TEXT NOT NULL,
@@ -147,42 +134,42 @@ export class StepJobs {
       fold_order INTEGER,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_step_job_ops_job
+    sql`CREATE INDEX IF NOT EXISTS da_step_job_ops_job
       ON da_step_job_ops (step_job_id, state)`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_step_job_ops_run
+    sql`CREATE INDEX IF NOT EXISTS da_step_job_ops_run
       ON da_step_job_ops (context_id, run_id)`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_contexts (
+    sql`CREATE TABLE IF NOT EXISTS da_step_contexts (
       context_id TEXT PRIMARY KEY,
       session TEXT NOT NULL UNIQUE,
       cursor INTEGER NOT NULL DEFAULT 0
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_cancels (
+    sql`CREATE TABLE IF NOT EXISTS da_step_job_cancels (
       step_job_id TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_requests (
+    sql`CREATE TABLE IF NOT EXISTS da_step_job_requests (
       request_id TEXT PRIMARY KEY,
       step_job_id TEXT NOT NULL,
       request_json TEXT NOT NULL,
       state TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_step_job_requests_job
+    sql`CREATE INDEX IF NOT EXISTS da_step_job_requests_job
       ON da_step_job_requests (step_job_id, state)`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_job_joins (
+    sql`CREATE TABLE IF NOT EXISTS da_step_job_joins (
       step_job_id TEXT NOT NULL,
       message_id TEXT NOT NULL,
       ran INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (step_job_id, message_id)
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_task_hooks (
+    sql`CREATE TABLE IF NOT EXISTS da_step_task_hooks (
       task_id TEXT PRIMARY KEY,
       state INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     )`;
     // A run's start, read from its `run-start`, for the link to its transcript.
     // A run id is its session's, so a context's.
-    this.sql`CREATE TABLE IF NOT EXISTS da_step_runs (
+    sql`CREATE TABLE IF NOT EXISTS da_step_runs (
       context_id TEXT NOT NULL,
       run_id TEXT NOT NULL,
       start_seq INTEGER NOT NULL,
@@ -191,15 +178,29 @@ export class StepJobs {
       PRIMARY KEY (context_id, run_id)
     )`;
     // A transcript link names its run alone.
-    this.sql`CREATE INDEX IF NOT EXISTS da_step_runs_run
+    sql`CREATE INDEX IF NOT EXISTS da_step_runs_run
       ON da_step_runs (run_id)`;
-    this.#ensured = true;
+  },
+  // Unread since each request became a row of `da_step_job_requests`, and each
+  // submission one of `da_step_job_ops`.
+  (sql) => {
+    sql`ALTER TABLE da_step_jobs DROP COLUMN submission_id`;
+    sql`ALTER TABLE da_step_jobs DROP COLUMN request_json`;
+    sql`ALTER TABLE da_step_jobs DROP COLUMN answer_json`;
+  }
+];
+
+export class StepJobs {
+  private readonly sql: Sql;
+
+  constructor(private readonly storage: DurableObjectStorage) {
+    applySteps(storage, "da_step_jobs", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   // --- jobs ----------------------------------------------------------------
 
   #stored(stepJobId: string): StoredJob | null {
-    this.#ensure();
     return (
       this.sql<StoredJob>`
         SELECT * FROM da_step_jobs WHERE step_job_id = ${stepJobId}`[0] ?? null
@@ -227,8 +228,7 @@ export class StepJobs {
    * write, so no job is open without one. Idempotent on the job's id.
    */
   accept(job: StepJob, text: string): JobRow {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const now = Date.now();
       const rows = this.sql<{
         step_job_id: string;
@@ -256,7 +256,6 @@ export class StepJobs {
    * start leaves this, and the start then finds it and starts nothing.
    */
   tombstone(stepJobId: string): void {
-    this.#ensure();
     const now = Date.now();
     this.sql`INSERT OR IGNORE INTO da_step_jobs
       (step_job_id, state, created_at, updated_at)
@@ -270,8 +269,7 @@ export class StepJobs {
    * `report`.
    */
   markWorking(stepJobId: string): { closed: boolean; report: number | null } {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const woke = this.sql<{ step_job_id: string }>`
         UPDATE da_step_jobs SET state = 'working', updated_at = ${Date.now()}
         WHERE step_job_id = ${stepJobId} AND state = 'idle'
@@ -296,8 +294,7 @@ export class StepJobs {
    * yet sent is dropped in the same write.
    */
   cancel(stepJobId: string): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const rows = this.sql<{ step_job_id: string }>`
         UPDATE da_step_jobs
         SET state = 'canceled', updated_at = ${Date.now()}
@@ -316,8 +313,7 @@ export class StepJobs {
    * nothing twice: an event is read again after an eviction.
    */
   ask(stepJobId: string, request: HitlRequestData): number | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       if (this.closed(stepJobId)) return null;
       const rows = this.sql<{ request_id: string }>`
         INSERT OR IGNORE INTO da_step_job_requests
@@ -336,8 +332,7 @@ export class StepJobs {
    * on. Answers the report's number, or `null` for a job not working.
    */
   idle(stepJobId: string, reply: string): number | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const rows = this.sql<{ step_job_id: string }>`
         UPDATE da_step_jobs SET state = 'idle', updated_at = ${Date.now()}
         WHERE step_job_id = ${stepJobId} AND state = 'working'
@@ -359,8 +354,7 @@ export class StepJobs {
    * report that says so. The reply is the one its last `idle` report carried.
    */
   complete(stepJobId: string): CompleteOutcome {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       if (this.openRequests(stepJobId).length > 0) return { done: false };
       if (this.liveOps(stepJobId).length > 0) return { done: false };
       const rows = this.sql<{ step_job_id: string }>`
@@ -389,7 +383,6 @@ export class StepJobs {
     requestId: string,
     state: Exclude<RequestState, "pending">
   ): HitlRequestData | null {
-    this.#ensure();
     const row = this.sql<{ request_json: string }>`
       UPDATE da_step_job_requests SET state = ${state}
       WHERE request_id = ${requestId} AND step_job_id = ${stepJobId}
@@ -403,7 +396,6 @@ export class StepJobs {
     stepJobId: string,
     requestId: string
   ): { request: HitlRequestData; state: RequestState } | null {
-    this.#ensure();
     const row = this.sql<{ request_json: string; state: string }>`
       SELECT request_json, state FROM da_step_job_requests
       WHERE request_id = ${requestId} AND step_job_id = ${stepJobId}`[0];
@@ -417,14 +409,12 @@ export class StepJobs {
 
   /** A joined message the workflow handed the job, whether or not it runs. */
   handedJoin(stepJobId: string, messageId: string): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_step_job_joins (step_job_id, message_id)
       VALUES (${stepJobId}, ${messageId})`;
   }
 
   /** A joined message reached the model: a run took it in. */
   ranJoin(stepJobId: string, messageId: string): void {
-    this.#ensure();
     this.sql`UPDATE da_step_job_joins SET ran = 1
       WHERE step_job_id = ${stepJobId} AND message_id = ${messageId}`;
   }
@@ -434,7 +424,6 @@ export class StepJobs {
    * on a job already ended, or withdrawn with the run that ended it.
    */
   unrunJoins(stepJobId: string): string[] {
-    this.#ensure();
     return this.sql<{ message_id: string }>`
       SELECT message_id FROM da_step_job_joins
       WHERE step_job_id = ${stepJobId} AND ran = 0`.map((r) => r.message_id);
@@ -442,7 +431,6 @@ export class StepJobs {
 
   /** The ids of the requests a job still waits on, oldest first. */
   openRequests(stepJobId: string): string[] {
-    this.#ensure();
     return this.sql<{ request_id: string }>`
       SELECT request_id FROM da_step_job_requests
       WHERE step_job_id = ${stepJobId} AND state = 'pending'
@@ -454,8 +442,7 @@ export class StepJobs {
    * report's number, or `null` when the job had already ended.
    */
   fail(stepJobId: string, error: string): number | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const rows = this.sql<{ step_job_id: string }>`
         UPDATE da_step_jobs SET state = 'failed', updated_at = ${Date.now()}
         WHERE step_job_id = ${stepJobId}
@@ -468,7 +455,6 @@ export class StepJobs {
 
   /** Every job still open, each as the workflow started it. */
   openJobs(): StepJob[] {
-    this.#ensure();
     return this.sql<StoredJob>`
       SELECT * FROM da_step_jobs
       WHERE state IN ('submitted', 'working', 'idle')
@@ -482,7 +468,6 @@ export class StepJobs {
    * them: what a start fails.
    */
   orphans(): string[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string }>`
       SELECT step_job_id FROM da_step_jobs j
       WHERE state IN ('submitted', 'working')
@@ -494,7 +479,6 @@ export class StepJobs {
 
   /** A task's jobs with an operation whose run has not ended, open or not. */
   liveJobsOf(taskId: string): string[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string }>`
       SELECT DISTINCT j.step_job_id FROM da_step_jobs j
       JOIN da_step_job_ops o ON o.step_job_id = j.step_job_id
@@ -508,7 +492,6 @@ export class StepJobs {
    * the job's flip and its run's abort. What a start stops again.
    */
   unstopped(): string[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string }>`
       SELECT DISTINCT j.step_job_id FROM da_step_jobs j
       JOIN da_step_job_ops o ON o.step_job_id = j.step_job_id
@@ -518,7 +501,6 @@ export class StepJobs {
 
   /** The jobs of one A2A task still open. */
   openJobsOf(taskId: string): string[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string }>`
       SELECT step_job_id FROM da_step_jobs
       WHERE task_id = ${taskId}
@@ -542,7 +524,6 @@ export class StepJobs {
     stepJobId: string,
     n: number
   ): { report: StepJobReport; sent: boolean } | null {
-    this.#ensure();
     const row = this.sql<{ report_json: string; sent: number }>`
       SELECT report_json, sent FROM da_step_job_reports
       WHERE step_job_id = ${stepJobId} AND n = ${n}`[0];
@@ -555,7 +536,6 @@ export class StepJobs {
   }
 
   sent(stepJobId: string, n: number): void {
-    this.#ensure();
     this.sql`UPDATE da_step_job_reports SET sent = 1
       WHERE step_job_id = ${stepJobId} AND n = ${n}`;
   }
@@ -568,7 +548,6 @@ export class StepJobs {
     stepJobId: string,
     from: number
   ): Extract<JobEvent, { from: "agent" }>[] {
-    this.#ensure();
     return this.sql<{ n: number; report_json: string }>`
       SELECT n, report_json FROM da_step_job_reports
       WHERE step_job_id = ${stepJobId} AND n >= ${from}
@@ -581,7 +560,6 @@ export class StepJobs {
 
   /** Every report of a job, sent or not. */
   numbers(stepJobId: string): number[] {
-    this.#ensure();
     return this.sql<{ n: number }>`SELECT n FROM da_step_job_reports
       WHERE step_job_id = ${stepJobId} ORDER BY n`.map((r) => r.n);
   }
@@ -591,7 +569,6 @@ export class StepJobs {
    * save those of a closed job whose operations are still live.
    */
   resendable(stepJobId: string): number[] {
-    this.#ensure();
     if (this.held(stepJobId)) {
       return this.sql<{ n: number }>`SELECT n FROM da_step_job_reports
         WHERE step_job_id = ${stepJobId} AND sent = 1 ORDER BY n`.map(
@@ -612,7 +589,6 @@ export class StepJobs {
 
   /** Reports not yet sent, save those of a closed job still live. */
   unsent(): { stepJobId: string; n: number }[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string; n: number }>`
       SELECT step_job_id, n FROM da_step_job_reports
       WHERE sent = 0 AND step_job_id NOT IN (
@@ -628,7 +604,6 @@ export class StepJobs {
 
   /** One job's reports not yet sent. */
   unsentOf(stepJobId: string): number[] {
-    this.#ensure();
     return this.sql<{ n: number }>`SELECT n FROM da_step_job_reports
       WHERE step_job_id = ${stepJobId} AND sent = 0 ORDER BY n`.map((r) => r.n);
   }
@@ -637,7 +612,6 @@ export class StepJobs {
 
   /** A task ended: its settle hook is owed. Recorded once, whatever repeats. */
   oweTaskHook(taskId: string, state: number): void {
-    this.#ensure();
     this
       .sql`INSERT OR IGNORE INTO da_step_task_hooks (task_id, state, created_at)
       VALUES (${taskId}, ${state}, ${Date.now()})`;
@@ -645,7 +619,6 @@ export class StepJobs {
 
   /** Owed settle hooks whose task has no job with an operation live. */
   dueTaskHooks(): { taskId: string; state: number }[] {
-    this.#ensure();
     return this.sql<{ task_id: string; state: number }>`
       SELECT task_id, state FROM da_step_task_hooks h
       WHERE NOT EXISTS (
@@ -658,7 +631,6 @@ export class StepJobs {
   }
 
   taskHookRan(taskId: string): void {
-    this.#ensure();
     this.sql`DELETE FROM da_step_task_hooks WHERE task_id = ${taskId}`;
   }
 
@@ -676,7 +648,6 @@ export class StepJobs {
     kind: OpKind;
     text: string;
   }): boolean {
-    this.#ensure();
     return (
       this.sql<{ operation_id: string }>`
         INSERT OR IGNORE INTO da_step_job_ops
@@ -688,7 +659,6 @@ export class StepJobs {
   }
 
   op(operationId: string): OpRow | null {
-    this.#ensure();
     const row = this.sql<StoredOp>`
       SELECT * FROM da_step_job_ops WHERE operation_id = ${operationId}`[0];
     return row ? projectOp(row) : null;
@@ -696,14 +666,12 @@ export class StepJobs {
 
   /** Its session took it. */
   acceptedOp(operationId: string): void {
-    this.#ensure();
     this.sql`UPDATE da_step_job_ops SET state = 'accepted'
       WHERE operation_id = ${operationId} AND state = 'owed'`;
   }
 
   /** Operations written and never taken: what a start submits again. */
   owedOps(): OpRow[] {
-    this.#ensure();
     return this.sql<StoredOp>`
       SELECT * FROM da_step_job_ops WHERE state = 'owed'
       ORDER BY created_at`.map(projectOp);
@@ -711,7 +679,6 @@ export class StepJobs {
 
   /** A job's operations whose run has not ended. */
   liveOps(stepJobId: string): OpRow[] {
-    this.#ensure();
     return this.sql<StoredOp>`
       SELECT * FROM da_step_job_ops
       WHERE step_job_id = ${stepJobId} AND state != 'ended'
@@ -724,7 +691,6 @@ export class StepJobs {
    * names a run's current task.
    */
   foldOp(operationId: string, runId: string): OpRow | null {
-    this.#ensure();
     const order =
       (this.sql<{ n: number | null }>`
         SELECT MAX(fold_order) AS n FROM da_step_job_ops`[0]?.n ?? 0) + 1;
@@ -741,7 +707,6 @@ export class StepJobs {
    * if it had already ended.
    */
   endOp(operationId: string, runId: string | null): OpRow | null {
-    this.#ensure();
     const row = this.sql<StoredOp>`
       UPDATE da_step_job_ops
       SET state = 'ended', run_id = COALESCE(${runId}, run_id)
@@ -755,7 +720,6 @@ export class StepJobs {
    * the task the run works for now, whose its questions and its words are.
    */
   currentOp(contextId: string, runId: string): OpRow | null {
-    this.#ensure();
     const row = this.sql<StoredOp>`
       SELECT o.* FROM da_step_job_ops o
       JOIN da_step_jobs j ON j.step_job_id = o.step_job_id
@@ -772,7 +736,6 @@ export class StepJobs {
    * context: a run serving it is not this job's alone to stop.
    */
   sharesContext(contextId: string, stepJobId: string): boolean {
-    this.#ensure();
     return (
       this.sql<{ n: number }>`
         SELECT COUNT(*) AS n FROM da_step_job_ops o
@@ -788,21 +751,18 @@ export class StepJobs {
   /** Record the session a context runs in. Idempotent. */
   /** Every job with an operation not ended: work a session holds or is owed. */
   liveJobs(): string[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string }>`
       SELECT DISTINCT step_job_id FROM da_step_job_ops
       WHERE state != 'ended'`.map((r) => r.step_job_id);
   }
 
   bindContext(contextId: string, session: string): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_step_contexts (context_id, session)
       VALUES (${contextId}, ${session})`;
   }
 
   /** The session a context runs in, once anything was handed to it. */
   sessionOf(contextId: string): string | null {
-    this.#ensure();
     return (
       this.sql<{ session: string }>`
         SELECT session FROM da_step_contexts
@@ -812,7 +772,6 @@ export class StepJobs {
 
   /** The context a session runs, and the last event read from it. */
   contextOf(session: string): { contextId: string; cursor: number } | null {
-    this.#ensure();
     const row = this.sql<{ context_id: string; cursor: number }>`
       SELECT context_id, cursor FROM da_step_contexts
       WHERE session = ${session}`[0];
@@ -821,7 +780,6 @@ export class StepJobs {
 
   /** The last event read from a context's session. */
   cursor(contextId: string): number {
-    this.#ensure();
     return (
       this.sql<{ cursor: number }>`
         SELECT cursor FROM da_step_contexts
@@ -831,14 +789,12 @@ export class StepJobs {
 
   /** Move a context's cursor to `seq`, never back. */
   advance(contextId: string, seq: number): void {
-    this.#ensure();
     this.sql`UPDATE da_step_contexts SET cursor = ${seq}
       WHERE context_id = ${contextId} AND cursor < ${seq}`;
   }
 
   /** Contexts with an operation taken and not ended: what a start reads. */
   liveContexts(): string[] {
-    this.#ensure();
     return this.sql<{ context_id: string }>`
       SELECT DISTINCT context_id FROM da_step_job_ops
       WHERE state IN ('accepted', 'folded')`.map((r) => r.context_id);
@@ -851,19 +807,16 @@ export class StepJobs {
    * too, through the host, and this owes that until it held.
    */
   oweCancel(stepJobId: string): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_step_job_cancels (step_job_id, created_at)
       VALUES (${stepJobId}, ${Date.now()})`;
   }
 
   owedCancels(): string[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string }>`
       SELECT step_job_id FROM da_step_job_cancels`.map((r) => r.step_job_id);
   }
 
   cancelHeld(stepJobId: string): void {
-    this.#ensure();
     this.sql`DELETE FROM da_step_job_cancels WHERE step_job_id = ${stepJobId}`;
   }
 
@@ -871,7 +824,6 @@ export class StepJobs {
 
   /** A run started in a context, at its `run-start` event. Idempotent. */
   runStarted(contextId: string, runId: string, seq: number): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_step_runs
       (context_id, run_id, start_seq, started_at)
       VALUES (${contextId}, ${runId}, ${seq}, ${Date.now()})`;
@@ -883,7 +835,6 @@ export class StepJobs {
    * to it opens nothing rather than another context's run.
    */
   runOf(runId: string): { contextId: string; startSeq: number } | null {
-    this.#ensure();
     const rows = this.sql<{ context_id: string; start_seq: number }>`
       SELECT context_id, start_seq FROM da_step_runs
       WHERE run_id = ${runId} LIMIT 2`;
@@ -914,7 +865,6 @@ export class StepJobs {
 
   /** Delete settled jobs older than `before` (epoch ms), and all they owned. */
   sweep(before: number): void {
-    this.#ensure();
     this.sql`DELETE FROM da_step_jobs
       WHERE created_at < ${before}
         AND state NOT IN ('submitted', 'working', 'idle')`;

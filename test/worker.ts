@@ -52,7 +52,7 @@ import {
   type SessionOp,
   type SessionRuns
 } from "../src/harness/index.js";
-import type { Sql } from "../src/ledger.js";
+import type { Sql } from "../src/storage/index.js";
 import { TaskHost, type A2ACopy } from "../src/task/host.js";
 import { TaskWorkflow, type TaskStep } from "../src/workflow/workflow.js";
 import type {

@@ -4,7 +4,13 @@ import type { GateIdentity } from "../a2a/verify.js";
 import { buildSubmittedTask } from "../a2a/notify.js";
 import type { TurnPushContext } from "../a2a/push.js";
 import { taskStateLabel, type PlainTask } from "../a2a/task.js";
-import { isTerminalState, type Sql, type Transaction } from "../ledger.js";
+import { isTerminalState } from "../ledger.js";
+import {
+  applySteps,
+  sqlOf,
+  type Sql,
+  type TableStep
+} from "../storage/index.js";
 
 /**
  * The A2A task ledger, on the task host's own SQLite.
@@ -19,11 +25,6 @@ import { isTerminalState, type Sql, type Transaction } from "../ledger.js";
  * the transition, and cleared once it has happened. A host evicted in between
  * finds the record at its next start and finishes the job; see
  * `TaskHost.onStart`.
- *
- * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: a caller's host
- * keeps these rows across every version of this code. So the schema may only
- * grow in ways that statement already covers — a changed or added column needs
- * a versioned migration.
  */
 
 /** The states a task can still move out of. */
@@ -96,21 +97,9 @@ interface StoredTask {
   stop_pending: number;
 }
 
-export class A2ATasks {
-  #ensured = false;
-
-  constructor(
-    private readonly sql: Sql,
-    private readonly transaction: Transaction
-  ) {}
-
-  /**
-   * Run before the first statement rather than at construction: a host builds
-   * this in a field initializer, before its storage is usable.
-   */
-  #ensure(): void {
-    if (this.#ensured) return;
-    this.sql`CREATE TABLE IF NOT EXISTS da_a2a_tasks (
+const STEPS: readonly TableStep[] = [
+  (sql) => {
+    sql`CREATE TABLE IF NOT EXISTS da_a2a_tasks (
       task_id TEXT PRIMARY KEY,
       message_id TEXT UNIQUE,
       context_id TEXT NOT NULL DEFAULT '',
@@ -127,9 +116,7 @@ export class A2ATasks {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )`;
-    // `request_json` and `answer_json` above are no longer written: a column
-    // goes only with a migration, and these hold nothing but `NULL`.
-    this.sql`CREATE TABLE IF NOT EXISTS da_a2a_requests (
+    sql`CREATE TABLE IF NOT EXISTS da_a2a_requests (
       request_id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL,
       step_job_id TEXT NOT NULL,
@@ -137,22 +124,34 @@ export class A2ATasks {
       state TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_a2a_requests_task
+    sql`CREATE INDEX IF NOT EXISTS da_a2a_requests_task
       ON da_a2a_requests (task_id, state)`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_a2a_deliveries (
+    sql`CREATE TABLE IF NOT EXISTS da_a2a_deliveries (
       task_id TEXT NOT NULL,
       key TEXT NOT NULL,
       task_json TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       PRIMARY KEY (task_id, key)
     )`;
-    this.#ensured = true;
+  },
+  // Unread since each request became a row of `da_a2a_requests`.
+  (sql) => {
+    sql`ALTER TABLE da_a2a_tasks DROP COLUMN request_json`;
+    sql`ALTER TABLE da_a2a_tasks DROP COLUMN answer_json`;
+  }
+];
+
+export class A2ATasks {
+  private readonly sql: Sql;
+
+  constructor(private readonly storage: DurableObjectStorage) {
+    applySteps(storage, "da_a2a_tasks", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   // --- reads ---------------------------------------------------------------
 
   #stored(taskId: string): StoredTask | null {
-    this.#ensure();
     return (
       this.sql<StoredTask>`
         SELECT * FROM da_a2a_tasks WHERE task_id = ${taskId}`[0] ?? null
@@ -170,7 +169,6 @@ export class A2ATasks {
   }
 
   list(query: TaskListFilter): { tasks: PlainTask[]; totalSize: number } {
-    this.#ensure();
     const contextId = query.contextId ?? "";
     const state = query.state === undefined ? "" : taskStateLabel(query.state);
     const updatedAfter = query.updatedAfter ?? 0;
@@ -196,7 +194,6 @@ export class A2ATasks {
 
   /** Callbacks owed and not yet acknowledged: settled ones, and open ones. */
   pendingDeliveries(): { taskId: string; key: string }[] {
-    this.#ensure();
     const settled = this.sql<{ task_id: string; delivery_key: string }>`
       SELECT task_id, delivery_key FROM da_a2a_tasks
       WHERE delivery_key IS NOT NULL`.map((r) => ({
@@ -216,7 +213,6 @@ export class A2ATasks {
    * task's own callback is the row's state.
    */
   owed(taskId: string, key: string): PlainTask | null {
-    this.#ensure();
     const row = this.#stored(taskId);
     if (!row) return null;
     if (row.delivery_key === key) return parse(row.task_json);
@@ -228,7 +224,6 @@ export class A2ATasks {
 
   /** Tasks whose settle hooks are owed. */
   pendingHooks(): string[] {
-    this.#ensure();
     return this.sql<{ task_id: string }>`
       SELECT task_id FROM da_a2a_tasks WHERE hooks_pending = 1`.map(
       (r) => r.task_id
@@ -237,7 +232,6 @@ export class A2ATasks {
 
   /** Tasks whose run is still owed a stop. */
   pendingStops(): string[] {
-    this.#ensure();
     return this.sql<{ task_id: string }>`
       SELECT task_id FROM da_a2a_tasks WHERE stop_pending = 1`.map(
       (r) => r.task_id
@@ -246,7 +240,6 @@ export class A2ATasks {
 
   /** Tasks accepted and never bound: a start an eviction cut short. */
   unbound(): string[] {
-    this.#ensure();
     return this.sql<{ task_id: string }>`
       SELECT task_id FROM da_a2a_tasks
       WHERE state = 'submitted' AND bound = 0`.map((r) => r.task_id);
@@ -254,7 +247,6 @@ export class A2ATasks {
 
   /** Open tasks whose workflow is running: what reconciliation reads. */
   openBound(): string[] {
-    this.#ensure();
     return this.sql<{ task_id: string }>`
       SELECT task_id FROM da_a2a_tasks
       WHERE bound = 1
@@ -277,7 +269,6 @@ export class A2ATasks {
     push: TurnPushContext;
     identity: GateIdentity;
   }): TaskRow {
-    this.#ensure();
     const existing = this.sql<StoredTask>`
       SELECT * FROM da_a2a_tasks WHERE message_id = ${input.messageId}`[0];
     if (existing) return project(existing);
@@ -296,7 +287,6 @@ export class A2ATasks {
 
   /** The task's workflow is started and adopted. */
   bind(taskId: string): void {
-    this.#ensure();
     this.sql`UPDATE da_a2a_tasks SET bound = 1 WHERE task_id = ${taskId}`;
   }
 
@@ -317,7 +307,6 @@ export class A2ATasks {
    *    before the handler saves; only {@link A2ATasks.setState} moves it.
    */
   save(task: Task): boolean {
-    this.#ensure();
     const incoming = stateLabelOf(task);
     const existing = this.#stored(task.id);
     if (!existing) {
@@ -386,7 +375,7 @@ export class A2ATasks {
         timestamp: new Date().toISOString()
       };
     }
-    const canceledHere = this.transaction(() => {
+    const canceledHere = this.storage.transactionSync(() => {
       const rows = this.sql<{ task_id: string }>`
         UPDATE da_a2a_tasks
         SET state = 'canceled', task_json = ${serialize(canceled)},
@@ -413,8 +402,7 @@ export class A2ATasks {
     request: HitlRequestData,
     asking: Task
   ): "parked" | "closed" {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const row = this.#stored(taskId);
       if (!row || !OPEN.includes(row.state)) return "closed";
       const rows = this.sql<{ request_id: string }>`
@@ -431,7 +419,6 @@ export class A2ATasks {
 
   /** A request of this task, whatever its state, or `null`. */
   request(taskId: string, requestId: string): RequestRow | null {
-    this.#ensure();
     const row = this.sql<StoredRequest>`
       SELECT * FROM da_a2a_requests
       WHERE request_id = ${requestId} AND task_id = ${taskId}`[0];
@@ -440,7 +427,6 @@ export class A2ATasks {
 
   /** The requests the task still waits on, oldest first. */
   openRequests(taskId: string): RequestRow[] {
-    this.#ensure();
     return this.sql<StoredRequest>`
       SELECT * FROM da_a2a_requests
       WHERE task_id = ${taskId} AND state = 'pending'
@@ -457,8 +443,7 @@ export class A2ATasks {
     requestId: string,
     state: "answered" | "expired"
   ): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const rows = this.sql<{ request_id: string }>`
         UPDATE da_a2a_requests SET state = ${state}
         WHERE request_id = ${requestId} AND task_id = ${taskId}
@@ -481,8 +466,7 @@ export class A2ATasks {
     state: "working" | "input-required",
     task: Task
   ): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const rows = this.sql<{ task_id: string }>`
         UPDATE da_a2a_tasks
         SET state = ${state}, task_json = ${serialize(task)},
@@ -501,7 +485,6 @@ export class A2ATasks {
    * the same key replaces what it would post: the latest state is the one owed.
    */
   owe(taskId: string, key: string, task: Task): void {
-    this.#ensure();
     this.sql`INSERT INTO da_a2a_deliveries (task_id, key, task_json, created_at)
       VALUES (${taskId}, ${key}, ${serialize(task)}, ${Date.now()})
       ON CONFLICT (task_id, key) DO UPDATE SET task_json = excluded.task_json`;
@@ -520,10 +503,9 @@ export class A2ATasks {
    * is still going.
    */
   settle(task: Task, options: { stop?: boolean } = {}): boolean {
-    this.#ensure();
     const state = stateLabelOf(task);
     const stop = options.stop ? 1 : 0;
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const rows = this.sql<{ task_id: string }>`
         UPDATE da_a2a_tasks
         SET state = ${state}, task_json = ${serialize(task)},
@@ -543,8 +525,7 @@ export class A2ATasks {
    * posted: that one is still owed.
    */
   delivered(taskId: string, key: string, sent: PlainTask): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const now = this.owed(taskId, key);
       if (now && JSON.stringify(now) !== JSON.stringify(sent)) return false;
       this.sql`UPDATE da_a2a_tasks SET delivery_key = NULL
@@ -557,14 +538,12 @@ export class A2ATasks {
 
   /** The settle hooks ran. */
   hooksRan(taskId: string): void {
-    this.#ensure();
     this.sql`UPDATE da_a2a_tasks SET hooks_pending = 0
       WHERE task_id = ${taskId}`;
   }
 
   /** The run is stopped. */
   stopped(taskId: string): void {
-    this.#ensure();
     this.sql`UPDATE da_a2a_tasks SET stop_pending = 0
       WHERE task_id = ${taskId}`;
   }
@@ -580,7 +559,6 @@ export class A2ATasks {
 
   /** Delete settled tasks older than `before` (epoch ms). */
   sweep(before: number): void {
-    this.#ensure();
     this.sql`DELETE FROM da_a2a_tasks
       WHERE created_at < ${before}
         AND state NOT IN ('submitted', 'working', 'input-required')`;

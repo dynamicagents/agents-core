@@ -224,7 +224,7 @@ describe("an identity's artifacts", () => {
     });
     if (!edited.ok) throw new Error(edited.reason);
 
-    await runInDurableObject(agent, async (instance: TestAgent) => {
+    await runInDurableObject(agent, async (_instance, state) => {
       let later: Promise<boolean> | undefined;
       const racing: ArtifactsBinding = {
         create: (name, options) => binding.create(name, options),
@@ -256,14 +256,11 @@ describe("an identity's artifacts", () => {
           };
         }
       };
-      const store = new IdentityArtifacts(
-        (strings, ...values) => instance.sql(strings, ...values),
-        {
-          binding: () => racing,
-          signingKey: () => testEnv.A2A_SIGNING_KEY,
-          origin: () => undefined
-        }
-      );
+      const store = new IdentityArtifacts(state.storage, {
+        binding: () => racing,
+        signingKey: () => testEnv.A2A_SIGNING_KEY,
+        origin: () => undefined
+      });
       expect(
         await store.approveOnce("job:r1:q1", artifact, version, "U01")
       ).toBe(true);

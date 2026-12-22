@@ -132,40 +132,26 @@ export abstract class StepAgent<
    * The job ledger. Not `tasks`: every `Agent` already has `this.tasks`, the
    * agents SDK's durable task capability.
    */
-  readonly ledger = new StepJobs(
-    (strings, ...values) => this.sql(strings, ...values),
-    (fn) => this.ctx.storage.transactionSync(fn)
-  );
+  readonly ledger = new StepJobs(this.ctx.storage);
 
   /** Learned from the `jku` each job carries; never configured. */
   readonly #origin = new SelfOrigin();
 
   /** The Definition's edits, stored over {@link definitionDefaults}. */
-  readonly definitionStore = new DefinitionStore(
-    (strings, ...values) => this.sql(strings, ...values),
-    (fn) => this.ctx.storage.transactionSync(fn)
-  );
+  readonly definitionStore = new DefinitionStore(this.ctx.storage);
 
   /** The memory every session of this identity shares. */
-  readonly memoryStore = new MemoryStore(
-    (strings, ...values) => this.sql(strings, ...values),
-    (fn) => this.ctx.storage.transactionSync(fn)
-  );
+  readonly memoryStore = new MemoryStore(this.ctx.storage);
 
   /** The artifacts this identity wrote, in Cloudflare Artifacts. */
-  readonly artifactStore = new IdentityArtifacts(
-    (strings, ...values) => this.sql(strings, ...values),
-    {
-      binding: () => assertArtifactsBound(this.env),
-      signingKey: () => this.env.A2A_SIGNING_KEY,
-      origin: () => this.#origin.peek()
-    }
-  );
+  readonly artifactStore = new IdentityArtifacts(this.ctx.storage, {
+    binding: () => assertArtifactsBound(this.env),
+    signingKey: () => this.env.A2A_SIGNING_KEY,
+    origin: () => this.#origin.peek()
+  });
 
   /** The harness kind this identity runs on: the first to open a session. */
-  readonly harnessPin = new HarnessPin((strings, ...values) =>
-    this.sql(strings, ...values)
-  );
+  readonly harnessPin = new HarnessPin(this.ctx.storage);
 
   /**
    * The harness this agent's contexts run in. Its `kind` is fixed for the

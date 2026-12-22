@@ -3,11 +3,28 @@ import type {
   MemoryWrite,
   MemoryWriteResult
 } from "../contract/identity.js";
-import { isTooBig, ROW_LIMIT, type Sql, type Transaction } from "../ledger.js";
+import { isTooBig, ROW_LIMIT } from "../ledger.js";
+import {
+  applySteps,
+  sqlOf,
+  type Sql,
+  type TableStep
+} from "../storage/index.js";
 import { jsonBytes, SNAPSHOT_LIMIT } from "./definition.js";
 
 /** What a file's path, stamps and author add to it in a snapshot, at most. */
 const FILE_OVERHEAD_BYTES = 1024;
+
+const STEPS: readonly TableStep[] = [
+  (sql) => {
+    sql`CREATE TABLE IF NOT EXISTS da_memory (
+      path TEXT PRIMARY KEY,
+      content TEXT,
+      written_at INTEGER NOT NULL,
+      written_by TEXT NOT NULL
+    )`;
+  }
+];
 
 /**
  * The identity's memory: one set of files every session of it shares, kept
@@ -22,32 +39,17 @@ const FILE_OVERHEAD_BYTES = 1024;
  * file back. A write that names the version it was made from is applied only
  * over that version, so a session holding a stale copy cannot erase a write
  * another session made after it.
- *
- * `CREATE TABLE IF NOT EXISTS`: the schema may only grow in ways that
- * statement covers (see `./step-jobs.ts`).
  */
 export class MemoryStore {
-  #ensured = false;
+  private readonly sql: Sql;
 
-  constructor(
-    private readonly sql: Sql,
-    private readonly transaction: Transaction
-  ) {}
-
-  #ensure(): void {
-    if (this.#ensured) return;
-    this.sql`CREATE TABLE IF NOT EXISTS da_memory (
-      path TEXT PRIMARY KEY,
-      content TEXT,
-      written_at INTEGER NOT NULL,
-      written_by TEXT NOT NULL
-    )`;
-    this.#ensured = true;
+  constructor(private readonly storage: DurableObjectStorage) {
+    applySteps(storage, "da_memory", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   /** Every file, deleted ones left out. */
   files(): MemoryFile[] {
-    this.#ensure();
     return this.sql<{
       path: string;
       content: string;
@@ -76,7 +78,6 @@ export class MemoryStore {
     now: number,
     room: number
   ): MemoryWriteResult[] {
-    this.#ensure();
     let total = this.bytes();
     return writes.map((write): MemoryWriteResult => {
       const path = write.path;
@@ -84,7 +85,7 @@ export class MemoryStore {
       if (problem) return { path, applied: false, reason: problem };
       let at = Math.min(write.writtenAt, now);
       try {
-        return this.transaction((): MemoryWriteResult => {
+        return this.storage.transactionSync((): MemoryWriteResult => {
           const held = this.sql<{ content: string | null; written_at: number }>`
             SELECT content, written_at FROM da_memory WHERE path = ${path}`[0];
           // A tombstone reads as no file, as `files` leaves it out.
@@ -146,7 +147,6 @@ export class MemoryStore {
 
   /** What every file takes of a session's snapshot. */
   bytes(): number {
-    this.#ensure();
     let total = 0;
     for (const row of this.sql<{ content: string }>`
       SELECT content FROM da_memory WHERE content IS NOT NULL`) {
@@ -160,7 +160,6 @@ export class MemoryStore {
    * no longer in flight.
    */
   sweep(before: number): void {
-    this.#ensure();
     this.sql`DELETE FROM da_memory
       WHERE content IS NULL AND written_at < ${before}`;
   }

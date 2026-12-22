@@ -1,6 +1,6 @@
 {
   "name": "@dynamicagents/agents-core",
-  "version": "0.29.0",
+  "version": "0.29.1",
   "description": "The foundation of a Dynamic Agent on Cloudflare Workers: zero-trust A2A, the durable task around every harness run, and the contract a harness implements.",
   "keywords": [
     "a2a",
@@ -67,6 +67,10 @@
     "./alarm": {
       "types": "./dist/alarm/index.d.ts",
       "import": "./dist/alarm/index.js"
+    },
+    "./storage": {
+      "types": "./dist/storage/index.d.ts",
+      "import": "./dist/storage/index.js"
     },
     "./artifacts": {
       "types": "./dist/artifacts/index.d.ts",

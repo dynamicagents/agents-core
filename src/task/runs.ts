@@ -1,4 +1,9 @@
-import type { Sql } from "../ledger.js";
+import {
+  applySteps,
+  sqlOf,
+  type Sql,
+  type TableStep
+} from "../storage/index.js";
 import type {
   JobEvent,
   NotedStepJob,
@@ -12,6 +17,50 @@ export interface NoticeJob {
   binding: string;
   state: number;
 }
+
+const STEPS: readonly TableStep[] = [
+  (sql) => {
+    sql`CREATE TABLE IF NOT EXISTS da_task_runs (
+      task_id TEXT PRIMARY KEY,
+      params_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`;
+    sql`CREATE TABLE IF NOT EXISTS da_task_step_jobs (
+      task_id TEXT NOT NULL,
+      step_job_id TEXT NOT NULL,
+      binding TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (task_id, step_job_id)
+    )`;
+    sql`CREATE TABLE IF NOT EXISTS da_task_notices (
+      task_id TEXT NOT NULL,
+      binding TEXT NOT NULL,
+      state INTEGER NOT NULL,
+      PRIMARY KEY (task_id, binding)
+    )`;
+    sql`CREATE TABLE IF NOT EXISTS da_task_joins (
+      task_id TEXT PRIMARY KEY,
+      step_job_id TEXT NOT NULL,
+      closed INTEGER NOT NULL DEFAULT 0
+    )`;
+    sql`CREATE TABLE IF NOT EXISTS da_task_inputs (
+      task_id TEXT NOT NULL,
+      step_job_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      message_id TEXT NOT NULL UNIQUE,
+      input_json TEXT NOT NULL,
+      sent INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (step_job_id, seq)
+    )`;
+    sql`CREATE TABLE IF NOT EXISTS da_task_branches (
+      task_id TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      waiting INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (task_id, branch_id)
+    )`;
+  }
+];
 
 /**
  * The host's own record of each task's workflow run: what it was started
@@ -27,64 +76,21 @@ export interface NoticeJob {
  * outlive only until the retention sweep.
  */
 export class TaskRuns {
-  #ensured = false;
+  private readonly sql: Sql;
 
-  constructor(private readonly sql: Sql) {}
-
-  #ensure(): void {
-    if (this.#ensured) return;
-    this.sql`CREATE TABLE IF NOT EXISTS da_task_runs (
-      task_id TEXT PRIMARY KEY,
-      params_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_task_step_jobs (
-      task_id TEXT NOT NULL,
-      step_job_id TEXT NOT NULL,
-      binding TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY (task_id, step_job_id)
-    )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_task_notices (
-      task_id TEXT NOT NULL,
-      binding TEXT NOT NULL,
-      state INTEGER NOT NULL,
-      PRIMARY KEY (task_id, binding)
-    )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_task_joins (
-      task_id TEXT PRIMARY KEY,
-      step_job_id TEXT NOT NULL,
-      closed INTEGER NOT NULL DEFAULT 0
-    )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_task_inputs (
-      task_id TEXT NOT NULL,
-      step_job_id TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      message_id TEXT NOT NULL UNIQUE,
-      input_json TEXT NOT NULL,
-      sent INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY (step_job_id, seq)
-    )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_task_branches (
-      task_id TEXT NOT NULL,
-      branch_id TEXT NOT NULL,
-      waiting INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (task_id, branch_id)
-    )`;
-    this.#ensured = true;
+  constructor(storage: DurableObjectStorage) {
+    applySteps(storage, "da_task_runs", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   /** Recorded before the start, so a crash anywhere after it can resume. */
   record(params: TaskParams): void {
-    this.#ensure();
     this
       .sql`INSERT OR IGNORE INTO da_task_runs (task_id, params_json, created_at)
       VALUES (${params.taskId}, ${JSON.stringify(params)}, ${Date.now()})`;
   }
 
   params(taskId: string): TaskParams | null {
-    this.#ensure();
     const json = this.sql<{ params_json: string }>`
       SELECT params_json FROM da_task_runs WHERE task_id = ${taskId}`[0]
       ?.params_json;
@@ -97,7 +103,6 @@ export class TaskRuns {
    * attempt was having.
    */
   note(taskId: string, job: NotedStepJob): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_task_step_jobs
       (task_id, step_job_id, binding, created_at)
       VALUES (${taskId}, ${job.stepJobId}, ${job.binding}, ${Date.now()})`;
@@ -110,7 +115,6 @@ export class TaskRuns {
 
   /** The job a joined message goes to, or `null` when none takes them now. */
   joinTarget(taskId: string): string | null {
-    this.#ensure();
     return (
       this.sql<{ step_job_id: string }>`
         SELECT step_job_id FROM da_task_joins
@@ -120,14 +124,12 @@ export class TaskRuns {
 
   /** Stop, or start again, taking joined messages for a job. */
   setJoins(taskId: string, stepJobId: string, open: boolean): void {
-    this.#ensure();
     this.sql`UPDATE da_task_joins SET closed = ${open ? 0 : 1}
       WHERE task_id = ${taskId} AND step_job_id = ${stepJobId}`;
   }
 
   /** Whether this task already took the input `messageId` names. */
   hasInput(taskId: string, messageId: string): boolean {
-    this.#ensure();
     return (
       (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM da_task_inputs
         WHERE task_id = ${taskId} AND message_id = ${messageId}`[0]?.n ?? 0) > 0
@@ -147,7 +149,6 @@ export class TaskRuns {
     to: string,
     unread: { from: number; unrun: string[] }
   ): number[] {
-    this.#ensure();
     if (this.joinTarget(taskId) !== stepJobId) return [];
     const unrun = new Set(unread.unrun);
     const owed = this.inputs(taskId, stepJobId, 0).filter(
@@ -179,7 +180,6 @@ export class TaskRuns {
     messageId: string,
     input: StepInput
   ): number | null {
-    this.#ensure();
     const seen = this.sql<{ seq: number }>`
       SELECT seq FROM da_task_inputs WHERE message_id = ${messageId}`[0];
     if (seen) return null;
@@ -207,7 +207,6 @@ export class TaskRuns {
     stepJobId: string,
     seq: number
   ): Extract<JobEvent, { from: "host" }> | null {
-    this.#ensure();
     const json = this.sql<{ input_json: string }>`
       SELECT input_json FROM da_task_inputs
       WHERE step_job_id = ${stepJobId} AND seq = ${seq}`[0]?.input_json;
@@ -222,7 +221,6 @@ export class TaskRuns {
     stepJobId: string,
     from: number
   ): Extract<JobEvent, { from: "host" }>[] {
-    this.#ensure();
     return this.sql<{ seq: number; input_json: string }>`
       SELECT seq, input_json FROM da_task_inputs
       WHERE task_id = ${taskId} AND step_job_id = ${stepJobId}
@@ -235,14 +233,12 @@ export class TaskRuns {
   }
 
   inputSent(stepJobId: string, seq: number): void {
-    this.#ensure();
     this.sql`UPDATE da_task_inputs SET sent = 1
       WHERE step_job_id = ${stepJobId} AND seq = ${seq}`;
   }
 
   /** Inputs not yet sent, oldest first: what the start-up sweep relays. */
   unsentInputs(): { taskId: string; stepJobId: string; seq: number }[] {
-    this.#ensure();
     return this.sql<{ task_id: string; step_job_id: string; seq: number }>`
       SELECT task_id, step_job_id, seq FROM da_task_inputs
       WHERE sent = 0 ORDER BY created_at, seq`.map((r) => ({
@@ -254,28 +250,24 @@ export class TaskRuns {
 
   /** A branch of the task is running: a job, or a pipeline's own question. */
   openBranch(taskId: string, branchId: string): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_task_branches (task_id, branch_id)
       VALUES (${taskId}, ${branchId})`;
   }
 
   /** A branch waits on the person, or works again. Opens one not yet open. */
   setWaiting(taskId: string, branchId: string, waiting: boolean): void {
-    this.#ensure();
     this.sql`INSERT INTO da_task_branches (task_id, branch_id, waiting)
       VALUES (${taskId}, ${branchId}, ${waiting ? 1 : 0})
       ON CONFLICT (task_id, branch_id) DO UPDATE SET waiting = excluded.waiting`;
   }
 
   endBranch(taskId: string, branchId: string): void {
-    this.#ensure();
     this.sql`DELETE FROM da_task_branches
       WHERE task_id = ${taskId} AND branch_id = ${branchId}`;
   }
 
   /** Whether the task has a branch open and every one waits on the person. */
   waiting(taskId: string): boolean {
-    this.#ensure();
     const row = this.sql<{ open: number; waiting: number | null }>`
       SELECT COUNT(*) AS open, SUM(waiting) AS waiting FROM da_task_branches
       WHERE task_id = ${taskId}`[0];
@@ -283,7 +275,6 @@ export class TaskRuns {
   }
 
   jobs(taskId: string): NotedStepJob[] {
-    this.#ensure();
     return this.sql<{ step_job_id: string; binding: string }>`
       SELECT step_job_id, binding FROM da_task_step_jobs
       WHERE task_id = ${taskId} ORDER BY created_at ASC`.map((r) => ({
@@ -308,7 +299,6 @@ export class TaskRuns {
 
   /** Every notice not yet delivered. */
   owedNotices(): NoticeJob[] {
-    this.#ensure();
     return this.sql<{ task_id: string; binding: string; state: number }>`
       SELECT task_id, binding, state FROM da_task_notices
       ORDER BY task_id, binding`.map((r) => ({
@@ -320,14 +310,12 @@ export class TaskRuns {
 
   /** A notice the agent took. */
   noticed(taskId: string, binding: string): void {
-    this.#ensure();
     this.sql`DELETE FROM da_task_notices
       WHERE task_id = ${taskId} AND binding = ${binding}`;
   }
 
   /** Everything recorded for a task the ledger no longer holds. */
   sweep(): void {
-    this.#ensure();
     this.sql`DELETE FROM da_task_runs
       WHERE task_id NOT IN (SELECT task_id FROM da_a2a_tasks)`;
     this.sql`DELETE FROM da_task_step_jobs

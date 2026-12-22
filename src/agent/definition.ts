@@ -11,13 +11,13 @@ import type {
   Outcome,
   SkillFile
 } from "../contract/identity.js";
+import { isTooBig, ROW_LIMIT, ROW_LIMIT_BYTES } from "../ledger.js";
 import {
-  isTooBig,
-  ROW_LIMIT,
-  ROW_LIMIT_BYTES,
+  applySteps,
+  sqlOf,
   type Sql,
-  type Transaction
-} from "../ledger.js";
+  type TableStep
+} from "../storage/index.js";
 
 /**
  * The identity's Definition: the edits people made, stored over the tenant's
@@ -25,9 +25,6 @@ import {
  * so an unedited soul, skill or server follows each deploy; an edited one is
  * a row here and keeps its edit; a removed default is a tombstone, and stays
  * removed whatever a later deploy says.
- *
- * `CREATE TABLE IF NOT EXISTS`, and storage outlives a deploy: the schema may
- * only grow in ways that statement covers (see `./step-jobs.ts`).
  */
 
 /**
@@ -59,19 +56,11 @@ interface StoredEdit {
   value: string | null;
 }
 
-export class DefinitionStore {
-  #ensured = false;
-
-  constructor(
-    private readonly sql: Sql,
-    private readonly transaction: Transaction
-  ) {}
-
-  #ensure(): void {
-    if (this.#ensured) return;
+const STEPS: readonly TableStep[] = [
+  (sql) => {
     // `value` is the soul's text or a server's JSON; a skill's files are rows
     // of their own, and a tombstone has none.
-    this.sql`CREATE TABLE IF NOT EXISTS da_definition (
+    sql`CREATE TABLE IF NOT EXISTS da_definition (
       kind TEXT NOT NULL,
       name TEXT NOT NULL,
       state TEXT NOT NULL,
@@ -80,19 +69,26 @@ export class DefinitionStore {
       updated_by TEXT NOT NULL,
       PRIMARY KEY (kind, name)
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_definition_files (
+    sql`CREATE TABLE IF NOT EXISTS da_definition_files (
       skill TEXT NOT NULL,
       path TEXT NOT NULL,
       content TEXT NOT NULL,
       encoding TEXT NOT NULL,
       PRIMARY KEY (skill, path)
     )`;
-    this.#ensured = true;
+  }
+];
+
+export class DefinitionStore {
+  private readonly sql: Sql;
+
+  constructor(private readonly storage: DurableObjectStorage) {
+    applySteps(storage, "da_definition", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   /** The Definition: the defaults, with every edit over them. */
   resolve(defaults: DefinitionDefaults): Definition {
-    this.#ensure();
     const edits = new Map<string, StoredEdit>();
     for (const row of this.sql<StoredEdit>`
       SELECT kind, name, state, value FROM da_definition ORDER BY name`) {
@@ -239,7 +235,6 @@ export class DefinitionStore {
     defaults: { name: string }[],
     clear?: () => void
   ): Outcome {
-    this.#ensure();
     const isDefault = defaults.some((d) => d.name === name);
     const row = this.sql<{ state: string }>`
       SELECT state FROM da_definition WHERE kind = ${kind} AND name = ${name}`[0];
@@ -289,9 +284,8 @@ export class DefinitionStore {
 
   /** One edit, all or nothing; a value over SQLite's limit is a refusal. */
   #write(edit: () => void): Outcome {
-    this.#ensure();
     try {
-      this.transaction(edit);
+      this.storage.transactionSync(edit);
       return { ok: true };
     } catch (err) {
       if (isTooBig(err)) return refuse(`it is larger than ${ROW_LIMIT}`);

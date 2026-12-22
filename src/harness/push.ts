@@ -1,7 +1,6 @@
 import { getAgentByName, type Agent } from "agents";
 import type { LifecycleJobContext, LifecycleJobs } from "../alarm/index.js";
 import type { HarnessAddress, HarnessEventSink } from "../contract/harness.js";
-import type { Sql, Transaction } from "../ledger.js";
 import { SessionRuns } from "./session-runs.js";
 
 /** The most events one push or one pull carries. */
@@ -57,20 +56,9 @@ export async function pushSessionEvents(input: {
   }
 }
 
-/** The run ledger over a plain Durable Object's own SQLite. */
+/** The run ledger, on a session object's own SQLite. */
 export function sessionRunsOn(storage: DurableObjectStorage): SessionRuns {
-  const sql: Sql = <T>(
-    strings: TemplateStringsArray,
-    ...values: (string | number | boolean | null)[]
-  ) =>
-    storage.sql
-      .exec(
-        strings.reduce((query, part) => `${query}?${part}`),
-        ...values
-      )
-      .toArray() as unknown as T[];
-  const transaction: Transaction = (fn) => storage.transactionSync(fn);
-  return new SessionRuns(sql, transaction);
+  return new SessionRuns(storage);
 }
 
 export interface SessionEventOutboxOptions {

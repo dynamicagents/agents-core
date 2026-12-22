@@ -3,7 +3,12 @@ import type {
   HarnessEvent,
   OperationResult
 } from "../contract/harness.js";
-import type { Sql, Transaction } from "../ledger.js";
+import {
+  applySteps,
+  sqlOf,
+  type Sql,
+  type TableStep
+} from "../storage/index.js";
 
 /**
  * A harness session's ledger, on the session object's own SQLite: the
@@ -26,9 +31,6 @@ import type { Sql, Transaction } from "../ledger.js";
  *    ending with an empty inbox and no detached run open; any other end stops
  *    the run's work first, so whatever its operations' owner starts next does
  *    not run beside it.
- *
- * `CREATE TABLE IF NOT EXISTS`, so the schema may only grow in ways that
- * statement covers: a changed column needs a versioned migration.
  */
 
 export type RunState = "queued" | "running" | "ending" | "ended";
@@ -119,18 +121,9 @@ interface StoredWork {
   settled: number;
 }
 
-export class SessionRuns {
-  #ensured = false;
-
-  constructor(
-    private readonly sql: Sql,
-    private readonly transaction: Transaction
-  ) {}
-
-  /** Before the first statement: an object builds this before its storage is usable. */
-  #ensure(): void {
-    if (this.#ensured) return;
-    this.sql`CREATE TABLE IF NOT EXISTS da_harness_runs (
+const STEPS: readonly TableStep[] = [
+  (sql) => {
+    sql`CREATE TABLE IF NOT EXISTS da_harness_runs (
       run_id TEXT PRIMARY KEY,
       state TEXT NOT NULL,
       turns INTEGER NOT NULL DEFAULT 0,
@@ -140,7 +133,7 @@ export class SessionRuns {
       created_at INTEGER NOT NULL,
       ended_at INTEGER
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_harness_ops (
+    sql`CREATE TABLE IF NOT EXISTS da_harness_ops (
       operation_id TEXT PRIMARY KEY,
       seq INTEGER NOT NULL UNIQUE,
       run_id TEXT NOT NULL,
@@ -151,9 +144,9 @@ export class SessionRuns {
       state TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_harness_ops_run
+    sql`CREATE INDEX IF NOT EXISTS da_harness_ops_run
       ON da_harness_ops (run_id, state)`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_harness_events (
+    sql`CREATE TABLE IF NOT EXISTS da_harness_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       run_id TEXT NOT NULL,
       key TEXT UNIQUE,
@@ -162,7 +155,7 @@ export class SessionRuns {
       sent INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE TABLE IF NOT EXISTS da_harness_work (
+    sql`CREATE TABLE IF NOT EXISTS da_harness_work (
       work_id TEXT PRIMARY KEY,
       run_id TEXT NOT NULL,
       task_id TEXT NOT NULL,
@@ -173,20 +166,27 @@ export class SessionRuns {
       settled INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     )`;
-    this.sql`CREATE INDEX IF NOT EXISTS da_harness_work_run
+    sql`CREATE INDEX IF NOT EXISTS da_harness_work_run
       ON da_harness_work (run_id, open)`;
     // Aborted before they arrived: an abort can overtake its submit.
-    this.sql`CREATE TABLE IF NOT EXISTS da_harness_refused (
+    sql`CREATE TABLE IF NOT EXISTS da_harness_refused (
       operation_id TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL
     )`;
-    this.#ensured = true;
+  }
+];
+
+export class SessionRuns {
+  private readonly sql: Sql;
+
+  constructor(private readonly storage: DurableObjectStorage) {
+    applySteps(storage, "da_harness_runs", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   // --- runs ------------------------------------------------------------------
 
   run(runId: string): SessionRun | null {
-    this.#ensure();
     const row = this.sql<StoredRun>`
       SELECT * FROM da_harness_runs WHERE run_id = ${runId}`[0];
     return row ? projectRun(row) : null;
@@ -194,7 +194,6 @@ export class SessionRuns {
 
   /** The run that is running or ending, if any: the session is busy. */
   busy(): SessionRun | null {
-    this.#ensure();
     const row = this.sql<StoredRun>`
       SELECT * FROM da_harness_runs WHERE state IN ('running', 'ending')`[0];
     return row ? projectRun(row) : null;
@@ -207,7 +206,6 @@ export class SessionRuns {
 
   /** Running runs whose latest turn is open: what a start submits again. */
   openTurns(): { runId: string; turn: number }[] {
-    this.#ensure();
     return this.sql<{ run_id: string; turns: number }>`
       SELECT run_id, turns FROM da_harness_runs
       WHERE state = 'running' AND turn_open = 1`.map((r) => ({
@@ -221,7 +219,6 @@ export class SessionRuns {
    * result landed, and the next turn was never taken. What a start advances.
    */
   stalled(): string[] {
-    this.#ensure();
     return this.sql<{ run_id: string }>`
       SELECT r.run_id FROM da_harness_runs r
       WHERE r.state = 'running' AND r.turn_open = 0
@@ -233,7 +230,6 @@ export class SessionRuns {
 
   /** Runs whose work is still being stopped. */
   ending(): string[] {
-    this.#ensure();
     return this.sql<{ run_id: string }>`
       SELECT run_id FROM da_harness_runs WHERE state = 'ending'`.map(
       (r) => r.run_id
@@ -251,8 +247,7 @@ export class SessionRuns {
     metadata: Record<string, unknown>;
     reportTo: HarnessAddress;
   }): string | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       if (this.op(input.operationId) || this.#refused(input.operationId)) {
         return null;
       }
@@ -278,8 +273,7 @@ export class SessionRuns {
    * not accepted when it lands. One already received is the abort's to stop.
    */
   refuse(operationId: string): void {
-    this.#ensure();
-    this.transaction(() => {
+    this.storage.transactionSync(() => {
       if (this.op(operationId)) return;
       this.sql`INSERT OR IGNORE INTO da_harness_refused
         VALUES (${operationId}, ${Date.now()})`;
@@ -329,8 +323,7 @@ export class SessionRuns {
    * when there is none to start.
    */
   startQueued(): string | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       if (this.busy()) return null;
       return (
         this.sql<{ run_id: string }>`
@@ -353,8 +346,7 @@ export class SessionRuns {
     runId: string,
     only?: readonly string[]
   ): { turn: number; ops: SessionOp[] } | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (!run || run.state !== "running" || run.turnOpen) return null;
       const queued = this.#queued(runId).filter(
@@ -394,8 +386,7 @@ export class SessionRuns {
    * no turn is open, or the operation is not waiting in this run.
    */
   foldIn(runId: string, operationId: string): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (!run || run.state !== "running" || !run.turnOpen) return false;
       const op = this.op(operationId);
@@ -411,7 +402,6 @@ export class SessionRuns {
 
   /** What one turn took in, in arrival order: a turn submitted again is the same. */
   turnOps(runId: string, turn: number): SessionOp[] {
-    this.#ensure();
     return this.sql<StoredOp>`
       SELECT * FROM da_harness_ops
       WHERE run_id = ${runId} AND turn = ${turn}
@@ -425,8 +415,7 @@ export class SessionRuns {
    * run's open one: a status heard twice, or a run that has ended.
    */
   endTurn(runId: string, turn: number, reply: string): TurnEnd | null {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (
         !run ||
@@ -457,8 +446,7 @@ export class SessionRuns {
    * nothing to stop.
    */
   beginEnd(runId: string, outcome: OperationResult): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (!run) return false;
       if (run.state === "queued") {
@@ -477,8 +465,7 @@ export class SessionRuns {
 
   /** An ending run's work has stopped: it ends, reporting its outcome. */
   finishEnd(runId: string): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (!run || run.state !== "ending" || !run.outcome) return false;
       this.#end(run, run.outcome);
@@ -516,7 +503,6 @@ export class SessionRuns {
   // --- operations ------------------------------------------------------------
 
   op(operationId: string): SessionOp | null {
-    this.#ensure();
     const row = this.sql<StoredOp>`
       SELECT * FROM da_harness_ops WHERE operation_id = ${operationId}`[0];
     return row ? projectOp(row) : null;
@@ -528,7 +514,6 @@ export class SessionRuns {
    * failure.
    */
   queued(runId: string): SessionOp[] {
-    this.#ensure();
     return this.#queued(runId);
   }
 
@@ -541,7 +526,6 @@ export class SessionRuns {
 
   /** Whether input waits for the run's next turn: what ends a turn early. */
   hasQueued(runId: string): boolean {
-    this.#ensure();
     return this.#queued(runId).length > 0;
   }
 
@@ -551,7 +535,6 @@ export class SessionRuns {
    * Taken in or still waiting, since the next turn takes both.
    */
   latestMetadata(runId?: string): Record<string, unknown> | undefined {
-    this.#ensure();
     const row = (
       runId === undefined
         ? this.sql<{ metadata_json: string }>`
@@ -583,7 +566,6 @@ export class SessionRuns {
     name: string;
     runtime?: Record<string, unknown>;
   }): void {
-    this.#ensure();
     this.sql`INSERT OR IGNORE INTO da_harness_work
       (work_id, run_id, task_id, kind, name, runtime_json, open, created_at)
       VALUES (${input.workId}, ${input.runId}, ${input.taskId}, ${input.kind},
@@ -593,7 +575,6 @@ export class SessionRuns {
   }
 
   work(workId: string): WorkRow | null {
-    this.#ensure();
     const row = this.sql<StoredWork>`
       SELECT * FROM da_harness_work WHERE work_id = ${workId}`[0];
     return row ? projectWork(row) : null;
@@ -601,7 +582,6 @@ export class SessionRuns {
 
   /** Every row of a run, closed ones included, oldest first. */
   workRows(runId: string): WorkRow[] {
-    this.#ensure();
     return this.sql<StoredWork>`
       SELECT * FROM da_harness_work WHERE run_id = ${runId}
       ORDER BY created_at ASC`.map(projectWork);
@@ -609,7 +589,6 @@ export class SessionRuns {
 
   /** Every open row of a run, awaited runs included: what an end stops. */
   openWorkRows(runId: string): WorkRow[] {
-    this.#ensure();
     return this.sql<StoredWork>`
       SELECT * FROM da_harness_work
       WHERE run_id = ${runId} AND open = 1`.map(projectWork);
@@ -617,7 +596,6 @@ export class SessionRuns {
 
   /** The detached runs still open for a run: what keeps it from going idle. */
   openDetached(runId: string): number {
-    this.#ensure();
     return (
       this.sql<{ n: number }>`
         SELECT COUNT(*) AS n FROM da_harness_work
@@ -630,7 +608,6 @@ export class SessionRuns {
    * delivery is at-least-once, so the answer is what makes a result land once.
    */
   closeWork(workId: string): boolean {
-    this.#ensure();
     return (
       this.sql<{ work_id: string }>`
         UPDATE da_harness_work SET open = 0
@@ -644,8 +621,7 @@ export class SessionRuns {
    * more takes nothing: its end stopped the work.
    */
   landResult(workId: string, message: { id: string; text: string }): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const work = this.work(workId);
       if (!work || !this.isRunning(work.runId)) return false;
       if (!this.closeWork(workId)) return false;
@@ -666,7 +642,6 @@ export class SessionRuns {
    * result, and again on a redelivery; a resource is released once.
    */
   claimSettle(workId: string): boolean {
-    this.#ensure();
     return (
       this.sql<{ work_id: string }>`
         UPDATE da_harness_work SET settled = 1
@@ -701,8 +676,7 @@ export class SessionRuns {
    * replayed is one line.
    */
   text(runId: string, text: string, key?: string): void {
-    this.#ensure();
-    this.transaction(() => {
+    this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (!run) return;
       this.#event(run, {
@@ -725,8 +699,7 @@ export class SessionRuns {
       "seq" | "type" | "runId"
     >
   ): void {
-    this.#ensure();
-    this.transaction(() => {
+    this.storage.transactionSync(() => {
       const run = this.run(runId);
       // A note is of a turn, so it follows the run's start, which its
       // transcript is read from.
@@ -745,8 +718,7 @@ export class SessionRuns {
     askId: string,
     ask: Extract<HarnessEvent, { type: "ask" }>["ask"]
   ): boolean {
-    this.#ensure();
-    return this.transaction(() => {
+    return this.storage.transactionSync(() => {
       const run = this.run(runId);
       if (!run) return false;
       return (
@@ -758,7 +730,6 @@ export class SessionRuns {
 
   /** Whether an ask was recorded: what an interrupted `ask_user` is settled as. */
   asked(askId: string): boolean {
-    this.#ensure();
     return (
       this.sql<{ seq: number }>`
         SELECT seq FROM da_harness_events WHERE key = ${`ask:${askId}`}`
@@ -767,7 +738,6 @@ export class SessionRuns {
   }
 
   events(after: number, limit: number): HarnessEvent[] {
-    this.#ensure();
     return this.sql<{ seq: number; event_json: string }>`
       SELECT seq, event_json FROM da_harness_events
       WHERE seq > ${after} ORDER BY seq LIMIT ${limit}`.map(projectEvent);
@@ -778,7 +748,6 @@ export class SessionRuns {
    * card, as {@link file://../contract/harness.ts HarnessEventSink} says.
    */
   unsent(limit: number): { reportTo: HarnessAddress; event: HarnessEvent }[] {
-    this.#ensure();
     return this.sql<{
       seq: number;
       event_json: string;
@@ -792,7 +761,6 @@ export class SessionRuns {
   }
 
   markSent(seqs: number[]): void {
-    this.#ensure();
     for (const seq of seqs) {
       this.sql`UPDATE da_harness_events SET sent = 1 WHERE seq = ${seq}`;
     }
@@ -805,7 +773,6 @@ export class SessionRuns {
    * and closed work, and events already sent.
    */
   sweep(before: number): void {
-    this.#ensure();
     this.sql`DELETE FROM da_harness_runs
       WHERE state = 'ended' AND ended_at < ${before}`;
     this.sql`DELETE FROM da_harness_ops
