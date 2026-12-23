@@ -8,6 +8,7 @@ import {
 import type { TestEnv } from "../../test/worker.js";
 import { TASK_RETENTION_MS } from "../ledger.js";
 import type { StepJob } from "../workflow/types.js";
+import { sqlOf, type Sql } from "../storage/index.js";
 import { StepJobs } from "./step-jobs.js";
 
 /**
@@ -22,17 +23,19 @@ async function withLedger<R>(fn: (ledger: StepJobs) => R): Promise<R> {
   const stub = testEnv.TEST_AGENT.get(
     testEnv.TEST_AGENT.idFromName(`jobs:${crypto.randomUUID()}`)
   );
-  return runInDurableObject(stub, (instance, state) => {
-    const agent = instance as unknown as {
-      sql: ConstructorParameters<typeof StepJobs>[0];
-    };
-    return fn(
-      new StepJobs(
-        (s, ...v) => agent.sql(s, ...v),
-        (run) => state.storage.transactionSync(run)
-      )
-    );
-  });
+  return runInDurableObject(stub, (_instance, state) =>
+    fn(new StepJobs(state.storage))
+  );
+}
+
+/** The storage of a plain object nothing else has opened. */
+function onPlainStorage<R>(use: (storage: DurableObjectStorage) => R) {
+  const objects = (env as unknown as Record<string, DurableObjectNamespace>)
+    .PLAIN_SCHEDULED!;
+  return runInDurableObject(
+    objects.get(objects.idFromName(`jobs:${crypto.randomUUID()}`)),
+    (_instance, { storage }) => use(storage)
+  );
 }
 
 function job(stepJobId = "t1:main", taskId = "t1"): StepJob {
@@ -490,5 +493,73 @@ describe("retention", () => {
       expect(ledger.row("t2:main")).not.toBeNull();
       expect(ledger.op("stepjob:t2:main")).not.toBeNull();
     });
+  });
+});
+
+describe("an object that kept jobs before its tables had steps", () => {
+  it("keeps its rows and ends with a new object's columns", async () => {
+    const columns = (sql: Sql) =>
+      sql<{ name: string }>`
+        SELECT name FROM pragma_table_info('da_step_jobs')`.map((c) => c.name);
+    const fresh = await onPlainStorage((storage) => {
+      new StepJobs(storage);
+      return columns(sqlOf(storage));
+    });
+
+    await onPlainStorage((storage) => {
+      const sql = sqlOf(storage);
+      // As agents-core 0.29.0 made it.
+      sql`CREATE TABLE da_step_jobs (
+        step_job_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL DEFAULT '',
+        context_id TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        job_json TEXT,
+        submission_id TEXT,
+        request_json TEXT,
+        answer_json TEXT,
+        push_seq INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`;
+      sql`CREATE INDEX da_step_jobs_task ON da_step_jobs (task_id, state)`;
+      sql`INSERT INTO da_step_jobs (step_job_id, task_id, context_id, state,
+          job_json, submission_id, created_at, updated_at)
+        VALUES ('t1:main', 't1', 'c1', 'working',
+          ${JSON.stringify(job())}, 's1', 1, 1)`;
+
+      const ledger = new StepJobs(storage);
+      expect(ledger.row("t1:main")).toEqual({
+        stepJobId: "t1:main",
+        taskId: "t1",
+        contextId: "c1",
+        state: "working",
+        job: job()
+      });
+      expect(columns(sql)).toEqual(fresh);
+      expect(fresh).not.toContain("submission_id");
+      // The next start runs neither step again.
+      expect(new StepJobs(storage).row("t1:main")?.state).toBe("working");
+    });
+  });
+});
+
+describe("the owners of a step agent's tables", () => {
+  // A renamed owner starts over at its first step, on tables already changed.
+  it("are the names released", async () => {
+    const stub = testEnv.TEST_AGENT.get(
+      testEnv.TEST_AGENT.idFromName(`owners:${crypto.randomUUID()}`)
+    );
+    const owners = await runInDurableObject(stub, (_instance, state) =>
+      sqlOf(state.storage)<{ owner: string }>`
+        SELECT owner FROM da_schema ORDER BY owner`.map((r) => r.owner)
+    );
+    expect(owners).toEqual([
+      "da_artifacts",
+      "da_definition",
+      "da_harness_pin",
+      "da_memory",
+      "da_step_jobs"
+    ]);
   });
 });

@@ -15,7 +15,12 @@ import {
   type ArtifactFormat,
   type ArtifactVersion
 } from "../artifacts/repo.js";
-import type { Sql } from "../ledger.js";
+import {
+  applySteps,
+  sqlOf,
+  type Sql,
+  type TableStep
+} from "../storage/index.js";
 
 /**
  * The artifacts an identity wrote, and the operations its tools run on them.
@@ -26,9 +31,6 @@ import type { Sql } from "../ledger.js";
  * Each artifact expires when its writer said, from its creation, and edits do
  * not move that: the sweep deletes the repository, and its links, signed to
  * the same time, stop opening with it.
- *
- * `CREATE TABLE IF NOT EXISTS`: the schema may only grow in ways that
- * statement covers (see `./step-jobs.ts`).
  */
 
 export const ARTIFACT_DEFAULT_DAYS = 30;
@@ -77,28 +79,9 @@ interface Row {
   expires_at: number;
 }
 
-export class IdentityArtifacts {
-  #ensured = false;
-  /**
-   * Each artifact's approvals, recorded one at a time in the order their
-   * answers were relayed, so a later answer's commit always lands on an
-   * earlier one's. Only this identity writes its artifacts' approvals.
-   */
-  readonly #approving = new Map<string, Promise<unknown>>();
-
-  constructor(
-    private readonly sql: Sql,
-    private readonly deps: {
-      binding: () => ArtifactsBinding;
-      signingKey: () => string;
-      /** The deployment's origin, for a link, or `undefined` before it is known. */
-      origin: () => string | undefined;
-    }
-  ) {}
-
-  #ensure(): void {
-    if (this.#ensured) return;
-    this.sql`CREATE TABLE IF NOT EXISTS da_artifacts (
+const STEPS: readonly TableStep[] = [
+  (sql) => {
+    sql`CREATE TABLE IF NOT EXISTS da_artifacts (
       repo TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       format TEXT NOT NULL,
@@ -109,18 +92,40 @@ export class IdentityArtifacts {
     )`;
     // `marked` is null from before an answer's push until its outcome is
     // recorded; the rowid orders answers by their first relay.
-    this.sql`CREATE TABLE IF NOT EXISTS da_artifact_approvals (
+    sql`CREATE TABLE IF NOT EXISTS da_artifact_approvals (
       answer TEXT PRIMARY KEY,
       repo TEXT NOT NULL,
       marked INTEGER,
       at INTEGER NOT NULL
     )`;
-    this.#ensured = true;
+  }
+];
+
+export class IdentityArtifacts {
+  /**
+   * Each artifact's approvals, recorded one at a time in the order their
+   * answers were relayed, so a later answer's commit always lands on an
+   * earlier one's. Only this identity writes its artifacts' approvals.
+   */
+  readonly #approving = new Map<string, Promise<unknown>>();
+
+  private readonly sql: Sql;
+
+  constructor(
+    storage: DurableObjectStorage,
+    private readonly deps: {
+      binding: () => ArtifactsBinding;
+      signingKey: () => string;
+      /** The deployment's origin, for a link, or `undefined` before it is known. */
+      origin: () => string | undefined;
+    }
+  ) {
+    applySteps(storage, "da_artifacts", STEPS);
+    this.sql = sqlOf(storage);
   }
 
   /** This identity's unexpired artifact of that id, or `null`. */
   #own(repo: string): Row | null {
-    this.#ensure();
     return (
       this.sql<Row>`SELECT repo, title, format, link, expires_at
         FROM da_artifacts
@@ -142,7 +147,6 @@ export class IdentityArtifacts {
       expiresInDays?: number;
     }
   ): Promise<ArtifactCreated | Refusal> {
-    this.#ensure();
     const format = input.format ?? "markdown";
     if (!(format in ARTIFACT_FILES)) {
       return refuse('a format is "markdown" or "html"');
@@ -324,7 +328,6 @@ export class IdentityArtifacts {
     version: string,
     by: string | null
   ): Promise<boolean> {
-    this.#ensure();
     const held = this.sql<{ marked: number | null }>`
       SELECT marked FROM da_artifact_approvals WHERE answer = ${answer}`[0];
     if (held && held.marked !== null) return Promise.resolve(held.marked === 1);
@@ -383,7 +386,6 @@ export class IdentityArtifacts {
    * sweep tries again.
    */
   async sweep(now: number, answeredBefore: number): Promise<void> {
-    this.#ensure();
     this.sql`DELETE FROM da_artifact_approvals WHERE at < ${answeredBefore}`;
     const due = this.sql<{ repo: string }>`
       SELECT repo FROM da_artifacts WHERE expires_at <= ${now}`;

@@ -80,10 +80,9 @@ release safe.
 a break the build names included. The line, and the order the train releases in, are the
 `releases` skill's, installed in the workspace. Core's own minors are a renamed env
 var or binding (`GATE_ORIGINS`, `A2A_SIGNING_KEY`), and a change to what is already
-persisted: the task and step-job
-ledgers, the identity's Definition edits and memory, a session's
-snapshot of them, the workflow's event types and payloads, the identity's artifact
-rows, a cassette's format.
+persisted that the release before cannot run on: the workflow's event types and
+payloads, a cassette's format, or a ledger's tables, unless the change is a step that
+leaves them usable by that release (`src/storage/index.ts`).
 
 `prepare` runs `build`, which is what lets a consumer depend on this package by git
 ref while it is still unreleased: `dist/` is not committed, and npm runs `prepare`
@@ -160,6 +159,14 @@ headers a caller may not set.
 the push of its events. It imports nothing of any harness's loop, and every harness
 keeps its runs on it, a session on a plain Durable Object and a `think` session in its
 facet alike, so what a run is has one home.
+
+**`/storage` is how an object keeps tables**: `applySteps`, an ordered list of steps per
+owner with the version each object has reached, and the `sql` tag over a plain object's
+storage. Every ledger here makes and changes its tables with it, in its constructor, and
+so do a harness's session and a deployment's own object, since they share one object's
+storage. No ORM, and no migration a deployment runs. The rules a step keeps are on
+`applySteps`, in `src/storage/index.ts`. gates-core carries the same module, because it
+may not import this package: a change to one is made in both.
 
 **`/mcp/server` is its own subpath** because it needs `@modelcontextprotocol/server`,
 an **optional peer**: only a deployment with a CLI harness imports it, and `/mcp`'s

@@ -15,6 +15,7 @@ import {
 import { testTask } from "../testing/fixtures.js";
 import type { TestEnv } from "../../test/worker.js";
 import { TASK_RETENTION_MS } from "../ledger.js";
+import { sqlOf, type Sql } from "../storage/index.js";
 import { A2ATasks, STATE_KEY, questionKey } from "./tasks.js";
 
 /**
@@ -29,17 +30,19 @@ async function withLedger<R>(fn: (ledger: A2ATasks) => R): Promise<R> {
   const stub = testEnv.TEST_HOST.get(
     testEnv.TEST_HOST.idFromName(`ledger:${crypto.randomUUID()}`)
   );
-  return runInDurableObject(stub, (instance, state) => {
-    const agent = instance as unknown as {
-      sql: ConstructorParameters<typeof A2ATasks>[0];
-    };
-    return fn(
-      new A2ATasks(
-        (s, ...v) => agent.sql(s, ...v),
-        (run) => state.storage.transactionSync(run)
-      )
-    );
-  });
+  return runInDurableObject(stub, (_instance, state) =>
+    fn(new A2ATasks(state.storage))
+  );
+}
+
+/** The storage of a plain object nothing else has opened. */
+function onPlainStorage<R>(use: (storage: DurableObjectStorage) => R) {
+  const objects = (env as unknown as Record<string, DurableObjectNamespace>)
+    .PLAIN_SCHEDULED!;
+  return runInDurableObject(
+    objects.get(objects.idFromName(`tasks:${crypto.randomUUID()}`)),
+    (_instance, { storage }) => use(storage)
+  );
 }
 
 const push = {
@@ -437,5 +440,78 @@ describe("retention", () => {
       expect(ledger.row("t1")).toBeNull();
       expect(ledger.row("t2")).not.toBeNull();
     });
+  });
+});
+
+describe("a host that kept tasks before its tables had steps", () => {
+  it("keeps its rows and ends with a new host's columns", async () => {
+    const columns = (sql: Sql) =>
+      sql<{ name: string }>`
+        SELECT name FROM pragma_table_info('da_a2a_tasks')`.map((c) => c.name);
+    const fresh = await onPlainStorage((storage) => {
+      new A2ATasks(storage);
+      return columns(sqlOf(storage));
+    });
+
+    await onPlainStorage((storage) => {
+      const sql = sqlOf(storage);
+      // As agents-core 0.29.0 made it.
+      sql`CREATE TABLE da_a2a_tasks (
+        task_id TEXT PRIMARY KEY,
+        message_id TEXT UNIQUE,
+        context_id TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        task_json TEXT NOT NULL,
+        push_json TEXT,
+        identity_json TEXT,
+        bound INTEGER NOT NULL DEFAULT 0,
+        request_json TEXT,
+        delivery_key TEXT,
+        hooks_pending INTEGER NOT NULL DEFAULT 0,
+        stop_pending INTEGER NOT NULL DEFAULT 0,
+        answer_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`;
+      const working = buildWorkingTask("t1", "c1", "", "w");
+      sql`INSERT INTO da_a2a_tasks (task_id, message_id, context_id, state,
+          task_json, push_json, identity_json, bound, stop_pending, created_at,
+          updated_at)
+        VALUES ('t1', 'm1', 'c1', 'working', ${JSON.stringify(working)},
+          ${JSON.stringify({ ...push, taskId: "t1" })},
+          ${JSON.stringify(identity)}, 1, 1, 1, 1)`;
+
+      const ledger = new A2ATasks(storage);
+      expect(ledger.row("t1")).toEqual({
+        taskId: "t1",
+        messageId: "m1",
+        contextId: "c1",
+        state: "working",
+        push: { ...push, taskId: "t1" },
+        identity,
+        bound: true,
+        deliveryKey: null,
+        hooksPending: false,
+        stopPending: true
+      });
+      expect(columns(sql)).toEqual(fresh);
+      expect(fresh).not.toContain("answer_json");
+      // The next start runs neither step again.
+      expect(new A2ATasks(storage).row("t1")?.state).toBe("working");
+    });
+  });
+});
+
+describe("the owners of a task host's tables", () => {
+  // A renamed owner starts over at its first step, on tables already changed.
+  it("are the names released", async () => {
+    const stub = testEnv.TEST_HOST.get(
+      testEnv.TEST_HOST.idFromName(`owners:${crypto.randomUUID()}`)
+    );
+    const owners = await runInDurableObject(stub, (_instance, state) =>
+      sqlOf(state.storage)<{ owner: string }>`
+        SELECT owner FROM da_schema ORDER BY owner`.map((r) => r.owner)
+    );
+    expect(owners).toEqual(["da_a2a_tasks", "da_task_runs"]);
   });
 });

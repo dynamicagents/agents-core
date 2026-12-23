@@ -100,13 +100,8 @@ export abstract class TaskHost<
    * The task ledger. Not `tasks`: every `Agent` already has `this.tasks`, the
    * agents SDK's durable task capability.
    */
-  readonly ledger = new A2ATasks(
-    (strings, ...values) => this.sql(strings, ...values),
-    (fn) => this.ctx.storage.transactionSync(fn)
-  );
-  readonly runs = new TaskRuns((strings, ...values) =>
-    this.sql(strings, ...values)
-  );
+  readonly ledger = new A2ATasks(this.ctx.storage);
+  readonly runs = new TaskRuns(this.ctx.storage);
 
   protected abstract readonly copy: A2ACopy;
   /** The env binding of the workflow that runs this tenant's tasks. */
