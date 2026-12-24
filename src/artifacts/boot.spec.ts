@@ -19,10 +19,10 @@ import { ArtifactsNotBoundError } from "./binding.js";
 // not on a global `Env` a consumer would inherit.
 const namespaces = env as unknown as Record<string, DurableObjectNamespace>;
 
-/** The `onStart` the SDK awaits before it dispatches any RPC. */
+/** The lifecycle the SDK starts before it dispatches any RPC. */
 interface Bootable {
   env: unknown;
-  onStart(): Promise<void>;
+  lifecycle: { start(): Promise<void> };
 }
 
 /** What `onStart` did, flattened so it can leave the object it happened in. */
@@ -32,7 +32,7 @@ interface Boot {
 }
 
 /**
- * Run `onStart` against an `env` the binding was stripped from.
+ * Start the lifecycle against an `env` the binding was stripped from.
  *
  * Stripped rather than declared absent, because that is the failure: the
  * generated `Env` claims `ARTIFACTS` from a `wrangler.jsonc` that no longer
@@ -55,8 +55,8 @@ async function bootWithout(binding: string, name: string): Promise<Boot> {
     >;
     instance.env = rest;
     try {
-      await instance.onStart();
-      return { named: false, message: "onStart resolved" };
+      await instance.lifecycle.start();
+      return { named: false, message: "start resolved" };
     } catch (err) {
       return {
         named: err instanceof ArtifactsNotBoundError,

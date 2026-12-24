@@ -340,12 +340,10 @@ export function installLifecycle<Env extends object = Cloudflare.Env>(
       return write(...args);
     };
   const jobs: LifecycleJobs = Object.freeze({
+    ...queue,
     push: started(queue.push),
     cancel: started(queue.cancel),
-    reschedule: started(queue.reschedule),
-    get: queue.get,
-    list: queue.list,
-    rearm: queue.rearm
+    reschedule: started(queue.reschedule)
   });
 
   return {
