@@ -4,10 +4,10 @@
     "noEmit": false,
     "declaration": true,
     // No `declarationMap` or `sourceMap`. A map's `sources` is `../src/*.ts`,
-    // which this package does not publish — `files` is `dist` (plus the eslint
-    // rules and the key generator), and adding `src` would drag every spec and
-    // its `vitest` / `cloudflare:test` imports into consumers' tarballs, which
-    // is the exact hazard `exclude` below exists to prevent.
+    // which this package does not publish — `files` is `dist`, and adding `src`
+    // would drag every spec and its `vitest` / `cloudflare:test` imports into
+    // consumers' tarballs, which is the exact hazard `exclude` below exists to
+    // prevent.
     //
     // Dangling maps are not free. Every consumer's test run printed one
     // "Sourcemap for … points to missing source files" per module it loaded,

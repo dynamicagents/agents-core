@@ -1,6 +1,6 @@
 {
   "name": "@dynamicagents/agents-core",
-  "version": "0.29.2",
+  "version": "0.29.3",
   "description": "The foundation of a Dynamic Agent on Cloudflare Workers: zero-trust A2A, the durable task around every harness run, and the contract a harness implements.",
   "keywords": [
     "a2a",
@@ -25,13 +25,8 @@
   },
   "type": "module",
   "sideEffects": false,
-  "bin": {
-    "da-keys": "scripts/generate-keys.mjs"
-  },
   "files": [
     "dist",
-    "eslint-rules",
-    "scripts/generate-keys.mjs",
     "README.md",
     "LICENSE"
   ],
@@ -100,12 +95,11 @@
       "types": "./dist/testing/vcr-global-setup.d.ts",
       "import": "./dist/testing/vcr-global-setup.js"
     },
-    "./eslint": "./eslint-rules/index.js",
     "./package.json": "./package.json"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "keys": "node scripts/generate-keys.mjs",
+    "keys": "devkit-keygen --secret A2A_SIGNING_KEY",
     "types": "wrangler types --include-env=false",
     "types:check": "wrangler types --include-env=false --check && devkit-verify-runtime-types",
     "format": "prettier --write .",
@@ -131,7 +125,6 @@
     "@cloudflare/vitest-plugin": ">=1",
     "@modelcontextprotocol/client": ">=2.0.0",
     "@modelcontextprotocol/server": ">=2.4.0",
-    "@typescript-eslint/utils": ">=8",
     "agents": ">=0.33.0 <0.34.0 || >=0.38.1 <0.39.0",
     "ai": "^7.0.88",
     "vitest": ">=4 <5"
@@ -143,16 +136,13 @@
     "@modelcontextprotocol/server": {
       "optional": true
     },
-    "@typescript-eslint/utils": {
-      "optional": true
-    },
     "vitest": {
       "optional": true
     }
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.2",
-    "@dynamicagents/devkit": "^0.1.1",
+    "@dynamicagents/devkit": "^0.1.2",
     "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/server": "^2.6.0",
     "@types/node": "^26.6.12",

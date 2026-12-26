@@ -6,7 +6,7 @@
  */
 export default {
   references: {
-    scan: ["src", "test", "scripts"],
+    scan: ["src", "test"],
 
     // `AGENTS.md` is in: it is the densest collection of pointers into this
     // package anywhere, and every one of them is the kind that rots. It documents

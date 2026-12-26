@@ -80,11 +80,7 @@ export default defineConfig({
       {
         test: {
           name: "node",
-          // The Node-realm specs under `scripts/` are covered here too, which
-          // is where what the published tarball carries is asserted. The
-          // checkers themselves are the `@dynamicagents/devkit` devDependency,
-          // and their specs live in that package.
-          include: ["src/**/*.node.spec.ts", "scripts/**/*.node.spec.mjs"]
+          include: ["src/**/*.node.spec.ts"]
         }
       }
     ]
