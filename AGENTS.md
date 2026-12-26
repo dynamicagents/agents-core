@@ -119,14 +119,12 @@ already been violated once:
 - **Never import a package this one does not declare.** npm hoists a transitive
   dependency into a flat `node_modules`, so an undeclared import resolves here
   and nowhere stricter — pnpm and Yarn PnP both refuse it, and so does npm the
-  moment the intermediate package restructures. Two imports once reached a
-  published subpath this way: `@ai-sdk/provider` into a model fake (through `ai`'s
-  copy) and `@typescript-eslint/utils` into `/eslint` (through
-  `typescript-eslint`). Both were fixed, and between them they show the two
-  remedies available. Prefer the re-export from a package already declared —
-  the fake took its mock model from `ai/test` rather than `@ai-sdk/provider`
-  — and where the import is genuinely needed, declare it as an **optional
-  peer**, as `/eslint` does. `verify:exports` fails on this.
+  moment the intermediate package restructures. `@ai-sdk/provider` once reached a
+  published subpath this way, into a model fake (through `ai`'s copy). Prefer the
+  re-export from a package already declared, as that fake now takes its mock model
+  from `ai/test`. Where one subpath genuinely needs the import, declare it as an
+  **optional peer**, as `/mcp/server` does with `@modelcontextprotocol/server`.
+  `verify:exports` fails on this.
 
 Adding an export subpath means adding it to `package.json`'s `exports` **and**
 confirming it emits: a subpath that resolves to a missing file is invisible until

@@ -47,7 +47,7 @@ a harness. Anything optional is a plugin. Anything opinionated belongs to your a
 ### 1. Generate a signing key
 
 ```bash
-npx da-keys
+npx -p @dynamicagents/devkit devkit-keygen --secret A2A_SIGNING_KEY
 ```
 
 Set the private JWK as `A2A_SIGNING_KEY` (`.env` locally; `wrangler deploy
@@ -56,7 +56,7 @@ calls from as `GATE_ORIGINS`:
 
 ```ini
 # .env
-A2A_SIGNING_KEY={"crv":"Ed25519","d":"…","x":"…","kty":"OKP","kid":"a2a-2026-08-01"}
+A2A_SIGNING_KEY={"crv":"Ed25519","d":"…","x":"…","kty":"OKP","kid":"key-2026-08-01"}
 GATE_ORIGINS=["https://gate.example.com"]
 ```
 
@@ -567,9 +567,8 @@ the test harness cannot reach a production bundle.
 | `@dynamicagents/agents-core/harness`      | `sessionRunsOn` and `SessionEventOutbox`: the run ledger and the push of its events, for a harness's session                                                                                                                        |
 | `@dynamicagents/agents-core/testing`      | VCR, the A2A harness, DO helpers, fixtures — _workerd realm_                                                                                                                                                                        |
 | `@dynamicagents/agents-core/testing/node` | the VCR recorder + cassette store — _Node realm, never import from a spec_                                                                                                                                                          |
-| `@dynamicagents/agents-core/eslint`       | the `no-deprecated-object-properties` rule                                                                                                                                                                                          |
 
-`/testing*` and `/eslint` are structurally incapable of entering a runtime graph, and
+`/testing*` is structurally incapable of entering a runtime graph, and
 `npm run verify:exports` asserts exactly that before every publish.
 
 ---
