@@ -1,7 +1,9 @@
 import type {
   HarnessAddress,
+  HarnessAsk,
   HarnessEvent,
-  OperationResult
+  OperationResult,
+  RunAsk
 } from "../contract/harness.js";
 import {
   applySteps,
@@ -31,7 +33,18 @@ import {
  *    ending with an empty inbox and no detached run open; any other end stops
  *    the run's work first, so whatever its operations' owner starts next does
  *    not run beside it.
+ *  - **An ask waits for the turn's closing words**, {@link ASK_HOLD_MS} at most,
+ *    so that a question a turn ends on reads below them. See
+ *    {@link SessionRuns.ask}.
  */
+
+/**
+ * The longest an ask waits for its turn to end. A model always writes once more
+ * after it asks: in the runs measured, its turn ended within 14 seconds when
+ * those were its closing words. Past this, the turn is at work on something
+ * else, and the question goes out while it is.
+ */
+export const ASK_HOLD_MS = 20_000;
 
 export type RunState = "queued" | "running" | "ending" | "ended";
 
@@ -110,6 +123,12 @@ interface StoredOp {
   state: string;
 }
 
+interface StoredAsk {
+  ask_id: string;
+  run_id: string;
+  ask_json: string;
+}
+
 interface StoredWork {
   work_id: string;
   run_id: string;
@@ -172,6 +191,17 @@ const STEPS: readonly TableStep[] = [
     sql`CREATE TABLE IF NOT EXISTS da_harness_refused (
       operation_id TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL
+    )`;
+  },
+  (sql) => {
+    // What runs asked, each `held` until it goes out.
+    sql`CREATE TABLE IF NOT EXISTS da_harness_asks (
+      seq INTEGER PRIMARY KEY,
+      ask_id TEXT NOT NULL UNIQUE,
+      run_id TEXT NOT NULL,
+      ask_json TEXT NOT NULL,
+      due_at INTEGER NOT NULL,
+      held INTEGER NOT NULL DEFAULT 1
     )`;
   }
 ];
@@ -411,8 +441,10 @@ export class SessionRuns {
   /**
    * A turn of a running run ended: what comes next. The run ends `done` here,
    * in the same write, when nothing is left for it, on `reply`. A turn that is
-   * not the last says `reply` now, as `text`. `null` for a turn that is not the
-   * run's open one: a status heard twice, or a run that has ended.
+   * not the last says `reply` now, as `text`. What the turn asked goes out
+   * after its reply: as `ask` events here, or on the run's end. `null` for a
+   * turn that is not the run's open one: a status heard twice, or a run that
+   * has ended.
    */
   endTurn(runId: string, turn: number, reply: string): TurnEnd | null {
     return this.storage.transactionSync(() => {
@@ -433,8 +465,12 @@ export class SessionRuns {
           : this.openDetached(runId) > 0
             ? "wait"
             : "done";
-      if (next === "done") this.#end(run, { status: "done", text: reply });
-      else if (reply) this.#event(run, { type: "text", runId, text: reply });
+      if (next === "done") {
+        this.#end(run, { status: "done", text: reply });
+      } else {
+        if (reply) this.#event(run, { type: "text", runId, text: reply });
+        for (const asked of this.#takeHeld(runId)) this.#asked(run, asked);
+      }
       return next;
     });
   }
@@ -473,7 +509,14 @@ export class SessionRuns {
     });
   }
 
+  /**
+   * A run that did not end `done` asks nothing it still held: nobody would read
+   * the answer. Forgotten rather than marked, so {@link asked} says it never was.
+   */
   #end(run: SessionRun, outcome: OperationResult): void {
+    const asks = outcome.status === "done" ? this.#takeHeld(run.runId) : [];
+    this.sql`DELETE FROM da_harness_asks
+      WHERE run_id = ${run.runId} AND held = 1`;
     const ops = this.sql<StoredOp>`
       SELECT * FROM da_harness_ops
       WHERE run_id = ${run.runId} AND state IN ('queued', 'folded')
@@ -496,7 +539,8 @@ export class SessionRuns {
       withdrawn: external
         .filter((op) => op.state === "queued")
         .map((op) => op.operationId),
-      outcome
+      outcome,
+      ...(asks.length > 0 ? { asks } : {})
     });
   }
 
@@ -709,31 +753,86 @@ export class SessionRuns {
   }
 
   /**
-   * What the run asked, once per `askId`: the call that asked is settled again
-   * after an eviction, and asks nothing twice. Answers whether this call
+   * What a running run asked, once per `askId`: the call that asked is settled
+   * again after an eviction, and asks nothing twice. Answers whether this call
    * recorded it.
+   *
+   * Recorded now, and held: it goes out when its turn ends, below what the turn
+   * ended on, or once {@link ASK_HOLD_MS} passed with the turn still going. The
+   * model is not held with it. It is the ledger that waits, rather than the
+   * harness, so the order is the same whichever asks: what follows an ask comes
+   * from each CLI by another way than the ask does, and a turn's end is the one
+   * thing every harness reports in order.
    */
-  ask(
-    runId: string,
-    askId: string,
-    ask: Extract<HarnessEvent, { type: "ask" }>["ask"]
-  ): boolean {
+  ask(runId: string, askId: string, ask: HarnessAsk): boolean {
     return this.storage.transactionSync(() => {
-      const run = this.run(runId);
-      if (!run) return false;
-      return (
-        this.#event(run, { type: "ask", runId, askId, ask }, `ask:${askId}`) !==
-        null
-      );
+      if (!this.isRunning(runId) || this.asked(askId)) return false;
+      this.sql`INSERT INTO da_harness_asks (ask_id, run_id, ask_json, due_at)
+        VALUES (${askId}, ${runId}, ${JSON.stringify(ask)},
+                ${Date.now() + ASK_HOLD_MS})`;
+      return true;
     });
   }
 
-  /** Whether an ask was recorded: what an interrupted `ask_user` is settled as. */
+  /**
+   * Whether an ask was recorded, held or not: what an interrupted `ask_user` is
+   * settled as. The events answer for one recorded before asks were held.
+   */
   asked(askId: string): boolean {
     return (
-      this.sql<{ seq: number }>`
-        SELECT seq FROM da_harness_events WHERE key = ${`ask:${askId}`}`
-        .length > 0
+      this.sql`
+        SELECT 1 FROM da_harness_asks WHERE ask_id = ${askId}
+        UNION ALL
+        SELECT 1 FROM da_harness_events WHERE key = ${`ask:${askId}`}`.length >
+      0
+    );
+  }
+
+  /**
+   * When the next held ask is due, or `null` with none held: when the session
+   * owes a push whatever else happens, which is what sends it
+   * (`pushSessionEvents`).
+   */
+  heldUntil(): number | null {
+    return (
+      this.sql<{ due_at: number | null }>`
+        SELECT MIN(a.due_at) AS due_at FROM da_harness_asks a
+        JOIN da_harness_runs r ON r.run_id = a.run_id
+        WHERE a.held = 1 AND r.state = 'running'`[0]?.due_at ?? null
+    );
+  }
+
+  /** Report the held asks due by `now`, whose turns are still going. */
+  releaseDue(now: number): void {
+    this.storage.transactionSync(() => {
+      const run = this.busy();
+      if (run?.state !== "running") return;
+      for (const asked of this.#takeHeld(run.runId, now)) {
+        this.#asked(run, asked);
+      }
+    });
+  }
+
+  /** The run's held asks due by `by`, or all of them, in order: held no more. */
+  #takeHeld(runId: string, by = Number.MAX_SAFE_INTEGER): RunAsk[] {
+    const held = this.sql<StoredAsk>`
+      SELECT ask_id, run_id, ask_json FROM da_harness_asks
+      WHERE run_id = ${runId} AND held = 1 AND due_at <= ${by}
+      ORDER BY seq`;
+    for (const { ask_id } of held) {
+      this.sql`UPDATE da_harness_asks SET held = 0 WHERE ask_id = ${ask_id}`;
+    }
+    return held.map((row) => ({
+      askId: row.ask_id,
+      ask: JSON.parse(row.ask_json) as HarnessAsk
+    }));
+  }
+
+  #asked(run: SessionRun, { askId, ask }: RunAsk): void {
+    this.#event(
+      run,
+      { type: "ask", runId: run.runId, askId, ask },
+      `ask:${askId}`
     );
   }
 
@@ -769,13 +868,15 @@ export class SessionRuns {
   // --- retention -------------------------------------------------------------
 
   /**
-   * Delete ended runs older than `before` (epoch ms), with their operations
-   * and closed work, and events already sent.
+   * Delete ended runs older than `before` (epoch ms), with their operations,
+   * asks and closed work, and events already sent.
    */
   sweep(before: number): void {
     this.sql`DELETE FROM da_harness_runs
       WHERE state = 'ended' AND ended_at < ${before}`;
     this.sql`DELETE FROM da_harness_ops
+      WHERE run_id NOT IN (SELECT run_id FROM da_harness_runs)`;
+    this.sql`DELETE FROM da_harness_asks
       WHERE run_id NOT IN (SELECT run_id FROM da_harness_runs)`;
     this.sql`DELETE FROM da_harness_work
       WHERE open = 0 AND created_at < ${before}

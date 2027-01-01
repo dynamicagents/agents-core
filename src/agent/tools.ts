@@ -125,7 +125,7 @@ export type AskUserInput = z.infer<typeof askUserInputSchema>;
 
 /** What `ask_user` tells the model, on every harness. */
 export const ASK_USER_DESCRIPTION =
-  "Ask the person you are working for, and stop. Put every question you need answered now in this one call: they answer them together, and the answers arrive as a message of their own. Give each option a short label, say what it means in its description, and show it in an example when seeing it helps. Use it when you cannot go on well without a decision or a fact only they have, not to announce what you are about to do, and not to confirm what you already know.";
+  "Ask the person you are working for. Ask as soon as you know what you need, and carry on with whatever does not depend on the answer: asking stops nothing, and the answers arrive as a message of their own. Put every question you need answered now in this one call: they answer them together. When nothing is left to do until they answer, end with your closing message: the questions appear right below it, so do not repeat them there. Give each option a short label, say what it means in its description, and show it in an example when seeing it helps. Use it for a decision or a fact the work needs and only they have, not to announce what you are about to do, and not to confirm what you already know.";
 
 /**
  * Ask the person the task is for. The definition alone: a harness offers it
@@ -138,9 +138,12 @@ export const askUserTool: Tool<AskUserInput> = tool({
 
 /**
  * The result an answered `ask_user` call carries in the history: the call was
- * made, and the answer is a message of its own rather than this result.
+ * made, and the answer is a message of its own rather than this result. It says
+ * where the question reads because the model always writes once more after it:
+ * those words go out first, and the question below them (`SessionRuns.ask`).
  */
-export const ASKED = "Asked. Their answer arrives as a message of its own.";
+export const ASKED =
+  "Asked. Their answer arrives as a message of its own. Carry on with what does not depend on it. If nothing is left, end with your closing message: the question appears right below it.";
 
 /** An approval's verdict, from its option ids: a typed answer with neither is a comment. */
 function approvalVerdict(

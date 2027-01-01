@@ -203,6 +203,9 @@ type ScriptedIdentity = HarnessIdentity & IdentityToolTarget;
  *    recovers;
  *  - `boom`, `flaky`, `broken`: the run fails;
  *  - `ask:<question>`: asks it, Yes or No, and answers {@link ASKED_REPLY};
+ *  - `askhold:<question>`: asks it, then the turn stays open as `hold:` does,
+ *    until the question, its key, is released;
+ *  - `askboom:<question>`: asks it, then the run fails;
  *  - `form:`: asks three questions in one ask, and answers nothing;
  *  - `approve-artifact:<id>@<version>`: asks for that approval, unless the
  *    identity refuses it, and answers what an `ask_user` call answers;
@@ -331,6 +334,17 @@ export class ScriptedSession extends DurableObject<TestEnv> {
     return true;
   }
 
+  /** As if the time an ask is held had passed: it is due, and so is its job. */
+  async passAskHold(): Promise<void> {
+    const now = Date.now();
+    this.sql`UPDATE da_harness_asks SET due_at = ${now}`;
+    await this.#lifecycle.jobs.push({
+      id: `${SCRIPTED_JOB.push}:held`,
+      fn: SCRIPTED_JOB.push,
+      time: now
+    });
+  }
+
   /** The keys parked in `hold:` right now. */
   async debugHolding(): Promise<string[]> {
     this.#holdTables();
@@ -445,6 +459,16 @@ export class ScriptedSession extends DurableObject<TestEnv> {
     if (ask !== undefined) {
       this.runs.ask(runId, askId, yesOrNo(ask));
       return { reply: ASKED_REPLY };
+    }
+    const askhold = after(text, "askhold:");
+    if (askhold !== undefined) {
+      this.runs.ask(runId, askId, yesOrNo(askhold));
+      return { hold: askhold };
+    }
+    const askboom = after(text, "askboom:");
+    if (askboom !== undefined) {
+      this.runs.ask(runId, askId, yesOrNo(askboom));
+      return { error: "told to fail" };
     }
     if (text === "form:") {
       this.runs.ask(runId, askId, {
@@ -1050,6 +1074,12 @@ export class TestAgent extends StepAgent<TestEnv> {
       reports: this.#reports().filter((r) => r.stepJobId === stepJobId)
     };
     return JSON.stringify(debug);
+  }
+
+  /** {@link ScriptedSession.passAskHold}, in a job's session. */
+  async passAskHold(stepJobId: string): Promise<void> {
+    const row = this.ledger.row(stepJobId);
+    if (row) await this.#session(row.contextId).passAskHold();
   }
 
   /** What a job's session took in and said, as JSON. */

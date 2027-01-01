@@ -34,12 +34,17 @@ export async function reportToStub<T>(
  * the session's name. Throws on a failed push, leaving the rest unsent for the
  * caller's retry: the receiver drops a number it has seen and pulls one it has
  * not.
+ *
+ * What a run asked and still holds goes with them once it is due
+ * ({@link SessionRuns.ask}). So a session calls this at
+ * {@link SessionRuns.heldUntil} too, when it may have no other event to push.
  */
 export async function pushSessionEvents(input: {
   runs: SessionRuns;
   env: object;
   session: string;
 }): Promise<void> {
+  input.runs.releaseDue(Date.now());
   for (;;) {
     const owed = input.runs.unsent(SESSION_EVENT_PAGE);
     if (owed.length === 0) return;
@@ -85,6 +90,9 @@ export interface SessionEventOutboxOptions {
  * The job is queued before the push is tried, so an object evicted mid-push
  * still owes it. A push that succeeds leaves the job to find nothing unsent:
  * cancelling it would race the push an event recorded meanwhile is owed.
+ *
+ * A held ask queues the same job again, under an id of its own, for when it is
+ * due: a turn silent in one long tool call pushes nothing until it ends.
  */
 export class SessionEventOutbox {
   readonly job: string;
@@ -93,6 +101,8 @@ export class SessionEventOutbox {
   #pushes: Promise<void> = Promise.resolve();
   /** Pushes chained and not yet settled. */
   #inFlight = 0;
+  /** When the job for a held ask was last set for. */
+  #heldUntil: number | null = null;
 
   constructor(options: SessionEventOutboxOptions) {
     this.#options = options;
@@ -158,6 +168,19 @@ export class SessionEventOutbox {
     });
   }
 
+  /** Push again when the next held ask is due, if one is held. */
+  async #awaitHeld(): Promise<void> {
+    const until = this.#options.runs.heldUntil();
+    if (until === null || until === this.#heldUntil) return;
+    await this.#options.jobs.push({
+      id: `${this.job}:held`,
+      fn: this.job,
+      time: until,
+      payload: { failures: 0 }
+    });
+    this.#heldUntil = until;
+  }
+
   #push(): Promise<void> {
     this.#inFlight++;
     const pushed = this.#pushes.then(async () => {
@@ -172,6 +195,7 @@ export class SessionEventOutbox {
         env: this.#options.env,
         session
       });
+      await this.#awaitHeld();
     });
     // The next push waits for this one, not on its outcome.
     const settled = () => {

@@ -85,6 +85,12 @@ export interface HarnessAsk {
   questions: HarnessQuestion[];
 }
 
+/** One ask of a run. `askId` is unique in the session. */
+export interface RunAsk {
+  askId: string;
+  ask: HarnessAsk;
+}
+
 /** Whether an ask was recorded, or why not. */
 export type AskReceipt = { asked: true } | { asked: false; reason: string };
 
@@ -103,8 +109,11 @@ export type HarnessEvent = { seq: number } &
      * must be one line; otherwise the event's own number is its key.
      */
     | { type: "text"; runId: string; text: string; key?: string }
-    /** The run asked the person something. `askId` is unique in the session. */
-    | { type: "ask"; runId: string; askId: string; ask: HarnessAsk }
+    /**
+     * The run asked the person something, and goes on. What it ends on comes
+     * with its end.
+     */
+    | ({ type: "ask"; runId: string } & RunAsk)
     /**
      * Something the run's work recorded for its transcript rather than the
      * person: a sub-agent's narration, a tool call. Once per `key`; `label`
@@ -121,7 +130,8 @@ export type HarnessEvent = { seq: number } &
       }
     /**
      * The run ended. `operations` it took in end with `outcome`; `withdrawn` ones
-     * were accepted into it and never reached the model.
+     * were accepted into it and never reached the model. `asks` is what its last
+     * turn asked: for the person below the words it ended on.
      */
     | {
         type: "run-end";
@@ -129,6 +139,7 @@ export type HarnessEvent = { seq: number } &
         operations: string[];
         withdrawn: string[];
         outcome: OperationResult;
+        asks?: RunAsk[];
       }
   );
 
@@ -148,10 +159,11 @@ export interface HarnessSession {
    */
   abort(operationId?: string): Promise<void>;
   /**
-   * Record that the running run asked the person something, as an `ask` event
-   * in its own order. What a harness whose model asks through a tool it does
-   * not hold calls. Idempotent on `askId`; refused, with the reason, when no run
-   * is running.
+   * Record that the running run asked the person something. It is reported
+   * below the words its turn ends on, or while the turn goes on, as the run
+   * ledger says (`SessionRuns.ask`). What a harness whose model asks through a
+   * tool it does not hold calls. Idempotent on `askId`; refused, with the
+   * reason, when no run is running.
    */
   ask(askId: string, ask: HarnessAsk): Promise<AskReceipt>;
   /** The events after `after`, oldest first. */

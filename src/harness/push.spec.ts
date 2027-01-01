@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { LifecycleJobContext, LifecycleJobs } from "../alarm/index.js";
@@ -164,6 +164,44 @@ describe("a session's events", () => {
       await outbox.owe();
       expect(received).toEqual([["run-start", "n1"], ["n2"]]);
       expect(runs.unsent(100)).toEqual([]);
+    });
+  });
+
+  it("carry a held ask once it is due, from a job set for then", async () => {
+    await withRuns(async (runs) => {
+      const received: string[][] = [];
+      const receiver = {
+        __unsafe_ensureInitialized: async () => {},
+        harnessEvents: async (_session: string, events: HarnessEvent[]) => {
+          received.push(events.map((e) => e.type));
+        }
+      };
+      const runId = noted(runs, { binding: "HEARS", name: "r" });
+      const { jobs, pushed } = recordedJobs();
+      const outbox = new SessionEventOutbox({
+        runs,
+        env: { HEARS: { idFromName: String, get: () => receiver } },
+        session: () => "s",
+        jobs
+      });
+      runs.ask(runId, "call-1", { questions: [{ question: "Which one?" }] });
+      await outbox.owe();
+      expect(received).toEqual([["run-start"]]);
+      // Under an id of its own: the retry's would replace it.
+      const held = { id: "session:push:held", time: runs.heldUntil() };
+      expect(pushed.at(-1)).toMatchObject(held);
+      // Set once, however much the turn says meanwhile.
+      note(runs, runId, "n1");
+      await outbox.owe();
+      expect(pushed.filter((j) => j.id === held.id)).toHaveLength(1);
+
+      vi.useFakeTimers({ now: held.time!, toFake: ["Date"] });
+      try {
+        await outbox.run(due(0));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(received).toEqual([["run-start"], ["note"], ["ask"]]);
     });
   });
 

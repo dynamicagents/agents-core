@@ -16,6 +16,7 @@ export {
   type HarnessSession,
   type OperationResult,
   type Receipt,
+  type RunAsk,
   type SubmitOptions
 } from "./harness.js";
 

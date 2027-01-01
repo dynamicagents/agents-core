@@ -6,7 +6,7 @@ import type { TestEnv } from "../../test/worker.js";
 import { TASK_RETENTION_MS } from "../ledger.js";
 import { sqlOf } from "../storage/index.js";
 import { sessionRunsOn } from "./push.js";
-import type { SessionRuns } from "./session-runs.js";
+import { ASK_HOLD_MS, type SessionRuns } from "./session-runs.js";
 
 /**
  * The run ledger's guarded writes, one invariant each. Every one reaches a step
@@ -285,18 +285,124 @@ describe("a note", () => {
   });
 });
 
-describe("events", () => {
-  it("are numbered from 1 without gaps, an ask recorded once, and each sent once", async () => {
+const ask = { questions: [{ question: "Which one?" }] };
+const other = { questions: [{ question: "And this?" }] };
+
+describe("an ask", () => {
+  it("is recorded once, and held below the words its run ends on", async () => {
     await withRuns((runs) => {
       const run1 = accept(runs, "a")!;
       runs.takeTurn(run1);
-      runs.text(run1, "working on it");
-      const ask = { questions: [{ question: "Which one?" }] };
+      const before = Date.now();
       expect(runs.ask(run1, "call-1", ask)).toBe(true);
       expect(runs.ask(run1, "call-1", ask)).toBe(false);
       expect(runs.asked("call-1")).toBe(true);
       expect(runs.asked("call-2")).toBe(false);
-      // The ask replayed spends no number.
+      expect(runs.ask(run1, "call-2", other)).toBe(true);
+      expect(runs.heldUntil()).toBeGreaterThanOrEqual(before + ASK_HOLD_MS);
+      runs.releaseDue(Date.now());
+      expect(bodies(runs).map((e) => e.type)).toEqual(["run-start"]);
+
+      expect(runs.endTurn(run1, 1, "over to you")).toBe("done");
+      expect(bodies(runs).slice(1)).toEqual([
+        {
+          type: "run-end",
+          runId: run1,
+          operations: ["a"],
+          withdrawn: [],
+          outcome: { status: "done", text: "over to you" },
+          asks: [
+            { askId: "call-1", ask },
+            { askId: "call-2", ask: other }
+          ]
+        }
+      ]);
+      // Out, and still what the call that asked did.
+      expect(runs.heldUntil()).toBeNull();
+      expect(runs.asked("call-1")).toBe(true);
+    });
+  });
+
+  it("follows the words of a turn that is not its run's last", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.ask(run1, "call-1", ask);
+      accept(runs, "b");
+      expect(runs.endTurn(run1, 1, "one thing first")).toBe("next");
+      // Nothing said: the question alone, and nothing of it left for the end.
+      runs.takeTurn(run1);
+      runs.ask(run1, "call-2", other);
+      runs.addWork({
+        workId: "w1",
+        runId: run1,
+        taskId: "a",
+        kind: "detached",
+        name: "Child"
+      });
+      expect(runs.endTurn(run1, 2, "")).toBe("wait");
+      expect(bodies(runs).slice(1)).toEqual([
+        { type: "text", runId: run1, text: "one thing first" },
+        { type: "ask", runId: run1, askId: "call-1", ask },
+        { type: "fold", runId: run1, operationId: "b" },
+        { type: "ask", runId: run1, askId: "call-2", ask: other }
+      ]);
+      expect(runs.heldUntil()).toBeNull();
+    });
+  });
+
+  it("goes out once due while its turn goes on, and not again at its end", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.ask(run1, "call-1", ask);
+      const due = runs.heldUntil()!;
+      runs.releaseDue(due - 1);
+      expect(runs.heldUntil()).toBe(due);
+      runs.releaseDue(due);
+      expect(runs.heldUntil()).toBeNull();
+      runs.endTurn(run1, 1, "done");
+      expect(bodies(runs).slice(1)).toEqual([
+        { type: "ask", runId: run1, askId: "call-1", ask },
+        expect.not.objectContaining({ asks: expect.anything() })
+      ]);
+    });
+  });
+
+  it("is never asked by a run that did not end well, nor taken from one ending", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.ask(run1, "call-1", ask);
+      runs.beginEnd(run1, { status: "unanswered", reason: RUN_ABORTED });
+      expect(runs.heldUntil()).toBeNull();
+      runs.releaseDue(Date.now() + ASK_HOLD_MS);
+      expect(runs.ask(run1, "call-2", other)).toBe(false);
+      runs.finishEnd(run1);
+      expect(bodies(runs).slice(1)).toEqual([
+        {
+          type: "run-end",
+          runId: run1,
+          operations: ["a"],
+          withdrawn: [],
+          outcome: { status: "unanswered", reason: RUN_ABORTED }
+        }
+      ]);
+      expect(runs.asked("call-1")).toBe(false);
+    });
+  });
+});
+
+describe("events", () => {
+  it("are numbered from 1 without gaps, an ask replayed spending none, and each sent once", async () => {
+    await withRuns((runs) => {
+      const run1 = accept(runs, "a")!;
+      runs.takeTurn(run1);
+      runs.text(run1, "working on it");
+      runs.ask(run1, "call-1", ask);
+      runs.releaseDue(Date.now() + ASK_HOLD_MS);
+      expect(runs.ask(run1, "call-1", ask)).toBe(false);
+      runs.releaseDue(Date.now() + 2 * ASK_HOLD_MS);
       runs.text(run1, "still on it");
 
       const events: HarnessEvent[] = runs.events(0, 100);

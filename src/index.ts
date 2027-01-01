@@ -34,6 +34,7 @@ export {
   type OperationResult,
   type Outcome,
   type Receipt,
+  type RunAsk,
   type SkillFile,
   type SubmitOptions
 } from "./contract/index.js";
