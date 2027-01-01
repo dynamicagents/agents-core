@@ -309,10 +309,15 @@ export class StepJobs {
 
   /**
    * Record a request a run asked, and owe its `asked` report in the same
-   * write, answering the report's number. A request already recorded owes
+   * write, answering the report's number. `said` is what the run that asked
+   * ended on, which the report carries. A request already recorded owes
    * nothing twice: an event is read again after an eviction.
    */
-  ask(stepJobId: string, request: HitlRequestData): number | null {
+  ask(
+    stepJobId: string,
+    request: HitlRequestData,
+    said?: { text: string; key: string }
+  ): number | null {
     return this.storage.transactionSync(() => {
       if (this.closed(stepJobId)) return null;
       const rows = this.sql<{ request_id: string }>`
@@ -322,7 +327,11 @@ export class StepJobs {
                 'pending', ${Date.now()})
         RETURNING request_id`;
       if (rows.length === 0) return null;
-      return this.#addReport(stepJobId, { kind: "asked", request });
+      return this.#addReport(stepJobId, {
+        kind: "asked",
+        request,
+        ...(said ? { said } : {})
+      });
     });
   }
 
@@ -717,14 +726,17 @@ export class StepJobs {
 
   /**
    * The operation a run took in last, of a job still open where there is one:
-   * the task the run works for now, whose its questions and its words are.
+   * the task the run works for now, whose its questions and its words are. As
+   * it was when the run had taken in no later than `asOf`, where one is named.
    */
-  currentOp(contextId: string, runId: string): OpRow | null {
+  currentOp(contextId: string, runId: string, asOf?: string): OpRow | null {
     const row = this.sql<StoredOp>`
       SELECT o.* FROM da_step_job_ops o
       JOIN da_step_jobs j ON j.step_job_id = o.step_job_id
       WHERE o.context_id = ${contextId} AND o.run_id = ${runId}
-        AND o.fold_order IS NOT NULL
+        AND o.fold_order <= COALESCE(
+          (SELECT fold_order FROM da_step_job_ops
+           WHERE operation_id = ${asOf ?? null}), o.fold_order)
       ORDER BY j.state IN ('submitted', 'working', 'idle') DESC,
                o.fold_order DESC
       LIMIT 1`[0];

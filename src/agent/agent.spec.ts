@@ -548,7 +548,7 @@ describe("asking the caller", () => {
       });
 
   it("puts the question below the words its run ends on, however long they take", async () => {
-    const { harness, holding, release } = harnessFor("ask-last");
+    const { harness, debug, holding, release } = harnessFor("ask-last");
     using _ = harness.interceptGate();
 
     // A model writes its closing words after it asked, seconds later: a
@@ -567,6 +567,12 @@ describe("asking the caller", () => {
       "? which one?",
       "TASK_STATE_INPUT_REQUIRED"
     ]);
+    // In one report, so a pull or a restart between the two cannot part them.
+    const { reports } = await debug(accepted.id);
+    expect(reports[0]?.report).toMatchObject({
+      kind: "asked",
+      said: { text: "held which one?" }
+    });
   });
 
   it("asks while the turn goes on, once it was held its time, and steers the answer in", async () => {
@@ -625,6 +631,47 @@ describe("asking the caller", () => {
     expect(posted(harness, first.id).join()).not.toContain("?");
     expect(terminals(harness, second.id)).toHaveLength(0);
   });
+
+  it.each([
+    ["at its end", false],
+    ["while its turn goes on", true]
+  ])(
+    "parks the task that asked, and not one that joined the turn since, %s",
+    async (_label, due) => {
+      const { harness, stub, debug, holding, release } =
+        harnessFor("ask-joined");
+      using _ = harness.interceptGate();
+      const contextId = crypto.randomUUID();
+
+      const first = await harness.send("askhold:which one?", { contextId });
+      await until("the turn past its ask", holding, (keys) => keys.length > 0);
+      const second = await harness.send("echo:b", { contextId });
+      await until(
+        "the second accepted",
+        () => debug(second.id),
+        (d) => d.ops[0]?.state === "accepted"
+      );
+      await stub().foldWaiting(`${first.id}:main`);
+      await until(
+        "the second in the turn",
+        () => debug(second.id),
+        (d) => d.ops[0]?.state === "folded"
+      );
+      if (due) {
+        await stub().passAskHold(`${first.id}:main`);
+        await asked(harness, first.id);
+      }
+      await release("which one?");
+
+      expect((await harness.waitForTerminal(second.id)).text).toBe(
+        "held which one?"
+      );
+      await asked(harness, first.id);
+      expect((await debug(first.id)).row?.open).toHaveLength(1);
+      expect(posted(harness, second.id).join()).not.toContain("? which");
+      expect(terminals(harness, first.id)).toHaveLength(0);
+    }
+  );
 
   it("asks nothing for a run that failed first", async () => {
     const { harness } = harnessFor("ask-boom");

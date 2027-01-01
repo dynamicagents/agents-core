@@ -59,8 +59,16 @@ export interface StepJob {
 
 /** What a step agent reports about a job, one event per report. */
 export type StepJobReport =
-  /** A turn asked the person something: one request of any number open. */
-  | { kind: "asked"; request: HitlRequestData }
+  /**
+   * A turn asked the person something: one request of any number open. `said`
+   * is what its run ended on, where it ended asking: posted first, under its
+   * `key`, and carried here so nothing can put the question above it.
+   */
+  | {
+      kind: "asked";
+      request: HitlRequestData;
+      said?: { text: string; key: string };
+    }
   /** The job went back to work after idling: an input or a result woke it. */
   | { kind: "working" }
   /**

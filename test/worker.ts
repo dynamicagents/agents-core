@@ -345,6 +345,16 @@ export class ScriptedSession extends DurableObject<TestEnv> {
     });
   }
 
+  /** Take what waits into the turn that is open, as a CLI steered with it does. */
+  async foldWaiting(): Promise<void> {
+    const run = this.runs.busy();
+    if (!run) return;
+    for (const op of this.runs.queued(run.runId)) {
+      this.runs.foldIn(run.runId, op.operationId);
+    }
+    await this.#outbox.owe();
+  }
+
   /** The keys parked in `hold:` right now. */
   async debugHolding(): Promise<string[]> {
     this.#holdTables();
@@ -1080,6 +1090,12 @@ export class TestAgent extends StepAgent<TestEnv> {
   async passAskHold(stepJobId: string): Promise<void> {
     const row = this.ledger.row(stepJobId);
     if (row) await this.#session(row.contextId).passAskHold();
+  }
+
+  /** {@link ScriptedSession.foldWaiting}, in a job's session. */
+  async foldWaiting(stepJobId: string): Promise<void> {
+    const row = this.ledger.row(stepJobId);
+    if (row) await this.#session(row.contextId).foldWaiting();
   }
 
   /** What a job's session took in and said, as JSON. */

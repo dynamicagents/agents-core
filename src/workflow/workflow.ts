@@ -485,9 +485,14 @@ export abstract class TaskWorkflow<
         }
         if (report.kind === "asked") {
           await step.do(at, START, async () => {
-            const parked = await (
-              await this.#host(params)
-            ).park(params.taskId, stepJobId, report.request);
+            const host = await this.#host(params);
+            const { said } = report;
+            if (said) await host.progress(params.taskId, said.text, said.key);
+            const parked = await host.park(
+              params.taskId,
+              stepJobId,
+              report.request
+            );
             if (parked === "closed") {
               throw new NonRetryableError("the task is closed");
             }

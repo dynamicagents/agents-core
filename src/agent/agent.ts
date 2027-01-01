@@ -24,6 +24,7 @@ import {
   type AskReceipt,
   type Harness,
   type HarnessAsk,
+  type RunAsk,
   type HarnessEvent,
   type HarnessSession,
   type OperationResult
@@ -105,7 +106,7 @@ interface HostStub {
  *    last event read, advanced in the same write as what the event changed, so
  *    a push heard twice changes nothing and a gap is pulled.
  *  - **A run's questions and words are its current task's,** the job whose
- *    operation it took in last.
+ *    operation it took in last, and had when it asked.
  *  - **A run stopped is every task in it stopped.** The task 🛑 was pressed on
  *    canceled the run, and the host is asked to cancel the rest.
  *  - **Cancellation is decided by the guarded write, never by a probe.**
@@ -899,14 +900,9 @@ export abstract class StepAgent<
         }
         break;
       }
-      case "ask": {
-        const op = this.ledger.currentOp(contextId, event.runId);
-        const n = op && this.#ask(op.stepJobId, event.askId, event.ask);
-        if (op && n !== null) {
-          effects.push(() => this.#queueReport(op.stepJobId, n));
-        }
+      case "ask":
+        this.#ask(contextId, event.runId, event, effects);
         break;
-      }
       case "run-end":
         this.#runEnded(contextId, event, effects);
         break;
@@ -915,12 +911,28 @@ export abstract class StepAgent<
   }
 
   /**
-   * Open a request of `stepJobId` for what its run asked. The number of the
-   * report it owes, or `null` for a closed job or an ask already taken.
+   * Open a request for what a run asked, of the job it worked for then, with
+   * what `said` has for that job to read first. Answers the job, or `null` for
+   * a closed one or an ask already taken.
    */
-  #ask(stepJobId: string, askId: string, ask: HarnessAsk): number | null {
-    if (this.ledger.closed(stepJobId)) return null;
-    return this.ledger.ask(stepJobId, this.#form(`${stepJobId}:${askId}`, ask));
+  #ask(
+    contextId: string,
+    runId: string,
+    { askId, ask, operationId }: RunAsk,
+    effects: (() => Promise<void>)[],
+    said?: (stepJobId: string) => { text: string; key: string } | undefined
+  ): string | null {
+    const op = this.ledger.currentOp(contextId, runId, operationId);
+    if (!op || this.ledger.closed(op.stepJobId)) return null;
+    const { stepJobId } = op;
+    const n = this.ledger.ask(
+      stepJobId,
+      this.#form(`${stepJobId}:${askId}`, ask),
+      said?.(stepJobId)
+    );
+    if (n === null) return null;
+    effects.push(() => this.#queueReport(stepJobId, n));
+    return stepJobId;
   }
 
   /** A run took an operation in: its job is working. */
@@ -948,8 +960,8 @@ export abstract class StepAgent<
    *
    *  - `done`: each job with nothing else live is idle, and reports what the
    *    run ended on. Waiting on the person, or still live in a later run, those
-   *    words go out now as progress, and what the run ended asking goes below
-   *    them: its report is queued only once they were posted.
+   *    words go out now as progress; for a job the run ended asking, with its
+   *    first question, in the one report that has them in order.
    *  - stopped ({@link RUN_ABORTED}): each job still open is owed its task's
    *    cancel, through the host, which stops the rest of what the task runs.
    *  - any other `unanswered`: each job fails, and its step may run it again.
@@ -959,41 +971,36 @@ export abstract class StepAgent<
     event: Extract<HarnessEvent, { type: "run-end" }>,
     effects: (() => Promise<void>)[]
   ): void {
-    // Before anything reads what is open: the job that asked waits on it.
-    const asker = event.asks
-      ? this.ledger.currentOp(contextId, event.runId)?.stepJobId
-      : undefined;
-    const asked =
-      asker === undefined
-        ? []
-        : event.asks!.flatMap(({ askId, ask }) => {
-            const n = this.#ask(asker, askId, ask);
-            return n === null ? [] : [n];
-          });
+    const { outcome } = event;
+    const closing = outcome.status === "done" ? outcome.text : "";
+    // Before anything reads what is open: a job that asked waits on it.
+    const asked = new Set<string>();
+    for (const ask of event.asks ?? []) {
+      const asker = this.#ask(contextId, event.runId, ask, effects, (id) =>
+        closing && !asked.has(id)
+          ? { text: closing, key: `${id}:${event.seq}` }
+          : undefined
+      );
+      if (asker !== null) asked.add(asker);
+    }
     const jobs = new Set<string>();
     for (const id of [...event.operations, ...event.withdrawn]) {
       const op = this.ledger.endOp(id, event.runId);
       if (op) jobs.add(op.stepJobId);
     }
-    const { outcome } = event;
     for (const stepJobId of jobs) {
       if (outcome.status === "done") {
         const busy = this.ledger.liveOps(stepJobId).length > 0;
         const waiting = this.ledger.openRequests(stepJobId).length > 0;
         if (
           (busy || waiting) &&
-          outcome.text &&
+          closing &&
+          !asked.has(stepJobId) &&
           !this.ledger.closed(stepJobId)
         ) {
-          const text = outcome.text;
           effects.push(() =>
-            this.#progress(stepJobId, text, `${stepJobId}:${event.seq}`)
+            this.#progress(stepJobId, closing, `${stepJobId}:${event.seq}`)
           );
-        }
-        if (stepJobId === asker) {
-          for (const n of asked) {
-            effects.push(() => this.#queueReport(stepJobId, n));
-          }
         }
         if (busy) continue;
         const n = this.ledger.idle(stepJobId, waiting ? "" : outcome.text);

@@ -312,8 +312,8 @@ describe("an ask", () => {
           withdrawn: [],
           outcome: { status: "done", text: "over to you" },
           asks: [
-            { askId: "call-1", ask },
-            { askId: "call-2", ask: other }
+            { askId: "call-1", ask, operationId: "a" },
+            { askId: "call-2", ask: other, operationId: "a" }
           ]
         }
       ]);
@@ -343,9 +343,21 @@ describe("an ask", () => {
       expect(runs.endTurn(run1, 2, "")).toBe("wait");
       expect(bodies(runs).slice(1)).toEqual([
         { type: "text", runId: run1, text: "one thing first" },
-        { type: "ask", runId: run1, askId: "call-1", ask },
+        {
+          type: "ask",
+          runId: run1,
+          askId: "call-1",
+          ask,
+          operationId: "a"
+        },
         { type: "fold", runId: run1, operationId: "b" },
-        { type: "ask", runId: run1, askId: "call-2", ask: other }
+        {
+          type: "ask",
+          runId: run1,
+          askId: "call-2",
+          ask: other,
+          operationId: "b"
+        }
       ]);
       expect(runs.heldUntil()).toBeNull();
     });
@@ -356,14 +368,23 @@ describe("an ask", () => {
       const run1 = accept(runs, "a")!;
       runs.takeTurn(run1);
       runs.ask(run1, "call-1", ask);
+      // Names what the run had taken in by then, not what joined since.
+      accept(runs, "b");
+      runs.foldIn(run1, "b");
       const due = runs.heldUntil()!;
       runs.releaseDue(due - 1);
       expect(runs.heldUntil()).toBe(due);
       runs.releaseDue(due);
       expect(runs.heldUntil()).toBeNull();
       runs.endTurn(run1, 1, "done");
-      expect(bodies(runs).slice(1)).toEqual([
-        { type: "ask", runId: run1, askId: "call-1", ask },
+      expect(bodies(runs).slice(2)).toEqual([
+        {
+          type: "ask",
+          runId: run1,
+          askId: "call-1",
+          ask,
+          operationId: "a"
+        },
         expect.not.objectContaining({ asks: expect.anything() })
       ]);
     });

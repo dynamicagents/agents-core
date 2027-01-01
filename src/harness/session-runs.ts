@@ -126,6 +126,7 @@ interface StoredOp {
 interface StoredAsk {
   ask_id: string;
   run_id: string;
+  operation_id: string | null;
   ask_json: string;
 }
 
@@ -194,11 +195,13 @@ const STEPS: readonly TableStep[] = [
     )`;
   },
   (sql) => {
-    // What runs asked, each `held` until it goes out.
+    // What runs asked, each `held` until it goes out, and the operation its
+    // run had taken in last by then.
     sql`CREATE TABLE IF NOT EXISTS da_harness_asks (
       seq INTEGER PRIMARY KEY,
       ask_id TEXT NOT NULL UNIQUE,
       run_id TEXT NOT NULL,
+      operation_id TEXT,
       ask_json TEXT NOT NULL,
       due_at INTEGER NOT NULL,
       held INTEGER NOT NULL DEFAULT 1
@@ -767,9 +770,14 @@ export class SessionRuns {
   ask(runId: string, askId: string, ask: HarnessAsk): boolean {
     return this.storage.transactionSync(() => {
       if (!this.isRunning(runId) || this.asked(askId)) return false;
-      this.sql`INSERT INTO da_harness_asks (ask_id, run_id, ask_json, due_at)
-        VALUES (${askId}, ${runId}, ${JSON.stringify(ask)},
-                ${Date.now() + ASK_HOLD_MS})`;
+      const latest = this.sql<{ operation_id: string }>`
+        SELECT operation_id FROM da_harness_ops
+        WHERE run_id = ${runId} AND internal = 0 AND state = 'folded'
+        ORDER BY turn DESC, seq DESC LIMIT 1`[0];
+      this.sql`INSERT INTO da_harness_asks
+        (ask_id, run_id, operation_id, ask_json, due_at)
+        VALUES (${askId}, ${runId}, ${latest?.operation_id ?? null},
+                ${JSON.stringify(ask)}, ${Date.now() + ASK_HOLD_MS})`;
       return true;
     });
   }
@@ -816,7 +824,7 @@ export class SessionRuns {
   /** The run's held asks due by `by`, or all of them, in order: held no more. */
   #takeHeld(runId: string, by = Number.MAX_SAFE_INTEGER): RunAsk[] {
     const held = this.sql<StoredAsk>`
-      SELECT ask_id, run_id, ask_json FROM da_harness_asks
+      SELECT ask_id, run_id, operation_id, ask_json FROM da_harness_asks
       WHERE run_id = ${runId} AND held = 1 AND due_at <= ${by}
       ORDER BY seq`;
     for (const { ask_id } of held) {
@@ -824,15 +832,16 @@ export class SessionRuns {
     }
     return held.map((row) => ({
       askId: row.ask_id,
-      ask: JSON.parse(row.ask_json) as HarnessAsk
+      ask: JSON.parse(row.ask_json) as HarnessAsk,
+      ...(row.operation_id !== null ? { operationId: row.operation_id } : {})
     }));
   }
 
-  #asked(run: SessionRun, { askId, ask }: RunAsk): void {
+  #asked(run: SessionRun, asked: RunAsk): void {
     this.#event(
       run,
-      { type: "ask", runId: run.runId, askId, ask },
-      `ask:${askId}`
+      { type: "ask", runId: run.runId, ...asked },
+      `ask:${asked.askId}`
     );
   }
 

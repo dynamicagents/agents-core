@@ -85,10 +85,15 @@ export interface HarnessAsk {
   questions: HarnessQuestion[];
 }
 
-/** One ask of a run. `askId` is unique in the session. */
+/**
+ * One ask of a run. `askId` is unique in the session. `operationId` is the
+ * operation the run had taken in last when it asked, whose task the question
+ * is: an ask is reported later than it was asked, and another may have joined.
+ */
 export interface RunAsk {
   askId: string;
   ask: HarnessAsk;
+  operationId?: string;
 }
 
 /** Whether an ask was recorded, or why not. */
