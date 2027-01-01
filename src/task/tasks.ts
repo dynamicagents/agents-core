@@ -586,9 +586,15 @@ function parse(json: string): PlainTask {
   return Task.fromJSON(JSON.parse(json)) as PlainTask;
 }
 
+const QUESTION_KEY = "input-required:";
+
 /** The delivery key of a question's callback. */
 export function questionKey(requestId: string): string {
-  return `input-required:${requestId}`;
+  return `${QUESTION_KEY}${requestId}`;
+}
+
+export function isQuestionKey(key: string): boolean {
+  return key.startsWith(QUESTION_KEY);
 }
 
 function stateLabelOf(task: Task): string {

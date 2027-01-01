@@ -36,7 +36,7 @@ import type {
 } from "../workflow/types.js";
 import type { StepAgentStub } from "../workflow/workflow.js";
 import { TaskRuns, type NoticeJob } from "./runs.js";
-import { A2ATasks, questionKey, STATE_KEY } from "./tasks.js";
+import { A2ATasks, isQuestionKey, questionKey, STATE_KEY } from "./tasks.js";
 
 /** The user-facing strings core needs and never writes. */
 export interface A2ACopy {
@@ -52,6 +52,13 @@ const DELIVERY_RETRY = {
   baseDelayMs: 2_000,
   maxDelayMs: 300_000
 };
+
+/**
+ * The longest a question waits for the words its run ends on. A model always
+ * writes once more after it asks: in the runs measured, those words came within
+ * 14 seconds when they were its last. Past this, it is at work on something else.
+ */
+const QUESTION_HOLD_SECONDS = 20;
 
 /**
  * What the delivery outbox carries: which callback, by the key the ledger owes
@@ -122,7 +129,8 @@ export abstract class TaskHost<
     // evicted between the two finds the debt here. Queued rather than run: each
     // is retried, and none of them belongs in a start.
     for (const { taskId, key } of this.ledger.pendingDeliveries()) {
-      await this.#enqueueDelivery(taskId, key);
+      if (isQuestionKey(key)) await this.#holdQuestion(taskId, key);
+      else await this.#enqueueDelivery(taskId, key);
     }
     for (const input of this.runs.unsentInputs()) {
       await this.#queueInput(input);
@@ -367,9 +375,10 @@ export abstract class TaskHost<
 
   /**
    * A request a job asked: recorded, and its callback owed in the same write.
-   * Any number may be open, and asking stops nothing else, so it goes out on a
-   * `working` update. A request already recorded is not asked again: a
-   * replayed park step would otherwise post it twice.
+   * Any number may be open, and asking stops nothing else, so the callback waits
+   * for the branch to go {@link TaskHost.idle}, or for
+   * {@link QUESTION_HOLD_SECONDS} while it works on. A request already recorded
+   * is not asked again: a replayed park step would otherwise post it twice.
    */
   async park(
     taskId: string,
@@ -381,16 +390,22 @@ export abstract class TaskHost<
     const asking = buildAskingTask(taskId, row.contextId, request);
     const parked = this.ledger.ask(taskId, stepJobId, request, asking);
     if (parked === "parked") {
-      await this.#enqueueDelivery(taskId, questionKey(request.requestId));
+      await this.#holdQuestion(taskId, questionKey(request.requestId));
     }
     return parked;
   }
 
   /**
    * A branch of the task (a job, or a pipeline's own question) waits on the
-   * person: idle, with nothing open but its requests.
+   * person: idle, with nothing open but its requests. What it ended on is
+   * posted by now, so the questions it still holds go out below it.
    */
   async idle(taskId: string, branchId: string): Promise<void> {
+    for (const { stepJobId, requestId } of this.ledger.openRequests(taskId)) {
+      if (stepJobId === branchId) {
+        await this.#enqueueDelivery(taskId, questionKey(requestId));
+      }
+    }
     this.runs.setWaiting(taskId, branchId, true);
     await this.#settleState(taskId);
   }
@@ -872,6 +887,20 @@ export abstract class TaskHost<
       "deliverTask",
       { taskId, key },
       { id: `deliver:${taskId}:${key}`, retry: DELIVERY_RETRY }
+    );
+  }
+
+  /**
+   * Deliver a question {@link QUESTION_HOLD_SECONDS} from now, unless it went
+   * out or was dropped by then: {@link TaskHost.deliverTask} posts only what is
+   * still owed.
+   */
+  async #holdQuestion(taskId: string, key: string): Promise<void> {
+    await this.schedule<DeliveryJob>(
+      QUESTION_HOLD_SECONDS,
+      "deliverTask",
+      { taskId, key },
+      { idempotent: true, retry: DELIVERY_RETRY }
     );
   }
 

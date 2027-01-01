@@ -203,6 +203,9 @@ type ScriptedIdentity = HarnessIdentity & IdentityToolTarget;
  *    recovers;
  *  - `boom`, `flaky`, `broken`: the run fails;
  *  - `ask:<question>`: asks it, Yes or No, and answers {@link ASKED_REPLY};
+ *  - `askhold:<question>`: asks it, then the turn stays open as `hold:` does,
+ *    until the question, its key, is released;
+ *  - `askboom:<question>`: asks it, then the run fails;
  *  - `form:`: asks three questions in one ask, and answers nothing;
  *  - `approve-artifact:<id>@<version>`: asks for that approval, unless the
  *    identity refuses it, and answers what an `ask_user` call answers;
@@ -445,6 +448,16 @@ export class ScriptedSession extends DurableObject<TestEnv> {
     if (ask !== undefined) {
       this.runs.ask(runId, askId, yesOrNo(ask));
       return { reply: ASKED_REPLY };
+    }
+    const askhold = after(text, "askhold:");
+    if (askhold !== undefined) {
+      this.runs.ask(runId, askId, yesOrNo(askhold));
+      return { hold: askhold };
+    }
+    const askboom = after(text, "askboom:");
+    if (askboom !== undefined) {
+      this.runs.ask(runId, askId, yesOrNo(askboom));
+      return { error: "told to fail" };
     }
     if (text === "form:") {
       this.runs.ask(runId, askId, {
@@ -1160,6 +1173,10 @@ export class TestHost extends TaskHost<TestEnv> {
   ): Promise<void> {
     if (dropsEvent(this.sql.bind(this) as TestAgent["sql"], args[2])) return;
     await super.sendWorkflowEvent(...args);
+  }
+
+  async debugOpenRequests(taskId: string): Promise<number> {
+    return this.ledger.openRequests(taskId).length;
   }
 
   async debugTask(taskId: string): Promise<string> {

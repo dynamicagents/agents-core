@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { TaskState } from "@a2a-js/sdk";
 import {
   HITL_REQUEST_TYPE,
@@ -32,6 +32,7 @@ import worker, {
   type TestAgent,
   type TestEnv
 } from "../../test/worker.js";
+import { dueNow } from "../../test/held.js";
 
 /**
  * The step agent, driven end to end through core's real edge: every scenario
@@ -651,6 +652,104 @@ describe("asking the caller", () => {
       'Nobody answered "which one?" before it expired. Go on without the answer, or ask again.'
     );
     expect((await debug(accepted.id)).row?.open).toEqual([]);
+  });
+});
+
+/**
+ * The model always writes once more after it asks. Those words come first, and
+ * the question right below them, unless the turn has gone on to other work.
+ */
+describe("when a question goes out", () => {
+  /** What the thread shows of a task, in the order it was posted. */
+  const posted = (harness: AgentHarness, taskId: string) =>
+    harness.callbacks
+      .filter((c) => c.taskId === taskId)
+      .flatMap((c) => {
+        const question = questionIn(c);
+        if (question) return [`? ${choiceOf(question).prompt}`];
+        return c.text || c.state !== "TASK_STATE_WORKING"
+          ? [c.text || c.state]
+          : [];
+      });
+
+  it("is below the words its run ends on", async () => {
+    const { harness, holding, release } = harnessFor("ask-last");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("askhold:which one?");
+    await until("the turn past its ask", holding, (keys) => keys.length > 0);
+    await pause(500);
+    await release("which one?");
+    await until(
+      "the task waiting on its question",
+      () => posted(harness, accepted.id),
+      (lines) => lines.includes("TASK_STATE_INPUT_REQUIRED")
+    );
+    expect(posted(harness, accepted.id)).toEqual([
+      "held which one?",
+      "? which one?",
+      "TASK_STATE_INPUT_REQUIRED"
+    ]);
+  });
+
+  it("is while the turn goes on, once held its time, and the answer is steered in", async () => {
+    const { harness, host, debug, holding, release } = harnessFor("ask-work");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("askhold:which one?");
+    await until("the question held", () => dueNow(host), Boolean);
+    const [parked] = await asked(harness, accepted.id);
+    expect(parked.state).toBe("TASK_STATE_WORKING");
+    expect(await holding()).toEqual(["which one?"]);
+
+    const question = questionOf(parked);
+    await harness.answer(
+      accepted.id,
+      question.requestId,
+      firstOption(question),
+      { words: "Yes" }
+    );
+    await until(
+      "the answer in the run",
+      () => debug(accepted.id),
+      (d) => d.ops.length === 2 && d.row?.open.length === 0
+    );
+    await release("which one?");
+    expect((await harness.waitForTerminal(accepted.id)).text).toBe("Yes");
+    expect(
+      posted(harness, accepted.id).filter((line) => line.startsWith("?"))
+    ).toEqual(["? which one?"]);
+  });
+
+  it("is no sooner for a host that restarts while it holds one", async () => {
+    const { harness, host } = harnessFor("ask-restart");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("askhold:which one?");
+    await until(
+      "the question recorded",
+      () => host.debugOpenRequests(accepted.id),
+      (n) => n === 1
+    );
+    await evictDurableObject(host);
+    await host.getTask(accepted.id);
+    await pause(500);
+    expect(posted(harness, accepted.id)).toEqual([]);
+
+    expect(await dueNow(host)).toBe(true);
+    await asked(harness, accepted.id);
+  });
+
+  it("is never for a run that failed first", async () => {
+    const { harness } = harnessFor("ask-boom");
+    using _ = harness.interceptGate();
+
+    const accepted = await harness.send("askboom:which one?");
+    // Its retry asks and fails the same.
+    expect((await harness.waitForTerminal(accepted.id)).state).toBe(
+      "TASK_STATE_FAILED"
+    );
+    expect(posted(harness, accepted.id).join()).not.toContain("?");
   });
 });
 
