@@ -326,10 +326,11 @@ session and what it said stay, and the next message starts a new run in it.
 **A run asks, and goes on.** Core defines `ask_user`, which every harness offers the
 model: every question it needs answered in one call, which the host asks the caller.
 The call returns at once, the run goes on, and each answer is an input of its own,
-steered into the run like any other. A job holds as many requests open as it asks. A
-choice always takes a
-typed answer too, and an answer that does not fit the questions is refused to the gate
-with why. A question naming an `artifact` and a `version` of it is an approval: it
+steered into the run like any other. The question goes out below the words the run ends
+on, or on its own after 20 seconds when the run is still at work. A run that fails or is
+stopped first never asks. A job holds as many requests open as it asks. A choice always
+takes a typed answer too, and an answer that does not fit the questions is refused to the
+gate with why. A question naming an `artifact` and a `version` of it is an approval: it
 carries the artifact's id and a link to that version, the caller answers Approve, Reject
 or with a typed comment, and approving marks that version approved. An edit after it
 makes a new version, which needs approving again. Which versions a model may ask about

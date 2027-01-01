@@ -18,6 +18,7 @@ import worker, {
   fakeSessionName,
   type TestEnv
 } from "../../test/worker.js";
+import { dueNow } from "../../test/held.js";
 
 /**
  * What a step agent does with a run, whatever loop runs it: through the A2A
@@ -194,11 +195,14 @@ describe("a step agent's contexts", () => {
   });
 
   it("steers an answer into the run that asked", async () => {
-    const { harness, events } = tenant();
+    const { harness, scope, events } = tenant();
     using _ = harness.interceptGate();
     const contextId = crypto.randomUUID();
 
     const task = await harness.send("ask:which colour?", { contextId });
+    // The run waits for the answer, so the question is held its time.
+    const host = testEnv.FAKE_HOST.get(testEnv.FAKE_HOST.idFromName(scope));
+    await until("the question held", () => dueNow(host), Boolean);
     const parked = await until(
       "the question",
       () =>
